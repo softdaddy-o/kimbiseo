@@ -49,7 +49,7 @@ describe('specGate', () => {
     ['a none check', { successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'none' as const } }] }, 'successCriteria.c1.check', 'check-none'],
     ['a command check without a command', { successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'command' as const } }] }, 'successCriteria.c1.check', 'check-argument:cmd'],
     ['a file check without a path', { successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'file' as const } }] }, 'successCriteria.c1.check', 'check-argument:path-or-exists'],
-    ['a review check without a profile', { successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'review' as const } }] }, 'successCriteria.c1.check', 'check-argument:profile'],
+    ['a review check with an empty profile', { successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'review' as const, profile: ' ' } }] }, 'successCriteria.c1.check', 'check-argument:profile'],
     ['no other row', { exceptions: [] }, 'exceptions.other', 'no-other-row'],
     ['an other row that continues', { exceptions: [{ id: 'x-other', when: { kind: 'other' as const }, action: 'skip-record' as const, reversible: true }] }, 'exceptions.x-other', 'other-row-continues'],
     ['a reversible ask row without a note', { exceptions: [{ id: 'x-other', when: { kind: 'other' as const }, action: 'hold' as const, reversible: true }, { id: 'x-ask', when: { kind: 'conflict' as const }, action: 'ask' as const, reversible: true }] }, 'exceptions.x-ask', 'ask-reversible-without-note'],
@@ -58,6 +58,11 @@ describe('specGate', () => {
     const r = specGate(complete(over as Partial<SpecT>), 'milestone');
     expect(r.pass).toBe(false);
     expect(r.missing).toContainEqual({ path, reason });
+  });
+
+  it('a review check with no profile is complete: its profile is the default review profile', () => {
+    expect(specGate(complete({ successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'review' as const } }] } as Partial<SpecT>), 'milestone').pass).toBe(true);
+    expect(specGate({ goal: 'g', check: { kind: 'review' } }, 'light').pass).toBe(true);
   });
 
   it('accepts an ask row that is irreversible, or has a note', () => {

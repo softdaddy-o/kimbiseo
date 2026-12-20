@@ -92,6 +92,14 @@ describe('the gate at creation as ready and at promote (SV9)', () => {
     expect(await tr(h, noGoal.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:goal' });
   });
 
+  it('a review check with no profile passes the gate of a task: the profile is the default review profile (#2169, #2171)', async () => {
+    const h = await world();
+    const t = await ok(create(h, { title: 'reviewed', milestone: 'm1', spec: { goal: 'g', check: { kind: 'review' } } }));
+    expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: true, state: 'ready' });
+    const bad = await ok(create(h, { title: 'bad', milestone: 'm1', spec: { goal: 'g', check: { kind: 'command', cmd: '' } } }));
+    expect(await tr(h, bad.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:check' });
+  });
+
   describe('the goal of a task of a milestone is the goal it inherits (SV9, SP1e)', () => {
     // The sources, in order: the task's own spec.goal, the spec.goal of its milestone, the roadmap goal text of its milestone.
     const worldWith = async (ms: { text?: string; spec?: Spec }) => {

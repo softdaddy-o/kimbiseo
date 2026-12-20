@@ -12,11 +12,14 @@ export type SpecBasisSource = z.infer<typeof SpecBasisSource>;
 export const SpecBasis = z.object({ source: SpecBasisSource, ref: z.string().optional(), risk: z.boolean().optional() }).strict();
 export type SpecBasis = z.infer<typeof SpecBasis>;
 
+/** The review profile a `review` check names when it names none: the one review profile there is (core-extensions.md 4.15.5). The check needs no argument, so a task that says only `review` has a complete check. */
+export const DEFAULT_REVIEW_PROFILE = 'review';
+
 export const CheckKind = z.enum(['command', 'file', 'artifact-field', 'review', 'user-ack', 'none']);
 export type CheckKind = z.infer<typeof CheckKind>;
 /**
  * One check. The arguments depend on the kind (`command`: `cmd`, `expectExit`; `file`: `path` and `exists` or `hash`; `artifact-field`:
- * `artifactKind`, `jsonPath`, `op`, `value`; `review`: `profile`). They are optional here so that a check with a missing argument can be read,
+ * `artifactKind`, `jsonPath`, `op`, `value`; `review`: `profile`, default `DEFAULT_REVIEW_PROFILE`). They are optional here so that a check with a missing argument can be read,
  * and the gate names the path; a check is not run by code before SP4a.
  */
 export const SpecCheck = z
@@ -275,7 +278,8 @@ function checkArgsMissing(c: SpecCheck | undefined): string | null {
     case 'artifact-field':
       return nonEmpty(c.artifactKind) && nonEmpty(c.jsonPath) && c.op !== undefined ? null : 'artifactKind-jsonPath-op';
     case 'review':
-      return nonEmpty(c.profile) ? null : 'profile';
+      // The profile is optional: left out, it is the default review profile. A profile that is given must name something.
+      return c.profile === undefined || nonEmpty(c.profile) ? null : 'profile';
     case 'user-ack':
     case 'none':
       return null;
