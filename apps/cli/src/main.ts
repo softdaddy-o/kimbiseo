@@ -1112,7 +1112,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   decisionCmd
     .command('file')
     .requiredOption('--task <taskId>', 'the task the decision belongs to (123 or #123)')
-    .requiredOption('--from <file>', 'a JSON file with question, context, options (label, pros, cons), recommend, recommendWhy and reversible (- reads standard input)')
+    .requiredOption('--from <file>', 'a JSON file with question, context, options (label, pros, cons, effect), recommend, recommendWhy, reversible, whyNow, waitCost, undo (when reversible) and evidence [{label, ref}] or noEvidence (- reads standard input)')
     .option('--json', 'print one JSON document')
     .description('file a decision for the owner; prints its id and the link to give the owner. Nothing is stored when refused')
     .action(async (o: { task: string; from: string; json?: boolean }) => {

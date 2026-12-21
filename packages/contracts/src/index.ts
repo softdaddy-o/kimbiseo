@@ -42,6 +42,7 @@ export * from './schedule.js';
 export * from './project-edit.js';
 export * from './request.js';
 export * from './decision.js';
+export * from './owner-card.js';
 export * from './modules/runner.js';
 export * from './modules/runner-v2.js';
 export * from './bind-address.js';

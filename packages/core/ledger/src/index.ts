@@ -5,7 +5,7 @@ import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kim
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
-import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta } from '@kimbiseo/contracts';
+import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
@@ -2023,6 +2023,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (early) return early;
         const parsed = DecisionInput.safeParse(req.decision);
         if (!parsed.success) throw new RequestRefused('evidence-invalid:decision');
+        const lacking = decisionFieldsMissing(parsed.data);
+        if (lacking.length > 0) throw new RequestRefused(`decision-field-missing:${lacking.join(',')}`);
         const meta = DecisionMeta.parse(newDecisionMeta(parsed.data, caller));
         if (Buffer.byteLength(JSON.stringify(meta), 'utf8') > MAX_DECISION_BYTES) throw new RequestRefused('decision-too-large');
         const task = await tx.get('tasks', req.taskId);

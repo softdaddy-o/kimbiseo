@@ -36,8 +36,8 @@ async function world(): Promise<H> {
   return h;
 }
 
-const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'] });
-const decisionBody = { question: 'Which?', context: 'Why.', options: [opt('Keep'), opt('Change')], recommend: null, recommendWhy: null, reversible: true };
+const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'], effect: 'Does it.' });
+const decisionBody = { question: 'Which?', context: 'Why.', options: [opt('Keep'), opt('Change')], recommend: null, recommendWhy: null, reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }] };
 async function filedDecision(h: H): Promise<string> {
   const t = await mk(h);
   return ((await h.as(session).fileDecision({ commandId: h.cid(), taskId: t.id, by: 'user', decision: decisionBody } as never)) as { id: string }).id;

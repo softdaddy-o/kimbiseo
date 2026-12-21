@@ -22,7 +22,11 @@ export const DECISION_HINTS: Readonly<Record<string, string>> = {
   'invalid-choice': 'the option is one of the letters kim decision show lists',
 };
 
-export const decisionRefusedText = (reason: string): string => `refused: ${reason}${DECISION_HINTS[reason] ? ` (${DECISION_HINTS[reason]})` : ''}`;
+const FIELD_HINT = 'add the named fields to the file: whyNow, waitCost, undo (when reversible), evidence [{label, ref}] or noEvidence, and effect on each option (docs/architecture/owner-card.md)';
+export const decisionRefusedText = (reason: string): string => {
+  const hint = reason.startsWith('decision-field-missing:') ? FIELD_HINT : DECISION_HINTS[reason];
+  return `refused: ${reason}${hint ? ` (${hint})` : ''}`;
+};
 
 type Row = { id: string; taskId: string | null; meta: unknown; registeredAt: string };
 

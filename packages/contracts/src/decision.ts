@@ -17,7 +17,21 @@ export const MAX_OPEN_DECISIONS = 20;
 export const MAX_DECISION_BYTES = 16384;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
-const optionOf = <T extends z.ZodRawShape>(extra: T) => z.object({ label: text(120), pros: z.array(text(200)).max(5), cons: z.array(text(200)).max(5), ...extra }).strict();
+/** One evidence link of the owner card (owner-card.md 2): a short label and where it is (a report ref, a link, a change list). */
+export const DecisionEvidence = z.object({ label: text(80), ref: text(300) }).strict();
+export type DecisionEvidence = z.infer<typeof DecisionEvidence>;
+/** The most evidence entries one decision carries. */
+export const MAX_DECISION_EVIDENCE = 6;
+
+// The owner-card fields are optional to PARSE (rows filed before them read as null or empty) and required to FILE (`decisionFieldsMissing`).
+const optionOf = <T extends z.ZodRawShape>(extra: T) => z.object({ label: text(120), pros: z.array(text(200)).max(5), cons: z.array(text(200)).max(5), effect: text(160).nullable().default(null), ...extra }).strict();
+const cardFields = {
+  whyNow: text(200).nullable().default(null),
+  waitCost: text(200).nullable().default(null),
+  undo: text(200).nullable().default(null),
+  evidence: z.array(DecisionEvidence).max(MAX_DECISION_EVIDENCE).default([]),
+  noEvidence: text(200).nullable().default(null),
+};
 
 /** What a session files: the options carry no id (the ledger assigns the letters). */
 export const DecisionInput = z
@@ -28,6 +42,7 @@ export const DecisionInput = z
     recommend: DecisionOptionId.nullable(),
     recommendWhy: text(400).nullable(),
     reversible: z.boolean(),
+    ...cardFields,
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -52,6 +67,7 @@ export const DecisionMeta = z
     recommend: DecisionOptionId.nullable(),
     recommendWhy: text(400).nullable(),
     reversible: z.boolean(),
+    ...cardFields,
     chosen: DecisionOptionId.nullable(),
     note: text(400).nullable(),
     decidedBy: z.string().min(1).nullable(),
@@ -72,10 +88,15 @@ export function newDecisionMeta(input: DecisionInput, by: string): DecisionMeta 
     state: 'open',
     question: input.question,
     context: input.context,
-    options: input.options.map((o, i) => ({ id: DECISION_OPTION_IDS[i] as DecisionOptionId, label: o.label, pros: o.pros, cons: o.cons })),
+    options: input.options.map((o, i) => ({ id: DECISION_OPTION_IDS[i] as DecisionOptionId, label: o.label, pros: o.pros, cons: o.cons, effect: o.effect })),
     recommend: input.recommend,
     recommendWhy: input.recommendWhy,
     reversible: input.reversible,
+    whyNow: input.whyNow,
+    waitCost: input.waitCost,
+    undo: input.undo,
+    evidence: input.evidence,
+    noEvidence: input.noEvidence,
     chosen: null,
     note: null,
     decidedBy: null,
@@ -98,3 +119,19 @@ export const DECISION_ACTORS = {
 
 /** The owner of a decision: one rule code can decide. */
 export const isDecisionOwner = (caller: string): boolean => caller === 'user';
+
+/**
+ * The owner-card fields a filing lacks (owner-card.md O1), by name; empty when the card is complete. Required: why now, the cost of waiting, what each option does, at least one evidence
+ * link or a stated reason for none, and the undo steps when the decision is reversible. Filing is refused with `decision-field-missing:<names>`; old rows are never checked.
+ */
+export function decisionFieldsMissing(d: Pick<DecisionInput, 'whyNow' | 'waitCost' | 'undo' | 'evidence' | 'noEvidence' | 'reversible'> & { options: { effect: string | null }[] }): string[] {
+  const out: string[] = [];
+  if (d.whyNow === null) out.push('whyNow');
+  if (d.waitCost === null) out.push('waitCost');
+  d.options.forEach((o, i) => {
+    if (o.effect === null) out.push(`effect:${DECISION_OPTION_IDS[i]}`);
+  });
+  if (d.evidence.length === 0 && d.noEvidence === null) out.push('evidence');
+  if (d.reversible && d.undo === null) out.push('undo');
+  return out;
+}

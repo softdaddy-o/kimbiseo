@@ -51,3 +51,51 @@ describe('DecisionMeta', () => {
     for (const c of ['coordinator:abc', 'session:abc', 'declared:abc', 'dispatcher', 'judgment', 'unknown', '']) expect(isDecisionOwner(c)).toBe(false);
   });
 });
+
+// The owner card (owner-card.md 2, O1): the fields a filing needs, and the card derived from the stored meta.
+import { decisionFieldsMissing, ownerCardOfDecision } from '../src/index.js';
+
+const full = (over: Record<string, unknown> = {}) =>
+  DecisionInput.parse(input({ whyNow: 'Blocks the build.', waitCost: 'The build idles.', undo: 'Change it back.', evidence: [{ label: 'report', ref: 'report:1' }], options: [{ ...opt('Keep'), effect: 'Keeps it.' }, { ...opt('Change'), effect: 'Rebakes it.' }], ...over }));
+
+describe('decisionFieldsMissing (O1)', () => {
+  it('is empty for a complete card', () => {
+    expect(decisionFieldsMissing(full())).toEqual([]);
+  });
+  it('names each missing field on its own', () => {
+    expect(decisionFieldsMissing(full({ whyNow: null }))).toEqual(['whyNow']);
+    expect(decisionFieldsMissing(full({ waitCost: null }))).toEqual(['waitCost']);
+    expect(decisionFieldsMissing(full({ undo: null }))).toEqual(['undo']);
+    expect(decisionFieldsMissing(full({ evidence: [] }))).toEqual(['evidence']);
+    expect(decisionFieldsMissing(full({ options: [{ ...opt('Keep'), effect: 'x' }, opt('Change')] }))).toEqual(['effect:B']);
+  });
+  it('accepts no evidence with a reason, and no undo when irreversible', () => {
+    expect(decisionFieldsMissing(full({ evidence: [], noEvidence: 'a matter of taste' }))).toEqual([]);
+    expect(decisionFieldsMissing(full({ undo: null, reversible: false }))).toEqual([]);
+  });
+  it('names every missing field of a bare filing', () => {
+    expect(decisionFieldsMissing(DecisionInput.parse(input()))).toEqual(['whyNow', 'waitCost', 'effect:A', 'effect:B', 'effect:C', 'evidence', 'undo']);
+  });
+  it('bounds the new texts and the evidence list', () => {
+    for (const bad of [{ whyNow: 'w'.repeat(201) }, { waitCost: 'w'.repeat(201) }, { undo: 'w'.repeat(201) }, { evidence: Array.from({ length: 7 }, () => ({ label: 'l', ref: 'r' })) }, { evidence: [{ label: 'l'.repeat(81), ref: 'r' }] }])
+      expect(DecisionInput.safeParse(input(bad)).success).toBe(false);
+  });
+});
+
+describe('ownerCardOfDecision', () => {
+  it('a complete card has no missing row, one answer line per option, and every field once', () => {
+    const card = ownerCardOfDecision('D1', newDecisionMeta(full(), 'user'));
+    expect(card.missing).toEqual([]);
+    expect(card.rows.map((r) => r.key)).toEqual(['what', 'whyNow', 'waitCost', 'context', 'options', 'recommend', 'evidence', 'undo']);
+    expect(card.answerWith).toEqual(['A  kim decision decide D1 A   [button: A. Keep]', 'B  kim decision decide D1 B   [button: B. Change]']);
+  });
+  it('a row filed before the fields still parses, and its card says what is missing first', () => {
+    const old = { ...newDecisionMeta(DecisionInput.parse(input()), 'user') } as Record<string, unknown>;
+    for (const k of ['whyNow', 'waitCost', 'undo', 'evidence', 'noEvidence']) delete old[k];
+    old.options = (old.options as Record<string, unknown>[]).map(({ effect: _e, ...o }) => o);
+    const meta = DecisionMeta.parse(old);
+    const card = ownerCardOfDecision('D0', meta);
+    expect(card.missing).toContain('whyNow');
+    expect(card.rows[0]).toMatchObject({ key: 'missing' });
+  });
+});
