@@ -306,19 +306,19 @@ export const CHAT_SCRIPT = `
         core.answer(ask, typed, reason).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
       if (review) {
-        var ok = el('button', 'primary', T('Accept')); ok.type = 'button';
+        var ok = el('button', 'primary', T('Finish as is')); ok.type = 'button';
         ok.addEventListener('click', function () { press('approve'); });
         var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the change request'));
-        var ch = el('button', '', dr.open ? T('Send change request') : T('Request changes')); ch.type = 'button';
+        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the feedback'));
+        var ch = el('button', '', dr.open ? T('Send feedback') : T('Give feedback')); ch.type = 'button';
         ch.addEventListener('click', function () {
-          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send change request'); return; }
+          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send feedback'); return; }
           press('changes', why.value);
         });
         actions.appendChild(ok); actions.appendChild(ch);
         card.appendChild(actions);
         card.appendChild(why);
-        card.appendChild(el('p', 'meta', T('Accept closes the task as done. Request changes sends the task back to work with your text.')));
+        card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Give feedback sends the task back to work with your text.')));
       } else if (ask.options.length > 0) {
         ask.options.forEach(function (o) {
           var b = el('button', ask.recommend === o ? 'primary' : '', o);

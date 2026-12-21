@@ -124,11 +124,11 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('status')!.textContent).toBe('Connected');
   });
 
-  it('keeps what is typed in a change request across a refresh', async () => {
+  it('keeps what is typed as feedback across a refresh', async () => {
     const dom = boot(fresh());
     await signIn(dom);
     const d = dom.window.document;
-    const change = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Request changes') as HTMLButtonElement;
+    const change = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Give feedback') as HTMLButtonElement;
     change.click();
     const box = d.querySelector('#questions textarea') as HTMLTextAreaElement;
     expect(box.hidden).toBe(false);
@@ -153,7 +153,7 @@ describe('the chat page in a DOM', () => {
     const dom = boot(fake);
     await signIn(dom);
     const d = dom.window.document;
-    const accept = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Accept') as HTMLButtonElement;
+    const accept = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Finish as is') as HTMLButtonElement;
     accept.click();
     accept.click();
     expect(accept.disabled).toBe(true);

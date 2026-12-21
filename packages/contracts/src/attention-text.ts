@@ -21,8 +21,8 @@ const CONCLUSION: Record<string, string> = {
   blocked: 'The run reports it is blocked.',
 };
 const OPTION: Record<string, string> = {
-  approve: 'Accept the result',
-  changes: 'Ask for changes',
+  approve: 'Finish as is',
+  changes: 'Give feedback',
   'keep-waiting': 'Keep waiting',
   proceed: 'Go on without the wait',
   hold: 'Put the task on hold',

@@ -163,8 +163,8 @@ describe('the owner message is derived from the stored ask and the default defin
     expect(text.headline).toBe('Do you accept this result?');
     expect(text.conclusion).toBe('The run says its work is finished.');
     expect(text.options).toEqual([
-      { id: 'approve', label: 'Accept the result', consequence: 'The task becomes done.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'done' }, recommended: true },
-      { id: 'changes', label: 'Ask for changes', consequence: 'The task becomes ready to run.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'ready to run' }, recommended: false },
+      { id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'done' }, recommended: true },
+      { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'ready to run' }, recommended: false },
     ]);
   });
   it('the conclusion kind the run reported is kept on the question and worded from the kind', async () => {
