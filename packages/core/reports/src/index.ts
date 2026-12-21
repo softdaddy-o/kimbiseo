@@ -478,17 +478,21 @@ export function buildOwner(data: BaseData, limit: number, isNew: ((time: string)
   if (!data.todo) return out;
   const items = data.todo;
   const buckets = ownerBuckets(items);
-  const askRow = (i: ActionItem): AskRow => {
-    const o = i.origin as Extract<ActionItem['origin'], { source: 'ask' }>;
-    return mark<AskRow>({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }, i.since);
-  };
+  // The owner buckets hold the items of two origins: a question of the ledger (`ask`) and a decision request (`decision`, its options are `{id, label}`). Any other origin is not an owner question and gives no row.
+  const askRows = (list_: ActionItem[]): AskRow[] =>
+    list_.flatMap((i): AskRow[] => {
+      const o = i.origin;
+      if (o.source === 'ask') return [mark<AskRow>({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }, i.since)];
+      if (o.source === 'decision') return [mark<AskRow>({ askId: o.decisionId, taskId: i.taskId, ownerKind: null, ownerId: null, title: i.title, kind: 'decision', question: o.question, options: o.options.map((x) => x.label), createdAt: i.since }, i.since)];
+      return [];
+    });
   out.submit = list(buckets.submit.map((i) => {
     const o = i.origin as Extract<ActionItem['origin'], { source: 'change' }>;
     return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt }, o.registeredAt);
   }), limit);
-  out.decide = list(buckets.decide.map(askRow), limit);
-  out.act = list(buckets.act.map(askRow), limit);
-  out.review = list(buckets.review.map(askRow), limit);
+  out.decide = list(askRows(buckets.decide), limit);
+  out.act = list(askRows(buckets.act), limit);
+  out.review = list(askRows(buckets.review), limit);
   return out;
 }
 
