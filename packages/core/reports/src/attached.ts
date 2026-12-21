@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { REPORT_FORMATS, reportMaxBytes } from '@kimbiseo/contracts';
 import type { ContractClient, ledgerContract } from '@kimbiseo/contracts';
@@ -130,7 +130,10 @@ export async function attachReport(deps: { home: string; ledger: Ledger; by: str
   }
   if (stored === null) return { ok: false, reason: 'write-failed' };
   const path = `report:${req.taskId}/${stored}`;
-  const r = await deps.ledger.registerArtifact({ commandId: `${req.commandId}:${hash.slice(0, 16)}`, taskId: req.taskId, runId: req.runId ?? null, kind: 'report', path, hash, meta: { title, format: info.format, bytes, name: stored, by: deps.by }, by: deps.by });
+  // Keep the source file's modification time with the artifact. Reports are immutable by name,
+  // so this is the timestamp readers need to detect a file updated after it was attached.
+  const modifiedAt = statSync(join(dir, stored)).mtime.toISOString();
+  const r = await deps.ledger.registerArtifact({ commandId: `${req.commandId}:${hash.slice(0, 16)}`, taskId: req.taskId, runId: req.runId ?? null, kind: 'report', path, hash, meta: { title, format: info.format, bytes, name: stored, by: deps.by, modifiedAt }, by: deps.by });
   if (!r.ok) return { ok: false, reason: 'register-failed' };
   // The thread says it, so the task page and `kim show` show that a report arrived. A failed note never undoes the attach.
   await deps.ledger.addThread({ commandId: `report-note:${r.id}`, taskId: req.taskId, by: deps.by, kind: 'note', text: `Report attached: ${title} (${stored})`, runId: req.runId ?? null, ref: { artifactId: r.id } }).catch(() => {});

@@ -10,6 +10,7 @@ export const TODO_VIEW_SCRIPT = `
   var todoData = null; // { items, arg } as the last refresh gave them
   var todoDisarm = null; // { at, id } of the one pending timer, or null
   var todoDraw = '';
+  function timeCell(iso) { if (!iso) return '-'; var s = el('span', '', when(iso)); s.title = iso; return s; }
 
   /** The page is on screen only on its own route. */
   function todoOnPage() { var r = route(); return r.name === 'page' && r.key === 'todo'; }
@@ -94,6 +95,7 @@ export const TODO_VIEW_SCRIPT = `
     var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); card.appendChild(link);
     var o = item.origin;
     card.appendChild(el('p', '', originText(o)));
+    if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); line.appendChild(timeCell(modified)); line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
     var d = todoDue(item); if (d) card.appendChild(d);
     card.appendChild(todoButtons(item));
     var r = todoRefusal(item); if (r) card.appendChild(r);
@@ -201,8 +203,8 @@ export const TODO_VIEW_SCRIPT = `
   /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
   function renderTodo(data, arg) {
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
-    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision }; drawTodoNow(); return; }
-    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision };
+    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision, reports: todoData.reports }; drawTodoNow(); return; }
+    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports };
     todoEvent({ type: 'response' });
     drawTodoNow();
   }

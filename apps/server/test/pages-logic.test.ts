@@ -165,6 +165,11 @@ describe('module pages: roadmap', () => {
     expect(seen.length).toBeGreaterThan(m);
   });
 
+  it('selects the newest report for a milestone and marks a file updated after attachment as stale', () => {
+    const [p] = P.buildRoadmap([PROJECTS[0]], { 'P-1': MS['P-1'] }, { 'P-1': [{ id: 't1', state: 'done', milestone: 'P-1/M1' }] }, { 't1': [{ id: 'old', taskId: 't1', kind: 'report', path: 'report:t1/old.md', registeredAt: '2026-12-10T00:00:00Z', meta: { modifiedAt: '2026-12-09T00:00:00Z' } }, { id: 'new', taskId: 't1', kind: 'report', path: 'report:t1/new.md', registeredAt: '2026-12-11T00:00:00Z', meta: { modifiedAt: '2026-12-12T00:00:00Z' } }] });
+    expect(p.milestones[0].report).toMatchObject({ id: 'new', modifiedAt: '2026-12-12T00:00:00.000Z', attachedAt: '2026-12-11T00:00:00.000Z', stale: true, href: '#/doc/t1/new' });
+  });
+
   it('marks a project whose task query hit the limit, so the counts are not taken for all of its tasks', () => {
     const many = Array.from({ length: P.FIND_LIMIT }, () => ({ state: 'done', milestone: null }));
     const [p] = P.buildRoadmap([PROJECTS[0]], { 'P-1': [] }, { 'P-1': many });

@@ -105,12 +105,24 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     return { total: tasks.length, open: tasks.length - done, done: done, byState: byState };
   }
   /** The same shaping as buildRoadmap of the CLI (kim roadmap show): milestones by order, goal keys as text, linked tasks counted by state. */
-  function buildRoadmap(projects, milestones, tasks) {
+  function reportOf(list) {
+    var rows = (list || []).filter(function (a) { return a && a.kind === 'report'; }).slice().sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || '') || String(b.id).localeCompare(String(a.id)); });
+    var a = rows[0]; if (!a) return null;
+    var meta = a.meta && typeof a.meta === 'object' ? a.meta : {};
+    function isoOf(v) { if (typeof v !== 'string') return null; var ms = Date.parse(v); return Number.isFinite(ms) ? new Date(ms).toISOString() : v; }
+    var modifiedAt = isoOf(meta.modifiedAt);
+    var attachedAt = isoOf(a.registeredAt);
+    return { id: a.id, taskId: a.taskId || null, path: a.path, modifiedAt: modifiedAt, attachedAt: attachedAt, stale: !!(modifiedAt && attachedAt && Date.parse(modifiedAt) > Date.parse(attachedAt)) };
+  }
+  function buildRoadmap(projects, milestones, tasks, reports) {
     return projects.map(function (p) {
       var mine = tasks[p.id] || [];
       var rows = (milestones[p.id] || []).slice().sort(function (a, b) { return a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); }).map(function (m) {
         var g = m.goal && typeof m.goal === 'object' ? m.goal : {};
-        return { id: m.id, order: m.order, status: m.status, title: text(g.title) || m.id, titleStored: text(g.title), goal: text(g.goal), deliverable: text(g.deliverable), success: text(g.success), dependsOn: m.dependsOn, tasks: countOf(mine.filter(function (t) { return t.milestone === m.id; })) };
+        var milestoneTasks = mine.filter(function (t) { return t.milestone === m.id; });
+        var report = null; milestoneTasks.forEach(function (t) { var candidate = reportOf((reports || {})[t.id]); if (candidate && (!report || Date.parse(candidate.attachedAt || '') > Date.parse(report.attachedAt || ''))) report = candidate; });
+        if (report && report.id && report.taskId) report.href = '#/doc/' + encodeURIComponent(report.taskId) + '/' + encodeURIComponent(report.id);
+        return { id: m.id, order: m.order, status: m.status, title: text(g.title) || m.id, titleStored: text(g.title), goal: text(g.goal), deliverable: text(g.deliverable), success: text(g.success), dependsOn: m.dependsOn, tasks: countOf(milestoneTasks), report: report };
       });
       var owned = {}; rows.forEach(function (r) { owned[r.id] = true; });
       var pg = p.goal && typeof p.goal === 'object' ? p.goal : {};
@@ -171,7 +183,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       await Promise.all(projects.map(function (p) {
         return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: TASK_STATES, project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]).then(function (r) { ms[p.id] = r[0]; ts[p.id] = r[1]; });
       }));
-      var rows = buildRoadmap(projects, ms, ts);
+      var reports = {};
+      await Promise.all(Object.keys(ts).flatMap(function (projectId) { return ts[projectId].map(function (t) { return call('ledger', 'artifactsList', { taskId: t.id, kind: 'report', limit: 200 }).then(function (a) { reports[t.id] = a; }); }); }));
+      var rows = buildRoadmap(projects, ms, ts, reports);
       if (gen === cacheGen) roadmapCache = { key: ck, at: Date.now(), rows: rows };
       return { project: arg || null, projects: rows };
     }
@@ -199,6 +213,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var tdata = { items: await call('ledger', 'todo', { actor: todoActor, limit: 1000 }), actor: todoActor };
       // the page of one decision (#/decision/<id>) also reads the stored decision: it shows the options and, once decided, how it ended (the call kim decision show makes)
       if (arg && arg.indexOf('decision:') === 0) tdata.decision = await soft(call('ledger', 'artifactsGet', { id: arg.slice(9) }));
+      var reports = {};
+      await Promise.all(tdata.items.map(function (item) { var key = item.taskId || item.projectId; if (!key) return null; var req = item.taskId ? { taskId: item.taskId, kind: 'report', limit: 200 } : { projectId: item.projectId, kind: 'report', limit: 200 }; return call('ledger', 'artifactsList', req).then(function (a) { reports[key] = a; }); }));
+      tdata.reports = reports;
       return tdata;
     }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };

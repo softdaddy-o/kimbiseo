@@ -466,6 +466,16 @@ describe('module pages in a DOM', () => {
     expect(d.getElementById('nav-roadmap')!.className).toBe('navlink on');
   });
 
+  it('roadmap detail: the newest task report is linked with modification and attachment times, and stale is shown', async () => {
+    const answers = { ...RM, 'ledger.projects': [RM['ledger.projects'][0]], 'ledger.artifactsList': [{ id: 'r1', taskId: '5', kind: 'report', path: 'report:5/a.md', registeredAt: '2026-12-11T00:00:00Z', meta: { modifiedAt: '2026-12-12T00:00:00Z' } }] };
+    const { d } = await open('#/roadmap/P-1', answers);
+    const row = [...d.querySelectorAll('#page tbody tr')][0]!;
+    const link = [...row.querySelectorAll('a')].find((a) => a.textContent === 'Report') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('#/doc/5/r1');
+    expect(row.textContent).toContain('attached after file update');
+    expect([...row.querySelectorAll('[title]')].map((x) => x.getAttribute('title'))).toEqual(expect.arrayContaining(['2026-12-12T00:00:00.000Z', '2026-12-11T00:00:00.000Z']));
+  });
+
   it('roadmap detail: a project with 1000 tasks says the counts are cut', async () => {
     const find = Array.from({ length: 1000 }, (_, i) => ({ id: String(i + 1), state: 'done', milestone: null }));
     const { d } = await open('#/roadmap/P-1', { ...RM, 'ledger.projects': [RM['ledger.projects'][0]], 'ledger.find': find });

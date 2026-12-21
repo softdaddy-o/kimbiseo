@@ -74,12 +74,13 @@ export const PAGES_VIEW_SCRIPT = `
   function editMilestoneText(m, key) { return function (next, base) { var e = {}; var s = {}; e[key] = base; s[key] = next; return core.call('editMilestone', { commandId: core.newCommandId(), id: m.id, actor: 'user', expect: e, set: s }).then(function (r) { return editAnswer(r, key); }); }; }
   function textShown(v) { return v ? el('span', 'kw-text', v) : el('span', 'meta', '-'); }
   function milestoneTable(p) {
-    return UI.table([{ label: '#' }, { label: T('State') }, { label: T('Milestone') }, { label: T('Goal') }, { label: T('Deliverable') }, { label: T('Success') }, { label: T('Tasks') }],
+    return UI.table([{ label: '#' }, { label: T('State') }, { label: T('Milestone') }, { label: T('Goal') }, { label: T('Deliverable') }, { label: T('Success') }, { label: T('Tasks') }, { label: T('Report') }],
       p.milestones.map(function (m) {
         var title = el('span', '', m.title); title.title = m.id;
         if (m.dependsOn.length > 0) title.appendChild(el('div', 'meta', T('depends on') + ' ' + m.dependsOn.join(', ')));
         function cell(key, label, shown, max, multi) { return editable({ key: 'm:' + m.id + ':' + key, label: label + ' ' + m.id, value: key === 'title' ? m.titleStored : m[key], multiline: multi, max: max, shown: shown, save: editMilestoneText(m, key) }); }
-        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), cell('title', T('milestone title'), title, 200, false), cell('goal', T('milestone goal'), textShown(m.goal), 20000, true), cell('deliverable', T('milestone deliverable'), textShown(m.deliverable), 20000, true), cell('success', T('milestone success'), textShown(m.success), 20000, true), taskText(m.tasks)];
+        var reportCell = '-'; if (m.report) { reportCell = el('span', ''); if (m.report.href) { var link = el('a', '', T('Report')); link.href = m.report.href; reportCell.appendChild(link); } else reportCell.appendChild(document.createTextNode(T('Report'))); if (m.report.stale) reportCell.appendChild(UI.badge(T('attached after file update'), 'warn')); reportCell.appendChild(document.createTextNode(' ')); reportCell.appendChild(timeCell(m.report.modifiedAt)); reportCell.appendChild(document.createTextNode(' / ')); reportCell.appendChild(timeCell(m.report.attachedAt)); }
+        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), cell('title', T('milestone title'), title, 200, false), cell('goal', T('milestone goal'), textShown(m.goal), 20000, true), cell('deliverable', T('milestone deliverable'), textShown(m.deliverable), 20000, true), cell('success', T('milestone success'), textShown(m.success), 20000, true), taskText(m.tasks), reportCell];
       }), T('No milestones'));
   }
 
