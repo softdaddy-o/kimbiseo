@@ -2106,9 +2106,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const stored = parsed.data;
         if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
         const at = stamp(mkEnv(tx));
-        const next = DecisionMeta.parse({ ...stored, state: 'withdrawn', closedAt: at });
+        const next = DecisionMeta.parse({ ...stored, state: 'withdrawn', closedAt: at, closedBy: caller, closeReason: req.reason ?? null });
         if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
-        await tx.append('events', { v: ROW_V, type: 'decision.withdrawn', taskId: row.taskId as string, actor: caller, payload: { artifactId: req.id }, at });
+        await tx.append('events', { v: ROW_V, type: 'decision.withdrawn', taskId: row.taskId as string, actor: caller, payload: { artifactId: req.id, ...(req.reason !== undefined ? { reason: req.reason } : {}) }, at });
+        // The owner dismissing a request someone else filed is told to the task: the filer reads it in the thread (D3).
+        if (caller !== stored.by) await tx.append('thread', { v: ROW_V, taskId: row.taskId as string, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.dismissed', decisionId: req.id, by: caller, ...(req.reason !== undefined ? { reason: req.reason } : {}) }), runId: null, ref: null });
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, at);
         return result;

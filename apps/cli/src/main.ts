@@ -1207,13 +1207,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   decisionCmd
     .command('withdraw')
     .argument('<id>', 'the decision id')
+    .option('--reason <text>', 'why (up to 200 characters); the owner dismissing a wrong request should say so')
     .option('--json', 'print one JSON document')
-    .description('take back an open decision (the requester or the owner)')
-    .action(async (id: string, o: { json?: boolean }) => {
+    .description('take back an open decision (the requester), or dismiss it (the owner)')
+    .action(async (id: string, o: { json?: boolean; reason?: string }) => {
       await withBackend(
         io,
         async (b) => {
-          const r = await b.ledger.withdrawDecision({ commandId: newCommandId('dcw'), id, by: 'user' });
+          const r = await b.ledger.withdrawDecision({ commandId: newCommandId('dcw'), id, by: 'user', ...(o.reason !== undefined ? { reason: o.reason } : {}) });
           emit(io, o.json, r, () => (r.ok ? io.out(`withdrew decision ${id}`) : io.err(decisionRefusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
         },

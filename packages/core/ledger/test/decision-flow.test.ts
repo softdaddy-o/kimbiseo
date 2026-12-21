@@ -139,6 +139,24 @@ describe('D2: decide', () => {
   });
 });
 
+describe('D3: dismiss (2204)', () => {
+  it('the owner dismissing a request keeps who and why in the decision and tells the task; the requester taking it back is not a dismissal', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    await ok(h.c.withdrawDecision({ commandId: h.cid(), id, by: 'user', reason: 'filed by mistake' } as never));
+    expect(await meta(h, id)).toMatchObject({ state: 'withdrawn', closedBy: 'user', closeReason: 'filed by mistake' });
+    const line = (await h.c.thread({ taskId: t.id, limit: 100 } as never) as Array<{ text: string; kind: string }>).find((e) => e.kind === 'system' && e.text.includes('decision.dismissed'));
+    expect(JSON.parse(line?.text ?? '{}')).toEqual({ event: 'decision.dismissed', decisionId: id, by: 'user', reason: 'filed by mistake' });
+    const t2 = await mk(h);
+    const id2 = await filed(h, t2.id);
+    await ok(h.as(session).withdrawDecision({ commandId: h.cid(), id: id2, by: 'user', reason: 'changed my mind' } as never));
+    expect(await meta(h, id2)).toMatchObject({ state: 'withdrawn', closedBy: expect.stringContaining(G1), closeReason: 'changed my mind' });
+    const lines = (await h.c.thread({ taskId: t2.id, limit: 100 } as never) as Array<{ text: string }>).filter((e) => e.text.includes('decision.dismissed'));
+    expect(lines).toHaveLength(0);
+  });
+});
+
 describe('D3: withdraw', () => {
   it('the requester and the owner may; another session may not; a closed decision is not open', async () => {
     const h = await boot();

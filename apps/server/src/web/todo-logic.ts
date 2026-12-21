@@ -86,7 +86,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
       id: row.id, taskId: row.taskId, state: m.state, question: m.question, context: m.context, reversible: m.reversible !== false, by: m.by,
       options: m.options.map(function (o) { return { id: o.id, label: o.label, pros: o.pros || [], cons: o.cons || [], recommended: o.id === m.recommend }; }),
       recommendWhy: m.recommend ? m.recommendWhy : null,
-      result: m.state === 'decided' ? { chosen: m.chosen, by: m.decidedBy, at: m.decidedAt, note: m.note } : m.state === 'withdrawn' ? { at: m.closedAt } : null
+      result: m.state === 'decided' ? { chosen: m.chosen, by: m.decidedBy, at: m.decidedAt, note: m.note } : m.state === 'withdrawn' ? { at: m.closedAt, by: m.closedBy || null, reason: m.closeReason || null, dismissed: !!m.closedBy && m.closedBy !== m.by } : null
     };
   }
 
@@ -97,6 +97,13 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     else if (input.acceptRecommended) req.acceptRecommended = true;
     else if (input.values) req.values = input.values;
     else req.choice = input.choice;
+    return req;
+  }
+  /** Dismiss a decision filed by mistake: the owner closes it (D3) with an optional reason. The command id is made from the item, so a double tap is one dismissal. */
+  function dismissRequest(item, reason) {
+    var req = { commandId: 'todo-dismiss:' + item.id, id: item.id.replace(/^decision:/, '') };
+    var r = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
+    if (r) req.reason = r;
     return req;
   }
   function assignRequest(item, to) { return { commandId: 'todo-assign:' + item.id + ':' + to, itemId: item.id, to: to }; }
@@ -152,12 +159,13 @@ export const TODO_LOGIC_SCRIPT = String.raw`
         return { state: copy(state, { name: 'failed', reason: ev.reason || null }), effect: null };
       case 'press': {
         var item = ev.item;
-        var reversible = item.reversible !== false;
+        var dismiss = !!(ev.input && ev.input.dismiss);
+        var reversible = item.reversible !== false || dismiss;
         if (!reversible) {
           var armed = state.armed && state.armed.itemId === item.id && state.armed.what === ev.what && nowMs - state.armed.at <= ARM_MS;
           if (!armed) return { state: copy(state, { name: 'ready', itemId: null, reason: null, armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
         }
-        var effect = ev.assign ? { call: 'assignTodo', req: assignRequest(item, ev.assign) } : { call: 'answerTodo', req: answerRequest(item, ev.input) };
+        var effect = ev.assign ? { call: 'assignTodo', req: assignRequest(item, ev.assign) } : dismiss ? { call: 'withdrawDecision', req: dismissRequest(item, ev.input.reason) } : { call: 'answerTodo', req: answerRequest(item, ev.input) };
         return { state: copy(state, { name: 'answering', itemId: item.id, reason: null, armed: null }), effect: effect };
       }
       case 'ok':
@@ -169,6 +177,6 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, decisionView: decisionView, answerRequest: answerRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

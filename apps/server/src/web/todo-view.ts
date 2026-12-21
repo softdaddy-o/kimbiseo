@@ -38,7 +38,7 @@ export const TODO_VIEW_SCRIPT = `
 
   function todoRun(effect) {
     if (effect.call === 'todo') { refresh(); return; }
-    var req = Object.assign({ actor: AUTHOR }, effect.req);
+    var req = Object.assign({ actor: AUTHOR, by: AUTHOR }, effect.req);
     core.mod('ledger', effect.call, req).then(function (res) {
       if (res && res.ok) todoEvent({ type: 'ok' }); else todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: res && res.reason ? res.reason : 'refused' });
     }, function (e) { todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: e.message }); });
@@ -108,9 +108,19 @@ export const TODO_VIEW_SCRIPT = `
     box.appendChild(ul);
     if (v.recommendWhy) box.appendChild(el('p', 'meta', T('Why recommended') + ': ' + v.recommendWhy));
     if (v.result && v.result.chosen) box.appendChild(el('p', '', T('Decided') + ': ' + v.result.chosen + ' - ' + v.result.by + ' ' + when(v.result.at) + (v.result.note ? ': ' + v.result.note : '')));
-    if (v.result && !v.result.chosen) box.appendChild(el('p', 'meta', T('Withdrawn') + ' ' + when(v.result.at)));
+    if (v.result && !v.result.chosen) box.appendChild(el('p', 'meta', (v.result.dismissed ? T('Dismissed') : T('Withdrawn')) + ' ' + when(v.result.at) + (v.result.reason ? ': ' + v.result.reason : '')));
     if (v.taskId) { var t = el('a', '', ref(v.taskId)); t.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t]])); }
-    if (item && v.state === 'open') { box.appendChild(todoButtons(item)); var r = todoRefusal(item); if (r) box.appendChild(r); }
+    if (item && v.state === 'open') { box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item)); var r = todoRefusal(item); if (r) box.appendChild(r); }
+  }
+  /** A decision filed by mistake is closed here with an optional reason; the one who filed it reads the reason in the task. */
+  function dismissForm(item) {
+    var f = el('div', 'kw-todo-dismiss');
+    f.appendChild(el('p', 'meta', T('Wrong request? Dismiss it; the one who filed it sees your reason.')));
+    var inp = document.createElement('input'); inp.type = 'text'; inp.maxLength = 200; inp.setAttribute('aria-label', T('Reason for dismissing')); inp.placeholder = T('Reason (optional)');
+    var b = UI.button({ variant: 'ghost', label: T('Dismiss (wrong request)'), onClick: function () { todoEvent({ type: 'press', item: item, what: 'dismiss', input: { dismiss: true, reason: inp.value } }); } });
+    b.disabled = todoState.name === 'answering';
+    f.appendChild(inp); f.appendChild(b);
+    return f;
   }
   function todoDetail(box, item, id) {
     var back = el('a', 'kw-back', '< ' + T('To do')); back.href = TD.routeOf(null); box.appendChild(back);

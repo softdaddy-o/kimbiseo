@@ -57,6 +57,9 @@ export const DecisionMeta = z
     decidedBy: z.string().min(1).nullable(),
     decidedAt: z.string().nullable(),
     closedAt: z.string().nullable(),
+    /** Who closed it (D3) and why, when a reason was given: the requester taking it back, or the owner dismissing a wrong request. Rows written before these fields read as null. */
+    closedBy: z.string().min(1).nullable().default(null),
+    closeReason: text(200).nullable().default(null),
   })
   .strict();
 export type DecisionMeta = z.infer<typeof DecisionMeta>;
@@ -78,6 +81,8 @@ export function newDecisionMeta(input: DecisionInput, by: string): DecisionMeta 
     decidedBy: null,
     decidedAt: null,
     closedAt: null,
+    closedBy: null,
+    closeReason: null,
   };
 }
 

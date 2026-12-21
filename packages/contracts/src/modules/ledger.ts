@@ -864,9 +864,9 @@ export const ledgerContract = defineContract({
       req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), choice: z.string().optional(), acceptRecommended: z.boolean().optional(), note: z.string().max(400).optional() }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string(), chosen: z.string() }), Rejected.extend({ current: json.optional() })]),
     },
-    /** D3: the requester or the owner withdraws an `open` decision. */
+    /** D3: the requester or the owner withdraws an `open` decision; the owner doing it is a dismissal of a wrong request, and an optional reason (up to 200 characters) is kept with it. */
     withdrawDecision: {
-      req: z.object({ commandId: z.string(), id: z.string(), by: z.string() }),
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().trim().min(1).max(200).optional() }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
     },
     /** The requester, the owner or a coordinator withdraws an `open` request (R4). */

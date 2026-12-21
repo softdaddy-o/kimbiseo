@@ -168,12 +168,23 @@ describe('the decision page (decision-requests.md 6)', () => {
     expect(s.effect).toBeNull(); // irreversible: the first tap only arms
   });
 
+  it('dismisses a decision with a reason by the withdraw call, without a second tap, one command per item', () => {
+    expect(T.dismissRequest(dItem(), '  wrong request ')).toEqual({ commandId: 'todo-dismiss:decision:d1', id: 'd1', reason: 'wrong request' });
+    expect(T.dismissRequest(dItem(), '   ')).toEqual({ commandId: 'todo-dismiss:decision:d1', id: 'd1' });
+    expect(T.dismissRequest(dItem(), 'x'.repeat(300)).reason).toHaveLength(200);
+    const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'dismiss', input: { dismiss: true, reason: 'no' } }, NOW);
+    expect(s.effect).toEqual({ call: 'withdrawDecision', req: { commandId: 'todo-dismiss:decision:d1', id: 'd1', reason: 'no' } });
+    expect(s.state.name).toBe('answering');
+  });
+
   it('shows the stored decision: options with pros and cons, the mark, and how it ended; an unreadable row is null', () => {
     const v = T.decisionView(row());
     expect(v).toMatchObject({ question: 'Which?', state: 'open', recommendWhy: 'w', result: null });
     expect(v.options.map((o: any) => [o.id, o.recommended, o.pros, o.cons])).toEqual([['A', false, ['p'], []], ['B', true, [], ['x']]]);
     expect(T.decisionView(row({ state: 'decided', chosen: 'A', decidedBy: 'user', decidedAt: 'T', note: 'ok' })).result).toEqual({ chosen: 'A', by: 'user', at: 'T', note: 'ok' });
-    expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2' })).result).toEqual({ at: 'T2' });
+    expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2' })).result).toEqual({ at: 'T2', by: null, reason: null, dismissed: false });
+    expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2', closedBy: 'session:abc' })).result.dismissed).toBe(false);
+    expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2', closedBy: 'user', closeReason: 'wrong' })).result).toEqual({ at: 'T2', by: 'user', reason: 'wrong', dismissed: true });
     expect(T.decisionView(null)).toBeNull();
     expect(T.decisionView({ id: 'x', kind: 'request', meta: {} })).toBeNull();
     expect(T.decisionView({ id: 'x', kind: 'decision', meta: { v: 2 } })).toBeNull();

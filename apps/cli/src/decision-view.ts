@@ -64,7 +64,7 @@ export function renderDecision(r: Row, base?: string): string[] {
   }
   if (v.recommend !== null) out.push(`recommended: ${v.recommend} - ${v.recommendWhy}`);
   if (v.state === 'decided') out.push(`decided: ${v.chosen} by ${v.decidedBy} at ${v.decidedAt}${v.note ? `: ${v.note}` : ''}`);
-  if (v.state === 'withdrawn') out.push(`withdrawn at ${v.closedAt}`);
+  if (v.state === 'withdrawn') out.push(`${v.closedBy !== null && v.closedBy !== v.by ? 'dismissed' : 'withdrawn'} at ${v.closedAt}${v.closedBy ? ' by ' + v.closedBy : ''}${v.closeReason ? ': ' + v.closeReason : ''}`);
   if (v.state === 'open') out.push(`link: ${decisionLink(r.id, base)}`, `decide: kim decision decide ${r.id} <option>   (or --accept-recommended)`);
   return out;
 }
