@@ -2,6 +2,7 @@
 // line-delimited JSON dialect as the real CLI. Prompt markers control its behaviour:
 //   [mark=<file>]   append a line to <file> when the process starts (counts executions)
 //   [sleep=<ms>]    wait before answering
+//   [waitfile=<file>] wait until <file> exists before answering (a run that lives until its test lets it go, not for a fixed time)
 //   [sleepfirst=<ms>] wait before answering, but only on the first start recorded by [mark=...]
 //   [fail]          report a failed run and exit 1
 //   [rate]          report a rate limit error and exit 1
@@ -27,6 +28,8 @@ if (marker) {
 }
 const sleepMs = /\[sleep=(\d+)\]/.exec(prompt);
 if (sleepMs) await new Promise((r) => setTimeout(r, Number(sleepMs[1])));
+const waitFile = /\[waitfile=([^\]]+)\]/.exec(prompt);
+if (waitFile) while (!existsSync(waitFile[1])) await new Promise((r) => setTimeout(r, 50));
 const sleepFirst = /\[sleepfirst=(\d+)\]/.exec(prompt);
 if (sleepFirst && startsBefore === 0) await new Promise((r) => setTimeout(r, Number(sleepFirst[1])));
 

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -87,7 +87,10 @@ describe('sessions.run.started and sessions.run.ended carry their times', () => 
 describe('sessions.run.idle', () => {
   it('is written once for a stretch with no output, matches its schema, and the end adds the stretch to idleMs', async () => {
     const h = await setup({ idleAfterMs: 150 });
-    const run = await h.reserve('[sleep=5000]');
+    // The run lives until this test lets it go (below), not for a fixed time: a fixed 5 s run could end before a loaded machine let the test see it running.
+    const release = join(mkdtempSync(join(tmpdir(), 'kb-sev-rel-')), 'release');
+    dirs.push(join(release, '..'));
+    const run = await h.reserve(`[waitfile=${release}]`);
     await h.sessions.start({ commandId: 's1', runId: run.id });
     // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
     // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
@@ -115,6 +118,7 @@ describe('sessions.run.idle', () => {
     expect(idle[0]).toEqual(expect.objectContaining({ kind: 'decision', runId: run.id, outcome: 'idle' }));
     expect(parseTraceInputs('sessions.run.idle', idle[0]!.inputs)).toEqual({ ok: true });
     expect((idle[0]!.inputs as { sinceOutputMs: number }).sinceOutputMs).toBeGreaterThanOrEqual(150);
+    writeFileSync(release, 'go');
     await h.until(run.id, (s) => s === 'ended');
     const [ended] = await h.events('sessions.run.ended');
     expect((ended!.inputs as { idleMs: number }).idleMs).toBeGreaterThan(0);

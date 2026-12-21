@@ -14,22 +14,39 @@ process.env.KIMBISEO_LINK_SSH_TEST_HOOKS = '1';
 
 const dirs: string[] = [];
 const runIds: string[] = [];
-afterEach(async () => {
-  for (const d of dirs.splice(0)) {
-    for (const f of ['.kimbiseo-runs/runs']) {
+/**
+ * Ends every run process that a launch file in `dir` names. A run that is still starting has no launch file yet, and under load it can write one after the
+ * first look, so this is called again on each retry of the removal below (the process would otherwise keep its folder busy: EBUSY on rmdir).
+ */
+function killRunsIn(dir: string): void {
+  try {
+    for (const id of readdirSync(join(dir, '.kimbiseo-runs/runs'))) {
+      const launch = join(dir, '.kimbiseo-runs/runs', id, 'launch.json');
+      if (!existsSync(launch)) continue;
       try {
-        for (const id of readdirSync(join(d, f))) {
-          const launch = join(d, f, id, 'launch.json');
-          if (existsSync(launch)) {
-            const pid = (JSON.parse(readFileSync(launch, 'utf8')) as { pid?: number }).pid;
-            if (pid) killTree(pid);
-          }
-        }
+        const pid = (JSON.parse(readFileSync(launch, 'utf8')) as { pid?: number }).pid;
+        if (pid) killTree(pid);
       } catch {
-        // no runs
+        // a launch file that is being written: the next look reads it
       }
     }
-    await removeDirPatiently(d);
+  } catch {
+    // no runs
+  }
+}
+
+afterEach(async () => {
+  for (const d of dirs.splice(0)) {
+    const end = Date.now() + 60_000;
+    for (;;) {
+      killRunsIn(d);
+      try {
+        await removeDirPatiently(d, 2_000);
+        break;
+      } catch (e) {
+        if (Date.now() > end) throw e;
+      }
+    }
   }
   runIds.length = 0;
 });
