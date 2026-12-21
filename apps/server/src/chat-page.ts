@@ -127,7 +127,9 @@ export const CHAT_SCRIPT = `
       if (ask.options.length === 0) return { ok: true, answer: { text: text } };
       var n = /^\\d+$/.test(text) ? Number(text) : 0;
       var choice = n >= 1 && n <= ask.options.length ? ask.options[n - 1] : ask.options.filter(function (o) { return o.toLowerCase() === text.toLowerCase(); })[0];
+      if (choice === undefined && isReview(ask) && text.toLowerCase() === 'continue') choice = 'continue';
       if (choice === undefined) return { ok: false, reason: 'pick one of the options' };
+      if (choice === 'continue' && String(reason === undefined ? '' : reason).trim() === '') return { ok: false, reason: 'say what to do next: continue needs your words' };
       var why = reason === undefined ? '' : String(reason).trim();
       return { ok: true, answer: why !== '' ? { choice: choice, text: why } : { choice: choice } };
     }
@@ -316,10 +318,16 @@ export const CHAT_SCRIPT = `
           if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send feedback'); return; }
           press('changes', why.value);
         });
-        actions.appendChild(ok); actions.appendChild(ch);
+        var go = el('button', '', T('Accept and continue')); go.type = 'button';
+        go.addEventListener('click', function () {
+          if (why.hidden) { why.hidden = false; dr.open = true; why.placeholder = T('Say what to do next'); why.focus(); ch.textContent = T('Send feedback'); return; }
+          if (String(why.value).trim() === '') { note(T('Say what to do next: Accept and continue needs your words.'), true); return; }
+          press('continue', why.value);
+        });
+        actions.appendChild(ok); actions.appendChild(go); actions.appendChild(ch);
         card.appendChild(actions);
         card.appendChild(why);
-        card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Give feedback sends the task back to work with your text.')));
+        card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Accept and continue closes this result and goes on with the words you write as the next step. Give feedback sends the task back to work with your text.')));
       } else if (ask.options.length > 0) {
         ask.options.forEach(function (o) {
           var b = el('button', ask.recommend === o ? 'primary' : '', o);

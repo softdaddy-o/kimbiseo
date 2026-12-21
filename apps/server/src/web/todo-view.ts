@@ -44,16 +44,24 @@ export const TODO_VIEW_SCRIPT = `
     }, function (e) { todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: e.message }); });
   }
 
+  var todoWords = {};
   function todoItemById(id) { var rows = (todoData && todoData.items) || []; for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i]; return null; }
 
   function todoButtons(item) {
     var c = TD.controls(item);
     var box = el('div', 'kw-todo-actions');
     var busy = todoState.name === 'answering';
+    // A question of an ask takes the owner's words with the choice (feedback on a result, what to do next): the draft is kept per item.
+    var wordsBox = null;
+    if (c.kind === 'choice' && item.origin && item.origin.source === 'ask') {
+      wordsBox = el('textarea'); wordsBox.value = todoWords[item.id] || ''; wordsBox.placeholder = T('Your words (feedback, or what to do next)'); wordsBox.setAttribute('aria-label', T('Your words'));
+      wordsBox.addEventListener('input', function () { todoWords[item.id] = wordsBox.value; });
+      box.appendChild(wordsBox);
+    }
     var armed = todoState.armed && todoState.armed.itemId === item.id ? todoState.armed.what : null;
     function press(what, input, label, primary) {
       var again = armed === what;
-      var b = UI.button({ variant: primary ? 'primary' : 'ghost', label: again ? T('Tap again to confirm') + ': ' + label : label, onClick: function () { todoEvent({ type: 'press', item: item, what: what, input: input }); } });
+      var b = UI.button({ variant: primary ? 'primary' : 'ghost', label: again ? T('Tap again to confirm') + ': ' + label : label, onClick: function () { todoEvent({ type: 'press', item: item, what: what, input: wordsBox && input.choice ? Object.assign({}, input, { text: wordsBox.value }) : input }); } });
       b.disabled = busy;
       box.appendChild(b);
     }

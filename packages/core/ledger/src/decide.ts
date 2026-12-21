@@ -796,7 +796,7 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false
       conclusion: { resultKind: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? ev.resultKind : 'done' },
       subject: `result-review:${String(ev.runId)}`,
       question: questionText('accept-result'),
-      options: ['approve', 'changes'],
+      options: ['approve', 'changes', 'continue'],
       recommend: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? null : 'approve',
       reversible: true,
       status: 'open',
@@ -1199,6 +1199,11 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
 
   if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
+    // V14:continue: the result is accepted and the owner's own words are the next step of the same task (the next work starts from the approved result). Words are required: there is no next step without them.
+    if (ans.choice === 'continue') {
+      if (said === '') return reject('text-required');
+      return done('ready', 'V14:continue', { nextRunAt: null, nextStep: { kind: 'work', text: said, by: 'user', at: iso(now) } }, { thread: [{ by: 'ledger', kind: 'system', text: stepText('result-accepted-continue') }] });
+    }
     const text = typeof ans.text === 'string' && ans.text ? ans.text : stepText('result-not-accepted');
     return done('ready', 'V14:changes', { nextRunAt: null, nextStep: { kind: 'work', text, by: 'user', at: iso(now) } });
   }

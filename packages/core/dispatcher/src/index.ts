@@ -230,6 +230,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   /** What the last round that reached a ready task did with it when it did not start it: the reason code, the sentence and the time (`queue` reads it; never stored). */
   let lastStartRoundAt: string | null = null;
+  const noted = new Set<string>();
   const passedOver = new Map<string, { reason: string; detail: string; at: string }>();
   const passOver = (taskId: string, reason: string, detail: string): void => {
     passedOver.set(taskId, { reason, detail, at: iso(clock.now()) });
@@ -773,6 +774,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
             await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId, waitedMs: readyMs(task) }, outcome: 'skipped' });
           }
           stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
+          // The owner's side must see it in the same round (health `dispatcher.unplaced` is red from the queue): the task thread says what is missing and where to put it, once per machines file.
+          if (!noted.has(key)) {
+            noted.add(key);
+            try {
+              await ledger.addThread({ commandId: `unmapped:${key}`, taskId: task.id, by: ACTOR, kind: 'system', text: `${stalled}: map the project in machines.json (a key such as ${res.project} or a prefix pattern), or claim the task as a session` });
+            } catch {
+              // The note is a convenience; the health signal and the queue still report it.
+            }
+          }
           passOver(task.id, 'workspace-unmapped', stalled);
           continue;
         }

@@ -97,6 +97,8 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     else if (input.acceptRecommended) req.acceptRecommended = true;
     else if (input.values) req.values = input.values;
     else req.choice = input.choice;
+    // The owner's words go with the choice (feedback, or what to do next): one answer, one request, whichever surface.
+    if (input.text && !input.ack && !input.values) { var said = String(input.text).trim(); if (said) req.text = said; }
     return req;
   }
   /** Dismiss a decision filed by mistake: the owner closes it (D3) with an optional reason. The command id is made from the item, so a double tap is one dismissal. */
@@ -116,6 +118,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     'invalid-choice': 'That option is not one of the choices.',
     'no-recommendation': 'This item has no recommended answer.',
     'answer-shape': 'Give exactly one answer.',
+    'text-required': 'Write what to do next: Accept and continue needs your words.',
     'not-a-notice': 'This item cannot be acknowledged.',
     'item-not-answerable': 'This item is completed by its own fact, not by an answer.',
     'no-such-item': 'This item is not there any more.'

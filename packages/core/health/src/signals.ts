@@ -14,6 +14,8 @@ export interface HealthInputs {
   rounds?: Array<{ atMs: number; ms: number }> | null;
   /** The ready tasks with the time they became ready. */
   readyTasks?: Array<{ taskId: string; since: string }> | null;
+  /** Ready tasks the dispatcher cannot place (no workspace maps their project): each is a problem at once, not when the queue is old. `null`: not read. */
+  unplaced?: Array<{ taskId: string; project: string | null; why: string }> | null;
   /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
   inbox?: Array<{ entryId: string; since: string }> | null;
   /** Active or dependency-ready next milestones with no non-done tasks. */
@@ -158,6 +160,20 @@ export const SIGNALS: SignalDef[] = [
       if (i.readyTasks.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.readyTasks].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
       return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((t) => ({ taskId: t.taskId })) };
+    },
+  },
+  {
+    id: 'dispatcher.unplaced',
+    module: 'dispatcher',
+    unit: 'tasks',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.unplaced) return NOT_MEASURED('the dispatcher queue was not read');
+      return { value: i.unplaced.length, reasons: top(i.unplaced).map((t) => ({ taskId: t.taskId, note: t.why })) };
     },
   },
   {

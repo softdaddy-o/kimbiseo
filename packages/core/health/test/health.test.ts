@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -63,6 +63,14 @@ describe('signals (a row per threshold)', () => {
   it('dispatcher.queue_age: an empty queue is green, and a queue that was not read is unknown', () => {
     expect(level(base({ readyTasks: [] }), 'dispatcher.queue_age').level).toBe('green');
     expect(level(base(), 'dispatcher.queue_age').level).toBe('unknown');
+  });
+
+  it('dispatcher.unplaced: one ready task with no mapped workspace is red at once, naming the task and why; none is green; unread is unknown', () => {
+    const s = level(base({ unplaced: [{ taskId: 't9', project: 'P-x', why: 'no workspace is mapped for project P-x (machines.json)' }] }), 'dispatcher.unplaced');
+    expect(s.level).toBe('red');
+    expect(s.reasons[0]).toMatchObject({ taskId: 't9' });
+    expect(level(base({ unplaced: [] }), 'dispatcher.unplaced').level).toBe('green');
+    expect(level(base(), 'dispatcher.unplaced').level).toBe('unknown');
   });
 
   it.each([[5, 'green'], [16, 'yellow'], [59, 'yellow'], [61, 'red']])('ledger.inbox_age: the oldest new entry %i minutes old is %s; an empty inbox is green and an unread one is unknown', (min, want) => {
@@ -175,6 +183,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
   it('a build without the data, a switched-off backup, too few runs and the context family stay unknown for good, and the score stays green', () => {
     const inputs = base({
       readyTasks: [],
+      unplaced: [],
       inbox: [],
       openWaits: [],
       rounds: [{ atMs: NOW.getTime(), ms: 100 }],

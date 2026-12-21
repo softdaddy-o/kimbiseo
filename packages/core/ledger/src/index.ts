@@ -2429,8 +2429,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // recommendation answers it; who may is judged there (the owner), with the caller this call already carries.
       const decisionId = decisionIdOfItem(req.itemId);
       if (decisionId !== null) {
-        if (req.ack === true || req.values !== undefined || req.text !== undefined || [req.choice !== undefined, req.acceptRecommended === true].filter(Boolean).length !== 1) return rej('answer-shape') as never;
-        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...(req.choice !== undefined ? { choice: req.choice } : { acceptRecommended: true }) } as never, undefined as never)) as { ok: boolean; reason?: string };
+        // The owner's words may come with the choice: they are the note of the decision, and the decision writes the note to the task thread (one answer path for every surface).
+        if (req.ack === true || req.values !== undefined || [req.choice !== undefined, req.acceptRecommended === true].filter(Boolean).length !== 1) return rej('answer-shape') as never;
+        const note = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim().slice(0, 400) : undefined;
+        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...(req.choice !== undefined ? { choice: req.choice } : { acceptRecommended: true }), ...(note !== undefined ? { note } : {}) } as never, undefined as never)) as { ok: boolean; reason?: string };
         if (!r.ok) return rej(r.reason ?? 'refused') as never;
         const row = await storage.transaction((tx) => tx.get('artifacts', decisionId));
         return { ok: true, itemId: req.itemId, taskId: (row?.taskId as string | undefined) ?? null, state: null, outcome: 'answered' } as never;
@@ -2457,8 +2459,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           return result;
         })) as never;
       }
-      const modes = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true, req.text !== undefined].filter(Boolean).length;
-      if (modes !== 1) return rej('answer-shape') as never;
+      // One answer is a choice (or the recommendation, or values) and the owner's words may come with it; words alone answer a question that has no options.
+      const picks = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true].filter(Boolean).length;
+      if (picks > 1 || (picks === 0 && req.text === undefined) || (req.values !== undefined && req.text !== undefined)) return rej('answer-shape') as never;
+      const said = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : null;
       // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
       const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, req.commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
       if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
@@ -2472,6 +2476,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const options = (ask.options as string[] | undefined) ?? [];
       if (ask.kind === 'notice') return rej('use-ack') as never; // a notice is closed by an ack only, never by a choice (it must not reach the task's answer transition)
       if (ask.kind === 'spec_gap') {
+        // The words of an owner are never dropped: a specification question takes values, a choice or words alone, not a choice with words (nowhere to keep them).
+        if (said !== null && (req.choice !== undefined || req.acceptRecommended === true)) return rej('answer-shape') as never;
         const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
         const r = (await handlers.answerSpecGap({ commandId: req.commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
         return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered' } : rej(r.reason ?? 'refused')) as never;
@@ -2481,10 +2487,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       let answer: Rec;
       if (req.acceptRecommended) {
         if (typeof ask.recommend !== 'string' || ask.recommend === '') return rej('no-recommendation') as never;
-        answer = { choice: ask.recommend };
+        answer = { choice: ask.recommend, ...(said !== null ? { text: said } : {}) };
       } else if (req.choice !== undefined) {
-        if (options.length > 0 && !options.includes(req.choice)) return rej('invalid-choice') as never;
-        answer = { choice: req.choice };
+        // A review also takes `continue` (accept the result and go on with the owner's words), also on a question opened before that option existed.
+        const extra = ask.decision === 'accept-result' && req.choice === 'continue';
+        if (options.length > 0 && !options.includes(req.choice) && !extra) return rej('invalid-choice') as never;
+        answer = { choice: req.choice, ...(said !== null ? { text: said } : {}) };
       } else answer = { text: req.text };
       const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
       if (!task) return rej('no-such-task') as never;

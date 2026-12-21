@@ -165,6 +165,7 @@ describe('the owner message is derived from the stored ask and the default defin
     expect(text.options).toEqual([
       { id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'done' }, recommended: true },
       { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'ready to run' }, recommended: false },
+      { id: 'continue', label: 'Accept and continue', consequence: 'The task becomes ready to run.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'ready to run' }, recommended: false },
     ]);
   });
   it('the conclusion kind the run reported is kept on the question and worded from the kind', async () => {

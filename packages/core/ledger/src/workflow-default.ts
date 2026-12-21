@@ -12,7 +12,7 @@ const RUNNING_ASKS: WorkflowStatus['asks'] = ['accept-result', 'escalation', 'vc
 
 /** Each decision's options and the route each one fires; a run's own question takes its options from the ask and fires the plain answer route. */
 const DECISIONS: DecisionSpec[] = [
-  { id: 'accept-result', options: [{ id: 'approve', route: 'V14:approve', recommend: 'producer' }, { id: 'changes', route: 'V14:changes' }] },
+  { id: 'accept-result', options: [{ id: 'approve', route: 'V14:approve', recommend: 'producer' }, { id: 'changes', route: 'V14:changes' }, { id: 'continue', route: 'V14:continue' }] },
   { id: 'escalation', options: ['keep-waiting', 'proceed', 'hold', 'close'].map((id) => ({ id, route: `V14:${id}` })) },
   { id: 'vcs-conflict', options: [...['keep-waiting', 'proceed', 'hold', 'close'].map((id) => ({ id, route: `V14:${id}` })), { id: 'adopt', route: 'V30' }] },
   { id: 'run-question', options: [], optionsFromAsk: 'V14' },

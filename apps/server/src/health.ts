@@ -76,6 +76,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
+  const queue = await safe(() => host.dispatcher.queue({ limit: 500 }));
   const outboxes = await Promise.all(
     (
       [
@@ -99,6 +100,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     now,
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.taskId, since: t.since })) : null,
+    unplaced: queue ? queue.rows.filter((r) => r.status === 'skipped' && r.reason === 'workspace-unmapped').map((r) => ({ taskId: r.taskId, project: r.project, why: `no workspace is mapped for project ${r.project ?? '(none)'} (machines.json)` })) : null,
     milestoneIdle: milestones && allTasks ? (() => {
       const open = new Map<string, number>();
       for (const t of allTasks) if (t.milestone && t.state !== 'done') open.set(t.milestone, (open.get(t.milestone) ?? 0) + 1);

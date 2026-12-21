@@ -38,7 +38,7 @@ describe('ledger.answerTodo', () => {
     const id = `ask:${a.askId}`;
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: 'change:100', actor: 'user', choice: 'a' })).toMatchObject({ ok: false, reason: 'item-not-answerable' });
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'user' })).toMatchObject({ ok: false, reason: 'answer-shape' });
-    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'user', choice: 'a', text: 'x' })).toMatchObject({ ok: false, reason: 'answer-shape' });
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'user', choice: 'a', acceptRecommended: true })).toMatchObject({ ok: false, reason: 'answer-shape' });
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'user', choice: 'z' })).toMatchObject({ ok: false, reason: 'invalid-choice' });
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'user', acceptRecommended: true })).toMatchObject({ ok: false, reason: 'no-recommendation' });
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: 'ask:nope', actor: 'user', choice: 'a' })).toMatchObject({ ok: false, reason: 'no-such-item' });

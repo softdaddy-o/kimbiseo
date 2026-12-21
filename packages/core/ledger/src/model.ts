@@ -388,6 +388,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V13je', rule: 'V13e', event: 'resolve-judgment', from: ['waiting'], to: ['running'], summary: 'judgment verdict escalate' },
   { id: 'V14', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'answer to an open question' },
   { id: 'V14:approve', rule: 'V14', event: 'answer', from: ['running'], to: ['done'], summary: 'result_review approved' },
+  { id: 'V14:continue', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'result_review accepted and continued: the owner words are the next step of the task' },
   { id: 'V14:changes', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'result_review answered with changes: the next step is work again' },
   { id: 'V14:keep-waiting', rule: 'V14', event: 'answer', from: ['running'], to: ['waiting'], summary: 'escalated question answered keep-waiting: a new wait' },
   { id: 'V14:proceed', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'escalated question answered proceed, or keep-waiting could not be rebuilt' },

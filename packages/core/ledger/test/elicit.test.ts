@@ -264,3 +264,12 @@ describe('review of SP1b: N1, N3, N4, N5', () => {
   });
 });
 
+describe('the words of an owner on a specification question (2212)', () => {
+  it('answerTodo refuses a choice with words: the words have nowhere to be kept, so they are never dropped silently', async () => {
+    const h = await world();
+    await draft(h, 'milestone', 'm1', draftSpec());
+    const ask = (await gaps(h))[0]!;
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${ask.id}`, actor: 'user', choice: 'accept-recommended', text: 'looks fine, go' })).toMatchObject({ ok: false, reason: 'answer-shape' });
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${ask.id}`, actor: 'user', acceptRecommended: true, text: 'looks fine, go' })).toMatchObject({ ok: false, reason: 'answer-shape' });
+  });
+});

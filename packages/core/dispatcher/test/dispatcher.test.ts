@@ -557,6 +557,17 @@ describe('dispatcher placement (machines.json)', () => {
     expect(Object.fromEntries(after.rows.map((r) => [r.taskId, r.assignees]))).toEqual({ a: ['kimbiseo:auto'], b: ['session:*', 'llm:*', 'person:*'] });
   });
 
+  it('a ready task whose project no machine maps is passed over with a note in its thread in the same round, once, saying what is missing (never silent)', async () => {
+    const w = world({ tasks: [task({ id: 'u1', project: 'P-nowhere' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
+    await d.tick();
+    await d.tick();
+    const notes = w.calls.filter((c) => c.startsWith('thread unmapped:'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/no workspace for project P-nowhere on machine m1.*machines\.json/);
+    expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ taskId: 'u1', status: 'skipped', reason: 'workspace-unmapped' });
+  });
+
   it('changeLink fills the submitLink of the workspace entry that serves the project, without listing anything', async () => {
     const w = world({ tasks: [], runs: [] });
     const entry = (link?: string) => ({ plugin: 'workspace-p4', ...(link ? { options: { submitLink: link } } : {}) });

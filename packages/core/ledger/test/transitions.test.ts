@@ -364,6 +364,18 @@ const scenarios: Record<string, Scenario> = {
     expect((await h.c.thread({ taskId: id })).filter((p) => p.kind === 'comment').map((p) => [p.by, p.text])).toEqual([['user', 'Do it again, shorter.']]);
     return id;
   },
+  'V14:continue': async (h) => {
+    const { id, runId } = await running(h, { ack: 'user' });
+    const art = await artifact(h, id, 'result');
+    const r = await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    // the words are required: there is no next step without them, and the question stays open
+    expect(await tr(h, id, 'answer', 'user', { askId: r.askId, answer: { choice: 'continue' } })).toMatchObject({ ok: false, reason: 'text-required' });
+    await ok(tr(h, id, 'answer', 'user', { askId: r.askId, answer: { choice: 'continue', text: 'The design is fine. Start the implementation.' } }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', nextStep: { kind: 'work', text: 'The design is fine. Start the implementation.' } });
+    expect((await h.c.asks({ taskId: id }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'continue' } });
+    expect((await h.c.thread({ taskId: id })).filter((p) => p.kind === 'comment').map((p) => [p.by, p.text])).toEqual([['user', 'The design is fine. Start the implementation.']]);
+    return id;
+  },
   'V14:keep-waiting': async (h) => {
     const e = await escalated(h);
     const r = await ok(tr(h, e.id, 'answer', 'user', { askId: e.askId, answer: { choice: 'keep-waiting' } }));
