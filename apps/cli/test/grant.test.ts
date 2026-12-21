@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, kimProcess, makeHome } from './helpers.js';
+import { kim, kimProcess, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const serverBin = join(resolve(fileURLToPath(new URL('../../..', import.meta.url))), 'apps', 'server', 'dist', 'bin.js');
@@ -64,6 +64,82 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(a.stdout).toContain('kim grant keepalive ka --pid <job pid>'); // a long job is told how to be beaten for
     const q = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
     expect(q.stdout).toMatch(/you are queued: wait with `kim grant wait kb`/);
+  });
+
+  it('a queued request prints what to do meanwhile (text and JSON); a granted one does not (task 2063)', async () => {
+    const home = fresh();
+    const a = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    expect(a.stdout).not.toContain('While queued');
+    const q = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    expect(q.stdout).toContain('While queued: keep doing work that needs no editor');
+    expect(q.stdout).toContain('`kim grant request <resource> --mode read`');
+    expect(q.stdout).toContain('read-only');
+    expect(q.stdout).toContain('Do not launch another editor or headless Unreal.');
+    expect(q.stdout).toContain('Run `kim grant list`');
+    expect(q.stdout).toContain('not a reason to end your turn');
+    const qj = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb', '--json'])).stdout);
+    expect(qj.whileQueued).toContain('While queued');
+    expect(qj).toMatchObject({ state: 'open', reply: { rank: 1 } });
+    expect(json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout).whileQueued).toContain('While queued');
+    expect(json((await kim(home, ['grant', 'request', 'm2', '--session', 'sess-a', '--json'])).stdout).whileQueued).toBeUndefined();
+  });
+
+  it('kim grant release --as-owner accepts the lease id that kim grant list shows, not only the request key (task 2063)', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'a-long-request-key']);
+    const list = (await kim(home, ['grant', 'list'])).stdout;
+    const leaseId = /lease (\S+)\)/.exec(list)?.[1];
+    expect(leaseId).toBeTruthy();
+    const r = await kim(home, ['grant', 'release', leaseId!, '--as-owner', '--reason', 'editor closed', '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(json(r.stdout)).toMatchObject({ requestKey: 'a-long-request-key', ok: true });
+    expect(json((await kim(home, ['grant', 'status', 'a-long-request-key', '--json'])).stdout)).toMatchObject({ state: 'ended' });
+  });
+
+  it('kim grant list asks for the live states itself (ended leases cannot hide a live one), and a lease id works for status (task 2063)', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const listed = json(`{"x":${(await kim(home, ['grant', 'list', '--json'])).stdout}}`).x as Array<{ id: string; requestKey: string; state: string }>;
+    expect(listed.map((l) => l.requestKey).sort()).toEqual(['ka', 'kb']);
+    const waiting = listed.find((l) => l.requestKey === 'kb')!;
+    expect(json((await kim(home, ['grant', 'status', waiting.id, '--json'])).stdout)).toMatchObject({ requestKey: 'kb', state: 'open' });
+  });
+
+  it('a keyless repeat request of a queued session, resource and mode reuses the queued request: no duplicate (task 2063)', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--json'])).stdout);
+    const second = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--json'])).stdout);
+    const third = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b']);
+    expect(second.requestKey).toBe(first.requestKey);
+    expect(second.reused).toBe(true);
+    expect(third.stdout).toContain('reused, nothing added');
+    const list = json(`{"x":${(await kim(home, ['grant', 'list', '--json'])).stdout}}`).x as Array<{ requestKey: string }>;
+    expect(list.filter((l) => l.requestKey === first.requestKey)).toHaveLength(1);
+    expect(list).toHaveLength(2);
+    // another mode or another session is its own request
+    const other = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--json'])).stdout);
+    expect(other.requestKey).not.toBe(first.requestKey);
+  });
+
+  it('the default mode is write, so a read request is granted next to a holder; exclusive needs a reason and blocks readers (task 2063)', async () => {
+    const home = fresh();
+    const w = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'kw', '--json'])).stdout);
+    expect(w.state).toBe('held');
+    expect(w.leases[0].mode).toBe('write');
+    const r = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--mode', 'read', '--key', 'kr', '--json'])).stdout);
+    expect(r).toMatchObject({ state: 'held' });
+    expect(r.leases[0].mode).toBe('read');
+    // exclusive without a reason is refused and nothing is queued
+    const bare = await kim(home, ['grant', 'request', 'm2', '--session', 'sess-a', '--mode', 'exclusive', '--key', 'kx']);
+    expect(bare.code).toBe(2);
+    expect(bare.stderr).toContain('--note');
+    const x = json((await kim(home, ['grant', 'request', 'm2', '--session', 'sess-a', '--mode', 'exclusive', '--note', 'consistent snapshot', '--key', 'kx', '--json'])).stdout);
+    expect(x).toMatchObject({ state: 'held' });
+    const blocked = json((await kim(home, ['grant', 'request', 'm2', '--session', 'sess-b', '--mode', 'read', '--key', 'kr2', '--json'])).stdout);
+    expect(blocked.state).toBe('open');
+    expect(blocked.whileQueued).toContain('--mode read');
   });
 
   it('refuses a release by a session that does not hold the grant, and changes nothing', async () => {
@@ -164,14 +240,14 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json(second.stdout).requestKey).not.toBe(first.requestKey);
   });
 
-  it('R9: a second keyless request of the same session, resource and task closes the older waiting one', async () => {
+  it('R9: a second request of the same family (same session and task, keys differing in the last digits) closes the older waiting one', async () => {
     const home = fresh();
+    const t9 = await seedTask(home, 'nine');
     expect(json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--json'])).stdout).state).toBe('held');
-    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', t9, '--key', 'fam-1', '--json'])).stdout);
     expect(first.state).toBe('open');
-    const second = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    const second = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', t9, '--key', 'fam-2', '--json'])).stdout);
     expect(second.state).toBe('open');
-    expect(second.requestKey).not.toBe(first.requestKey);
     const old = json((await kim(home, ['grant', 'status', first.requestKey, '--json'])).stdout);
     expect(old.leases[0]).toMatchObject({ state: 'released', endReason: 'superseded' });
   });

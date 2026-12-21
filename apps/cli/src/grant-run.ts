@@ -39,6 +39,8 @@ export type GrantRunResult =
   | { started: true; exitCode: number; signal: string | null; spawnError?: string; beats: number; grantEnded: string | null; released: string[]; releaseRefusals: Array<{ leaseId: string; refusal: string }> };
 
 const EXIT_SPAWN_FAILED = 127;
+/** The grant ended (released, revoked, reclaimed) while the command ran: the command was stopped, this is the exit code (task 2063). */
+export const EXIT_GRANT_ENDED = 6;
 /** The pauses of a release that cannot reach the server: about a minute in all, then the lease is left to the inactive rule (R11) and the result says so. */
 export const DEFAULT_RELEASE_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
 
@@ -129,8 +131,16 @@ export async function runGrant(res: Resources, o: GrantRunOptions, signals: Reco
         started.stop?.();
         return null;
       });
+      // A grant that ends while the command runs (released, revoked, reclaimed): the command and its children are stopped at once, so nothing runs under no grant.
+      let grantLost = false;
+      void ka.then((r) => {
+        if (r && !done && (r.end === 'lease-ended' || r.end === 'refused')) {
+          grantLost = true;
+          started.stop?.();
+        }
+      });
       const exit = await started.exited;
-      const kr = await ka; // the next tick sees the command gone; a lease that ended meanwhile returned earlier and left the command running
+      const kr = await ka; // the next tick sees the command gone
       if (kaError || !kr) throw (kaError as { e: unknown } | null)?.e ?? new Error('keepalive failed');
       const grantEnded = kr.end === 'lease-ended' || kr.end === 'refused' ? (kr.refusal ?? kr.end) : null;
 
@@ -149,7 +159,7 @@ export async function runGrant(res: Resources, o: GrantRunOptions, signals: Reco
       const releaseRefusals = given.refusals;
       // A stop that came from us wins: on some systems the child ends with a plain code, not a signal.
       const abort = o.abortCode();
-      return { started: true, exitCode: abort ?? exitCodeOf(exit, signals), signal: exit.signal, ...(exit.error ? { spawnError: exit.error } : {}), beats: kr.beats, grantEnded, released, releaseRefusals };
+      return { started: true, exitCode: abort ?? (grantLost ? EXIT_GRANT_ENDED : exitCodeOf(exit, signals)), signal: exit.signal, ...(exit.error ? { spawnError: exit.error } : {}), beats: kr.beats, grantEnded, released, releaseRefusals };
     } catch (e) {
       // The start or the keepalive failed: the command is stopped (bounded wait for its end), then the grant is given back, by the ids seen at its arrival.
       if (job?.stop) {

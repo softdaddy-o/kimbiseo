@@ -912,6 +912,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
       const state = by === '' ? probe : probe === 'free' || probe === 'unknown' || probe === 'not observed' ? by : `${by} (${probe})`;
       out.push(`    ${r.id} (${r.kind}): ${r.present === false && by === '' ? 'absent' : state}`);
     }
+    if (m.held.rows.some((h) => h.overdue)) out.push('    an OVERDUE lease is ended by the manager only when its resource reclaim mode is on; the owner or a coordinator ends it now: kim grant release <lease id> --as-owner --reason "<why>"');
     out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : oneLine(h.worker.actor, 24)}` : ''}${h.orphaned ? ' ORPHANED (its run is not live)' : ''}${h.liveness === 'gone' ? ' PROCESS GONE' : h.liveness === 'idle' ? ' IDLE' : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));
   }

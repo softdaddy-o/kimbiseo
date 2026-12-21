@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf, runGrant } from '../src/grant-run.js';
+import { EXIT_GRANT_ENDED, exitCodeOf, runGrant } from '../src/grant-run.js';
 import type { GrantRunOptions, RunningJob } from '../src/grant-run.js';
 
 // lease-reclaim.md 6.4: the transition table of `kim grant run`, row by row, with fakes for the server and the command.
@@ -126,15 +126,17 @@ describe('runGrant', () => {
     expect(r.releases[0]).toMatchObject({ outcome: 'fail' });
   });
 
-  it('row 9: a grant that ends while the command runs leaves the command running; only the beating stops, and the exit code is still the command\'s', async () => {
+  it('row 9: a grant that ends while the command runs stops the command (and its children), and the exit code is 6, not the command\'s (task 2063)', async () => {
     let reads = 0;
     const r = rig({ status: () => (++reads <= 3 ? granted : { requestKey: 'k', state: 'ended', event: null, leases: [{ id: 'l1', state: 'released' }] }) });
-    const run = runGrant(r.res as never, r.opts, SIGNALS);
-    await new Promise((res) => setTimeout(res, 20));
-    expect(r.beats.filter((b) => b.jobOpen === true).length).toBeGreaterThanOrEqual(1);
-    r.finish({ code: 7, signal: null });
-    const res = await run;
-    expect(res).toMatchObject({ started: true, exitCode: 7, grantEnded: 'lease-ended', released: [] });
+    let stops = 0;
+    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      (r as unknown as { stopJob: () => void }).stopJob = () => resolve({ code: 1, signal: 'SIGTERM' });
+    });
+    r.opts.start = () => ({ exited, stop: () => { stops++; (r as unknown as { stopJob: () => void }).stopJob(); } });
+    const res = await runGrant(r.res as never, r.opts, SIGNALS);
+    expect(stops).toBe(1);
+    expect(res).toMatchObject({ started: true, exitCode: EXIT_GRANT_ENDED, grantEnded: 'lease-ended', released: [] });
   });
 
   it('row 10: a stop signal ends the grant with outcome aborted', async () => {

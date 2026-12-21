@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { transitionNext } from './refusal-hints.js';
 import { migrateWakes } from './migrate-wakes.js';
+import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -3332,8 +3333,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     };
     const waiting = await b.resources.leases({ state: 'requested' });
     const granted = await b.resources.leases({ state: 'granted' });
-    if (waiting.length >= LEASE_CAP || granted.length >= LEASE_CAP) return { refusal: 'too-many-leases' };
     const open = [...waiting, ...granted];
+    // A lease id (the id `kim grant list` shows) names the request it belongs to: an owner who sees a lease can end it without finding its key first. An exact id wins over the plain-id search and over the cap (task 2063).
+    const byLease = open.find((l) => l.id === key);
+    if (byLease !== undefined) return { key: byLease.requestKey };
+    if (waiting.length >= LEASE_CAP || granted.length >= LEASE_CAP) return { refusal: 'too-many-leases' };
     const candidates = [...new Set(open.map((l) => l.requestKey).filter(listed))].sort();
     if (candidates.length === 1) return { key: candidates[0] as string };
     if (candidates.length > 1) return { refusal: 'ambiguous-request', candidates };
@@ -3365,6 +3369,16 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     for (const l of mine) await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } }).catch(() => undefined);
     return mine.length > 0 ? await b.resources.requestStatus({ requestKey: key }) : status;
   };
+  /** Printed under a request that waits, so a session that reads nothing else knows what it may do meanwhile (task 2063). */
+  const WHILE_QUEUED = [
+    'While queued: keep doing work that needs no editor (read code/assets, plan, prepare scripts and steps).',
+    'For inspection only (inspect, query, screenshot in an editor already open) ask for a read grant: `kim grant request <resource> --mode read`; it is granted next to a writer, and a read lease does not allow a level change, save, PIE, asset edit or close (those need write).',
+    'Without a read grant, an editor already open on this machine may still be looked at read-only.',
+    'Do not launch another editor or headless Unreal.',
+    'Keep one request: a repeat request for the same resource reuses the queued one.',
+    'A queued grant is not a reason to end your turn or stop: list the remaining work that needs no editor and keep doing it; finish the editor-free parts completely (scripts, specs, tests, analysis) so the editor step is only execution.',
+    'Run `kim grant list` to see when it is granted.',
+  ].join(' ');
   const showGrant = (status: RequestStatus): void => {
     for (const l of status.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state}${l.blockedReason ? ` (waits: ${l.blockedReason})` : ''}${l.endReason ? ` (${l.endReason})` : ''}`);
     // A grant that arrived while the holder was not watching (it was queued) has not started until the holder says so: the holder must see that, or R8 revokes it unseen (#2089).
@@ -3379,12 +3393,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     }
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
     if (status.event) io.out(`event: ${status.event}${status.reason ? ` (${status.reason})` : ''}`);
+    if (status.state === 'open') io.out(WHILE_QUEUED);
   };
   grantCmd
     .command('request')
     .argument('<resources...>', 'resource ids')
     .option('--session <id>', 'the full id of the asking session (or KIM_SESSION_ID)')
-    .option('--mode <mode>', 'read, write or exclusive', 'exclusive')
+    .option('--mode <mode>', 'read (look at what is open: inspect, query, screenshot), write (change it; readers still allowed) or exclusive (no other holder, readers too; needs --note with the reason)', 'write')
     .option('--eta <minutes>', 'minutes the session expects to hold it', '60')
     .option('--priority <n>', 'higher goes first', '0')
     .option('--key <id>', 'the request id; asking again with the same id returns the same grant (the default is a new id, printed in the answer)')
@@ -3410,10 +3425,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         process.exitCode = 2;
         return;
       }
+      if (o.mode === 'exclusive' && (o.note ?? '').trim() === '') {
+        io.err('error: --mode exclusive blocks readers too: give the reason with --note "<why no reader may look>" (the default mode write lets readers in)');
+        process.exitCode = 2;
+        return;
+      }
       // A closed request id is never reused (R9), so a default id is new for every request; repeat a request with the id this command printed.
       // The default key ends in one digits-only segment (R9), so keyless requests of one session, resource set and mode are one family and the newer closes the older.
       // With a credential the session is the placeholder, which the server replaces: the default id must not be built from it.
-      const key = o.key ?? `${session === CREDENTIAL_SESSION ? 'credential' : session}:${resources.join('+')}:${o.mode}-${Date.now()}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+      let key = o.key ?? `${session === CREDENTIAL_SESSION ? 'credential' : session}:${resources.join('+')}:${o.mode}-${Date.now()}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+      const keyless = o.key === undefined;
+      let reused = false;
       await withBackend(
         io,
         async (b) => {
@@ -3422,6 +3444,16 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (taskId === null) {
             const mine = (await b.sessions.active({ kinds: ['external'] })).filter((x) => x.taskId !== null && (o.for === undefined ? x.claimedBy === `declared:${session.toLowerCase()}` : workerOf(x).id === o.for));
             if (mine.length === 1) taskId = mine[0]!.taskId;
+          }
+          // A keyless repeat of a request that still waits (same session, resources, mode and task) is that request: its place in the queue stays and no duplicate is added (task 2063).
+          if (keyless && session !== CREDENTIAL_SESSION) {
+            const prefix = `${session}:${resources.join('+')}:${o.mode}-`;
+            const waiting = (await b.resources.leases({ state: 'requested' })).filter((l) => l.taskId === taskId && l.requestKey.startsWith(prefix) && /^\d+$/.test(l.requestKey.slice(prefix.length)));
+            const oldest = waiting.sort((x, y) => (x.requestedAt < y.requestedAt ? -1 : x.requestedAt > y.requestedAt ? 1 : 0))[0];
+            if (oldest !== undefined) {
+              key = oldest.requestKey;
+              reused = true;
+            }
           }
           const r = await b.resources.request({
             commandId: grantId(),
@@ -3457,8 +3489,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           // The server names a session as itself: `--for` from anyone but the owner or a coordinator ends with another holder, and that is said.
           const named = status.leases[0]?.holder;
           if (o.for !== undefined && named !== undefined && named !== o.for && !o.json) io.err(`note: the holder is ${named}, not ${o.for}: --for is for the owner or a coordinator`);
-          emit(io, o.json, { requestKey: key, ...status }, () => {
-            io.out(`request ${key}`);
+          emit(io, o.json, { requestKey: key, ...(reused ? { reused: true } : {}), ...(status.state === 'open' ? { whileQueued: WHILE_QUEUED } : {}), ...status }, () => {
+            io.out(`request ${key}${reused ? ' (your earlier request, still queued: reused, nothing added)' : ''}`);
             showGrant(status);
             if (o.for === undefined) grantAdvice(key, status);
           });
@@ -3479,7 +3511,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (key === null) return;
           const status = await b.resources.requestStatus({ requestKey: key });
           if (status.refusal) process.exitCode = 2;
-          emit(io, o.json, { requestKey: key, ...status }, () => {
+          emit(io, o.json, { requestKey: key, ...(status.state === 'open' ? { whileQueued: WHILE_QUEUED } : {}), ...status }, () => {
             if (status.refusal) io.err(`no such request: ${key} (${status.refusal})`);
             else showGrant(status);
           });
@@ -3589,11 +3621,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const all = await b.resources.leases({ ...(o.resource ? { resourceId: o.resource } : {}) });
-          const live = all.filter((l) => l.state === 'granted' || l.state === 'requested');
+          // The lease query answers the oldest 1000 rows of any state, so ended leases could hide a live one: ask for the live states themselves.
+          const base = o.resource ? { resourceId: o.resource } : {};
+          const live = [...(await b.resources.leases({ ...base, state: 'granted' })), ...(await b.resources.leases({ ...base, state: 'requested' }))].sort((x, y) => (x.requestedAt < y.requestedAt ? -1 : x.requestedAt > y.requestedAt ? 1 : x.id < y.id ? -1 : 1));
+          const now = new Date().toISOString();
+          const overdue = live.filter((l) => l.state === 'granted' && l.dueAt !== null && l.dueAt !== undefined && l.dueAt < now);
           emit(io, o.json, live, () => {
             if (live.length === 0) io.out('no grant is held or waiting');
-            for (const l of live) io.out(`${l.resourceId} ${l.mode}: ${l.state} by ${l.holder} (request ${l.requestKey})`);
+            for (const l of live) io.out(`${l.resourceId} ${l.mode}: ${l.state} by ${l.holder} (request ${l.requestKey}, lease ${l.id})${overdue.includes(l) ? ` OVERDUE since ${l.dueAt}` : ''}`);
+            if (overdue.length > 0) io.out('a lease that is past its estimate is ended by the manager only when its resource\'s reclaim mode is on (mode warn only says OVERDUE); the owner or a coordinator ends it now with `kim grant release <lease id or request> --as-owner --reason "<why>"`');
           });
         },
         { quiet: true, json: o.json ?? false },
@@ -3670,13 +3706,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   grantCmd
     .command('run')
     .argument('<key>', 'the request id, or the plain id inside an imported key')
-    .argument('<command...>', 'the executable and its arguments, after `--` (run directly: name a script host as the executable)')
+    .argument('<command...>', 'the executable and its arguments: everything from the executable on is passed to it untouched, also an argument that starts with `-` (kim puts the `--` for you; writing it is allowed). Run directly: name a script host as the executable')
     .option('--session <id>', 'the full id of the owner or a registered actor (or KIM_SESSION_ID)')
     .option('--timeout <sec>', 'give up waiting for the grant after this many seconds; the command is then not started (exit 4)', '600')
     .option('--interval <sec>', 'seconds between beats while the command runs (10 to 300)', '60')
     .option('--keep', 'do not give the grant back when the command ends (default: give it back)')
     .option('--json', 'print one JSON document')
-    .description('wait for the grant, start the command and keep the grant alive while it runs, in one process, so nothing sits between the grant and the start (lease-reclaim.md 6.4). Needs a running server. The exit code is the command\'s; 2, 4 and 5 mean it was not started (refused, not granted in time, the request ended)')
+    .description('wait for the grant, start the command and keep the grant alive while it runs, in one process, so nothing sits between the grant and the start (lease-reclaim.md 6.4). Needs a running server. The exit code is the command\'s; 2, 4 and 5 mean it was not started (refused, not granted in time, the request ended); 6 means the grant ended (released, revoked, reclaimed) while the command ran, so the command and its children were stopped')
     .action(async (given: string, command: string[], o: { session?: string; timeout: string; interval: string; keep?: boolean; json?: boolean }) => {
       const session = sessionOf(o);
       const timeout = Number(o.timeout);
@@ -3968,7 +4004,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('release')
-    .argument('<key>', 'the request id, or the plain id inside an imported key (refused as ambiguous-request when it names more than one open request)')
+    .argument('<key>', 'the request id, a lease id of it, or the plain id inside an imported key (refused as ambiguous-request when it names more than one open request)')
     .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
     .option('--contract-protection <state>', 'free (the default: releasing is the statement that this session no longer needs the grant) or needed (the work still needs it; the release is refused and the grant is kept)')
     .option('--outcome <outcome>', 'ok, fail, invalid, aborted or partial')
@@ -4160,5 +4196,5 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     process.exitCode = 1;
     return;
   }
-  await program.parseAsync(bareChatArgv(argv, commandNames), { from: 'user' });
+  await program.parseAsync(grantRunArgv(bareChatArgv(argv, commandNames)), { from: 'user' });
 }

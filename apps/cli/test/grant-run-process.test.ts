@@ -72,6 +72,14 @@ describe('kim grant run', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
+  it('passes an argument that starts with - to the command untouched, with no -- written (task 2063)', async () => {
+    await kim(home, ['grant', 'request', 'm2', '--session', 'sess-f', '--key', 'kf']);
+    const f = await kimProcess(home, ['grant', 'run', 'kf', '--session', 'sess-f', '--json', ...touch('f', 7)]);
+    expect(f.code, f.stderr).toBe(7);
+    expect(existsSync(mark('f'))).toBe(true);
+    expect(json(f.stdout.trim().split('\n').pop()!)).toMatchObject({ started: true, exitCode: 7 });
+  });
+
   it('runs the command under a granted request, gives its exit code, and gives the grant back as released', async () => {
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
     const a = await kimProcess(home, ['grant', 'run', 'ka', '--session', 'sess-a', '--json', '--', ...touch('a', 3)]);
