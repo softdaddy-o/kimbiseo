@@ -364,7 +364,13 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
             safeLedgerFind('artifacts'),
             safeLedgerFind('events'),
           ]);
-          const findings = evidence.filter((row) => row.kind === 'evidence' && typeof row.path === 'string' && row.path.startsWith('audit:') && row.meta && typeof row.meta === 'object' && typeof (row.meta as Record<string, unknown>).id === 'string').map((row) => row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved' });
+          const latest = new Map<string, { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved'; lastSeenAt?: string }>();
+          for (const row of evidence.filter((r) => r.kind === 'evidence' && typeof r.path === 'string' && r.path.startsWith('audit:') && r.meta && typeof r.meta === 'object' && typeof (r.meta as Record<string, unknown>).id === 'string')) {
+            const finding = row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved'; lastSeenAt?: string };
+            const prior = latest.get(finding.id);
+            if (!prior || String(finding.lastSeenAt ?? '') >= String(prior.lastSeenAt ?? '')) latest.set(finding.id, finding);
+          }
+          const findings = [...latest.values()];
           const resultRows = results.filter((row) => row.kind === 'result');
           const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: typeof row.taskId === 'string' ? row.taskId : null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
           return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: resultRows, instructionViolations };
@@ -377,7 +383,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
             if (made.ok) targetTaskId = made.id;
           }
           if (!targetTaskId) return;
-          await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
+          await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}:${finding.lastSeenAt}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
         },
         options: {},
       },
