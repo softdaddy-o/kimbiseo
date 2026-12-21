@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,7 +68,8 @@ describe('kim grant run', () => {
   afterAll(async () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     await exited?.catch(() => undefined);
-    home?.cleanup();
+    await home?.cleanup();
+    if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
   it('runs the command under a granted request, gives its exit code, and gives the grant back as released', async () => {
