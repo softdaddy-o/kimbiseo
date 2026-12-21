@@ -2444,7 +2444,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (decisionId !== null) {
         // The owner's words may come with the choice: they are the note of the decision, and the decision writes the note to the task thread (one answer path for every surface).
         if (req.ack === true || req.values !== undefined || [req.choice !== undefined, req.acceptRecommended === true].filter(Boolean).length !== 1) return rej('answer-shape') as never;
-        const note = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim().slice(0, 400) : undefined;
+        // A decision keeps at most 400 characters of words; longer words are refused, never cut (the owner words stay verbatim or are not taken).
+        const note = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : undefined;
+        if (note !== undefined && note.length > 400) return rej('text-too-long') as never;
         const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...(req.choice !== undefined ? { choice: req.choice } : { acceptRecommended: true }), ...(note !== undefined ? { note } : {}) } as never, undefined as never)) as { ok: boolean; reason?: string };
         if (!r.ok) return rej(r.reason ?? 'refused') as never;
         const row = await storage.transaction((tx) => tx.get('artifacts', decisionId));

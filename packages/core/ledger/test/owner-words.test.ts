@@ -65,6 +65,16 @@ describe('the words of the owner reach the task thread, whatever the path (2212)
     expect(await comments(h, id)).toEqual([['user', WORDS]]);
   });
 
+  it('the words of a decision answer are kept whole or refused (400 characters), never cut', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const opt = (label: string) => ({ label, pros: [], cons: [], effect: 'Does it.' });
+    const filed = (await h.c.fileDecision({ commandId: h.cid(), taskId: t.id, by: 'user', decision: { question: 'Which?', context: 'c', options: [opt('Keep'), opt('Change')], recommend: null, recommendWhy: null, reversible: true, whyNow: 'Blocks it.', waitCost: 'Idle.', undo: 'Redo.', evidence: [{ label: 'r', ref: 'report:1' }] } })) as { ok: true; id: string };
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `decision:${filed.id}`, actor: 'user', choice: 'A', text: 'x'.repeat(401) })).toMatchObject({ ok: false, reason: 'text-too-long' });
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `decision:${filed.id}`, actor: 'user', choice: 'A', text: 'y'.repeat(400) })).toMatchObject({ ok: true });
+    expect(await comments(h, t.id)).toEqual([['user', 'y'.repeat(400)]]);
+  });
+
   it('blank words are no words: the answer is the choice alone', async () => {
     const h = await boot();
     const r = await review(h);
