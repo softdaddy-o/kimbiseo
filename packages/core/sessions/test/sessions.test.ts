@@ -227,7 +227,8 @@ describe('sessions', () => {
   });
 
   it.runIf(process.platform === 'win32')('opens no visible window for the wrapper or the provider process', async () => {
-    const run = await reserve('[sleep=6000]');
+    // The child must outlive a slow Get-Process start on a busy PC (6 s was gone at 10 s under load); cancel at the end of the test ends it.
+    const run = await reserve('[sleep=60000]');
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperPid: number; childPid: number };
     expect(started.run.pid).toBe(receipt.wrapperPid);
