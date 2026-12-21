@@ -142,6 +142,23 @@ describe('claim', () => {
   });
 });
 
+describe('claim of a task the dispatcher cannot place (2063)', () => {
+  it('a session may claim a kim task of a project no machine maps; a project that is mapped stays with the dispatcher', async () => {
+    const h = await boot({ units: true });
+    // 'plain' has no workspace on machine m1 (only 'core' is mapped), so the dispatcher passes it over in every round.
+    const unmapped = await h.mk('plain');
+    expect(await h.claim(S1, unmapped)).toMatchObject({ ok: true, state: 'running', run: { kind: 'external', claimedBy: SN1 } });
+    // the same task of a mapped project but with the dispatcher as executor is still refused
+    const mapped = await h.mk('core');
+    await h.l.setAssignees({ commandId: h.cid(), taskId: mapped, actor: 'user', assignees: ['kimbiseo:auto'], reason: '' });
+    expect(await h.claim(S2, mapped)).toMatchObject({ ok: false, reason: 'autonomous-task' });
+  });
+  it('without placement configured nothing is unplaceable', async () => {
+    const h = await boot();
+    expect(await h.claim(S1, await h.mk('plain'))).toMatchObject({ ok: false, reason: 'autonomous-task' });
+  });
+});
+
 describe('A2: the assignees decide who may claim', () => {
   it('a named set admits only its members; a class admits the whole kind; the owner may still review; a set of one autonomous actor admits nobody', async () => {
     const h = await boot();

@@ -1645,11 +1645,25 @@ ${history.text}` : basePrompt;
   /** The actor reference of a claiming worker: `session:<guid>`, `llm:<label>`, `person:<name>`; the owner is `person:owner`. */
   const claimingActor = (actor: string, workerKind: 'session' | 'person' | 'owner' | 'llm', workerId: string | null): string =>
     workerKind === 'session' ? `session:${actor.slice(actor.indexOf(':') + 1)}` : workerKind === 'owner' ? 'person:owner' : workerKind === 'llm' ? (workerId as string) : (workerId as string);
+  /** True when placement is configured and no machine of machines.json maps a workspace for the project: the dispatcher cannot start such a task anywhere. */
+  function projectUnplaceable(project: string | null): boolean {
+    if (!opts.placement || project === null) return false;
+    const file = opts.placement.machines;
+    const ids = new Set([opts.placement.machineId, ...Object.keys(file.machines)]);
+    for (const id of ids) if (resolveWorkspace(file, id, project).kind !== 'unmapped') return false;
+    return true;
+  }
   /** A2: who may claim. The effective set must not be one autonomous actor (the dispatcher starts those), and the claiming actor must be in it (a class form `kind:*` matches every actor of the kind). A review step may also be claimed by the owner. */
   async function claimEligibility(task: TaskView, actor: string, workerKind: 'session' | 'person' | 'owner' | 'llm', workerId: string | null): Promise<string | null> {
     const projects = await projectsById([task]);
     const project = task.project ? projects.get(task.project) : null;
-    if (autonomousOf(task, project) !== null) return 'autonomous-task';
+    // The dispatcher owns only what it can place. A task of a project that no machine maps a workspace for is passed over by every round and would wait for ever
+    // (queue age red, claim refused as `autonomous-task`): there a session, a person or the owner may claim it. Derived from machines.json on every call, nothing stored.
+    const unplaceable = projectUnplaceable(task.project ?? null);
+    if (autonomousOf(task, project) !== null) {
+      if (!unplaceable) return 'autonomous-task';
+      return null;
+    }
     const who = claimingActor(actor, workerKind, workerId);
     if (effectiveAssignees(task, project).some((e) => actorMatches(e, who))) return null;
     if (task.nextStep?.kind === 'review' && who === 'person:owner') return null;
