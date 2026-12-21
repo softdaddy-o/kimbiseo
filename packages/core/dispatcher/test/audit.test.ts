@@ -14,7 +14,7 @@ describe('operational audit', () => {
   it('records remediation as ledger chat/system entries, never session edits', async () => {
     const calls: unknown[] = [];
     const n = await recordAuditFindings(detectAuditFindings({ tasks: [{ id: '7', state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }, { now }), async x => { calls.push(x); });
-    expect(n).toBe(1); expect(calls[0]).toMatchObject({ taskId: '7', by: 'audit', kind: 'system' });
+    expect(n).toBe(1); expect(calls[0]).toMatchObject({ taskId: '7', by: 'audit', kind: 'system', text: '[audit:warning] stalled-task (7)' });
   });
   it('does not re-append an already observed open finding', async () => {
     const calls: unknown[] = [];

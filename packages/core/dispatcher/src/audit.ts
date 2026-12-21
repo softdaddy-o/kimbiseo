@@ -1,3 +1,4 @@
+import { stepText } from '@kimbiseo/contracts';
 /** Code-determined operational audit. The detector is deliberately pure; prose is a later concern. */
 export type AuditKind = 'stalled-task' | 'stalled-session' | 'empty-roadmap' | 'idle-milestone' | 'instruction-violation' | 'grant-held-too-long' | 'result-unsubmitted' | 'chair-item-missing-report';
 export type AuditSeverity = 'info' | 'warning' | 'critical';
@@ -49,7 +50,7 @@ export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledg
 export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
   let written = 0;
   for (const f of findings) if (f.taskId && f.state === 'open' && f.firstSeenAt === f.lastSeenAt) {
-    try { await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: `[audit:${f.severity}] ${f.kind} (${f.subjectId})`, ref: f }); }
+    try { await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: stepText('audit-finding', { note: f.severity, reason: f.kind, subject: f.subjectId }), ref: f }); }
     catch { continue; }
     written += 1;
   }
