@@ -55,8 +55,9 @@ export async function recordAuditFindings(findings: AuditFinding[], addThread: (
 }
 
 /** Host adapter: load a snapshot, decide, then append system entries. No session is edited. */
-export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions): Promise<AuditFinding[]> {
+export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions & { persist?: (finding: AuditFinding) => Promise<void> }): Promise<AuditFinding[]> {
   const findings = detectAuditFindings(await load(), options);
+  if (options.persist) for (const finding of findings) await options.persist(finding);
   await recordAuditFindings(findings, addThread);
   return findings;
 }

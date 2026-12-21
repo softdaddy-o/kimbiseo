@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditSchedule, detectAuditFindings, recordAuditFindings } from '@kimbiseo/dispatcher';
+import { auditSchedule, detectAuditFindings, recordAuditFindings, runAudit } from '@kimbiseo/dispatcher';
 
 describe('operational audit', () => {
   const now = '2030-01-01T02:00:00.000Z';
@@ -17,5 +17,10 @@ describe('operational audit', () => {
     expect(n).toBe(1); expect(calls[0]).toMatchObject({ taskId: '7', by: 'audit', kind: 'system' });
   });
   it('runs windowlessly on a deterministic 30-minute slot', () => expect(auditSchedule).toMatchObject({ key: 'system/audit', everyMs: 1_800_000, missedPolicy: 'skip' }));
+  it('persists the code-determined lifecycle record before recording the thread', async () => {
+    const saved: string[] = [];
+    await runAudit(async () => ({ tasks: [{ id: 7, state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }), async () => undefined, { now, persist: async (f) => saved.push(f.id) });
+    expect(saved).toEqual(['audit:stalled-task:7']);
+  });
 });
 

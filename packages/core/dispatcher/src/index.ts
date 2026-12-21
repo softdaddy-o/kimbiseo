@@ -132,7 +132,7 @@ export interface DispatcherOptions {
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
   schedules?: () => ScheduleSpec[];
   /** Optional operational audit adapter. When present, the built-in audit schedule runs in this dispatcher process. */
-  audit?: { load: () => Promise<AuditSnapshot>; addThread: Parameters<typeof runAudit>[1]; options?: Omit<AuditOptions, 'now'> };
+  audit?: { load: () => Promise<AuditSnapshot>; addThread: Parameters<typeof runAudit>[1]; persist?: (finding: import('./audit.js').AuditFinding) => Promise<void>; options?: Omit<AuditOptions, 'now'> };
   /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
   graceMs?: number;
   /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
@@ -1350,7 +1350,7 @@ ${history.text}` : basePrompt;
       }
       if (plan.action === 'fire') {
         if (spec.key === auditSchedule.key && opts.audit) {
-          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}) });
+          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}), ...(opts.audit.persist ? { persist: opts.audit.persist } : {}) });
           await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: `findings:${findings.length}` });
           fired++;
         } else {
