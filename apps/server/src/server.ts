@@ -11,6 +11,7 @@ import { createBackupJob } from './backup-job.js';
 import { createDiskAlerter } from './disk-alert.js';
 import { createHealthService, loadHealthRules, mayPutExternal } from './health.js';
 import { startDiskCollector } from './disk-collector.js';
+import { startLocalDiskMeter } from './disk-local.js';
 import { guardSource, reportHandlers } from './reports.js';
 import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
@@ -575,6 +576,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   healthTimer.unref();
   // STOPGAP (see disk-collector.ts): measures the disks of linked machines until the resident runner sends them.
   const diskCollector = startDiskCollector({ host, rules: () => healthRules, intervalMs: opts.diskCollectIntervalMs ?? 15 * 60_000 });
+  // The disk of this machine is measured by the server itself (disk-local.ts), no stopgap.
+  const localDisk = startLocalDiskMeter({ host, rules: () => healthRules, intervalMs: opts.diskCollectIntervalMs === undefined ? 5 * 60_000 : opts.diskCollectIntervalMs === 0 ? 0 : Math.min(opts.diskCollectIntervalMs, 5 * 60_000) });
 
   // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
   let notifyTimer: NodeJS.Timeout | undefined;
@@ -610,6 +613,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     try {
       await notifyRun;
       await diskCollector.stop();
+      await localDisk.stop();
       await inRound;
       await backupJob.idle();
       await httpListener?.close();

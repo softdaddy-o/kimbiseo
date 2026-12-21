@@ -4,6 +4,7 @@ import { DISK_PREFIX, diskKey, parseDiskKey } from '@kimbiseo/health';
 import type { HealthRules } from '@kimbiseo/health';
 import type { Host } from '@kimbiseo/host';
 
+// The disk of the machine the server runs on is not measured here: disk-local.ts does it with no link. This file serves the linked machines only.
 // STOPGAP — cause: the resident runner (resident-runner.md) is not built, so the server has no sanctioned way to measure another machine's disk.
 // Why the root fix is late: the runner is a large unit sequenced in the KimBiseo roadmap behind the current assignees units. Removal condition: delete this op
 // and collector when the runner sends disk signals for the machine. Owning task: #2003.
