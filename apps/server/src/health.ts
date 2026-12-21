@@ -68,6 +68,11 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   const { host } = d;
   const now = (d.now ?? (() => new Date()))();
   const ready = await safe(() => host.ledger.readyQueue({ limit: 500 }));
+  const allTasks = await safe(async () => {
+    const rows = await host.ledger.find({ states: ['backlog', 'ready', 'running', 'waiting', 'held', 'done'], limit: 100001 });
+    return rows.length > 100000 ? null : rows;
+  });
+  const milestones = await safe(() => host.ledger.milestones({ summary: true }));
   const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
@@ -94,6 +99,22 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     now,
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.taskId, since: t.since })) : null,
+    milestoneIdle: milestones && allTasks ? (() => {
+      const open = new Map<string, number>();
+      for (const t of allTasks) if (t.milestone && t.state !== 'done') open.set(t.milestone, (open.get(t.milestone) ?? 0) + 1);
+      const rows: Array<{ milestoneId: string; projectId: string; status: 'active' | 'next'; taskCount: number }> = [];
+      for (const m of milestones) if (m.status === 'active' && (open.get(m.id) ?? 0) === 0) rows.push({ milestoneId: m.id, projectId: m.projectId, status: 'active', taskCount: open.get(m.id) ?? 0 });
+      const byProject = new Map<string, typeof milestones>();
+      for (const m of milestones) { const list = byProject.get(m.projectId) ?? []; list.push(m); byProject.set(m.projectId, list); }
+      for (const list of byProject.values()) {
+        const active = list.filter((m) => m.status === 'active').sort((a, b) => a.order - b.order)[0];
+        const next = list.filter((m) => m.status === 'pending' && (!active || m.order > active.order))
+          .filter((m) => m.dependsOn.every((id) => list.find((candidate) => candidate.id === id)?.status === 'done'))
+          .sort((a, b) => a.order - b.order)[0];
+        if (next && (open.get(next.id) ?? 0) === 0) rows.push({ milestoneId: next.id, projectId: next.projectId, status: 'next', taskCount: open.get(next.id) ?? 0 });
+      }
+      return rows;
+    })() : null,
     inbox: inbox ? inbox.map((e) => ({ entryId: e.id, since: e.at })) : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
     inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,
@@ -125,3 +146,5 @@ export function createHealthService(d: HealthDeps, rules: HealthRules): HealthSe
     },
   };
 }
+
+

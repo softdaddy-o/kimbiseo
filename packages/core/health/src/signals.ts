@@ -16,6 +16,8 @@ export interface HealthInputs {
   readyTasks?: Array<{ taskId: string; since: string }> | null;
   /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
   inbox?: Array<{ entryId: string; since: string }> | null;
+  /** Active or dependency-ready next milestones with no non-done tasks. */
+  milestoneIdle?: Array<{ milestoneId: string; projectId: string; status: 'active' | 'next'; taskCount: number }> | null;
   /** The change-authorship rollout (`ledger.changeAuthorship`, last 7 days); `null`: not read. */
   changeAuthorship?: { mode: 'off' | 'warn' | 'on'; wouldRefuse: number; registrations: number } | null;
   /** Open waits (unresolved), with their `escalateAfter` time. */
@@ -156,6 +158,21 @@ export const SIGNALS: SignalDef[] = [
       if (i.readyTasks.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.readyTasks].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
       return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((t) => ({ taskId: t.taskId })) };
+    },
+  },
+  {
+    id: 'ledger.milestone_idle',
+    module: 'ledger',
+    unit: 'milestones',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 3 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => {
+      if (!i.milestoneIdle) return UNAVAILABLE('milestones were not read');
+      return { value: i.milestoneIdle.length, reasons: top(i.milestoneIdle).map((m) => ({ note: `${m.status} milestone ${m.milestoneId} in project ${m.projectId} has ${m.taskCount} non-done tasks` })) };
     },
   },
   {
@@ -460,3 +477,6 @@ export const SIGNALS: SignalDef[] = [
 ];
 
 export const SIGNAL_IDS: string[] = SIGNALS.map((s) => s.id);
+
+
+

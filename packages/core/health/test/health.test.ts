@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -260,3 +260,15 @@ describe('ledger.change_would_refuse', () => {
     expect(lvl(null).level).toBe('unknown');
   });
 });
+
+describe('ledger.milestone_idle', () => {
+  it('counts deterministic active and next idle milestones and remains unknown when unread', () => {
+    const report = evaluate({ inputs: base({ milestoneIdle: [
+      { milestoneId: 'P/M1', projectId: 'P', status: 'active', taskCount: 0 },
+      { milestoneId: 'P/M2', projectId: 'P', status: 'next', taskCount: 0 },
+    ] }) });
+    expect(signalsOf(report).find((s) => s.id === 'ledger.milestone_idle')).toMatchObject({ value: 2, level: 'yellow' });
+    expect(signalsOf(evaluate({ inputs: base() })).find((s) => s.id === 'ledger.milestone_idle')?.level).toBe('unknown');
+  });
+});
+
