@@ -6,6 +6,7 @@ import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, sleep } from 
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
+import { FILE_HELP, textFrom } from './text-input.js';
 
 // `kim chat`: the sentence entrance on the command line (roadmap CH2a). Pure CLI: it writes entries through the ledger contract
 // and reads replies back from it; it opens no window, browser, page or server. The entry is interpreted by a judgment run (CH2b-2),
@@ -375,13 +376,21 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
 export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
   program
     .command('chat')
-    .argument('[text]', 'one sentence to send (without it, an interactive conversation opens in this terminal)')
+    .argument('[text]', 'the text to send; `-` reads standard input (without any text, an interactive conversation opens in this terminal)')
+    .option('--file <path>', 'send the text of this file (`-`: standard input); the safe way to send more than one line')
     .option('--task <id>', 'send the sentence as a comment on this task (123 or #123; quote #123 in a shell, a bare # starts a comment) instead of as a new request')
     .option('--wait <seconds>', 'one-shot: wait up to this long for the assistant\'s reply', '0')
     .option('--command-id <id>', 'one-shot: the command id, so that a repeat writes nothing')
     .option('--json', 'one-shot: print one JSON document')
-    .description('talk to KimBiseo in plain sentences: `kim chat "<text>"` sends one and exits, `kim chat` opens a conversation; `kim "<text>"` is the same as the first form')
-    .action(async (text: string | undefined, o: { task?: string; wait: string; commandId?: string; json?: boolean }) => {
+    .description('talk to KimBiseo in plain sentences: `kim chat "<text>"` sends one and exits, `kim chat` opens a conversation; `kim "<text>"` is the same as the first form. ' + FILE_HELP)
+    .action(async (given: string | undefined, o: { task?: string; wait: string; commandId?: string; json?: boolean; file?: string }) => {
+      const got = textFrom(given, o.file);
+      if (!got.ok) {
+        io.err(`error: ${got.reason}`);
+        process.exitCode = 2;
+        return;
+      }
+      const text = got.text;
       const pollMs = Number(process.env.KIM_CHAT_POLL_MS ?? '2000');
       if (text === undefined) {
         if (o.json || o.commandId) {

@@ -28,6 +28,7 @@ import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapIm
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
+import { FILE_HELP, addTextFileOptions, textFrom } from './text-input.js';
 import { webBaseOf, decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
 import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
@@ -761,12 +762,19 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   taskCmd
     .command('body')
     .argument('<taskId>', 'task number (123 or #123)')
-    .argument('<text...>', 'the new description (the words are joined with spaces; at most 20000 characters)')
+    .argument('[text...]', 'the new description (the words are joined with spaces; at most 20000 characters; `-` reads standard input)')
+    .option('--file <path>', 'the description from this file (`-`: standard input)')
     .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
     .option('--json', 'print one JSON document')
-    .description('set the description of a task (owner or coordinator); refused for a tracker-owned task and while a run holds the task')
-    .action(async (taskId: string, words: string[], o: { reason?: string; json?: boolean }) => {
-      const description = words.join(' ');
+    .description('set the description of a task (owner or coordinator); refused for a tracker-owned task and while a run holds the task. ' + FILE_HELP)
+    .action(async (taskId: string, words: string[], o: { reason?: string; json?: boolean; file?: string }) => {
+      const got = textFrom(words.length > 0 ? words.join(' ') : undefined, o.file);
+      if (!got.ok || got.text === undefined) {
+        io.err(`error: ${got.ok ? 'give the description as words, with --file, or - for standard input' : got.reason}`);
+        process.exitCode = 2;
+        return;
+      }
+      const description = got.text;
       if (description.length > 20000) {
         io.err('error: the description must be at most 20000 characters');
         process.exitCode = 2;
@@ -1782,7 +1790,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('[option]', 'the option to choose')
     .option('--value <path=value...>', 'a value of a specification question (repeat for each path)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--accept-recommended', 'choose the recommended option or accept the recommended values')
-    .option('--text <text>', 'your words: the answer of a question without options, or the reason that goes with an option (feedback, or what to do next with the option continue)')
+    .option('--text <text>', 'your words: the answer of a question without options, or the reason that goes with an option (feedback, or what to do next with the option continue); `-` reads standard input')
     .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item)')
     .option('--json', 'print one JSON document')
     .description('answer an item that is a question')
@@ -4196,5 +4204,6 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     process.exitCode = 1;
     return;
   }
+  addTextFileOptions(program);
   await program.parseAsync(grantRunArgv(bareChatArgv(argv, commandNames)), { from: 'user' });
 }

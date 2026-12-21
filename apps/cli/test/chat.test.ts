@@ -133,6 +133,19 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     expect(refused.stderr).toMatch(/refused: /);
   });
 
+  it('--file sends a record with backticks and a dollar sign as it is; text and file together, or a missing file, is a usage error (exit 2)', async () => {
+    const h = home();
+    const rec = 'line one\n`never run this` $(never) $HOME\nline three';
+    const f = join(h.home, 'rec.txt');
+    writeFileSync(f, `${rec}\n`, 'utf8');
+    const ok = await kim(h, ['chat', '--file', f, '--json']);
+    expect(ok.code).toBe(0);
+    const both = await kim(h, ['chat', 'text', '--file', f]);
+    expect(both.code).toBe(2);
+    const missing = await kim(h, ['chat', '--file', join(h.home, 'nope.txt')]);
+    expect(missing.code).toBe(2);
+  });
+
   it('is in the help, `kim do x` is an unknown command, and an empty text is refused', async () => {
     const h = home();
     const help = await kim(h, ['--help']);
