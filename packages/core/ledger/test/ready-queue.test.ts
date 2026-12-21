@@ -48,12 +48,12 @@ describe('ledger.readyQueue', () => {
     expect(back[0]!.since > first).toBe(true);
   });
 
-  it('the limit cuts the answer, not the tasks looked at: an autonomous task behind more than 500 tasks of a person is still listed', async () => {
-    const h = await boot();
+  it('the limit cuts the answer, not the tasks looked at: an autonomous task behind a full chunk is still listed', async () => {
+    const h = await boot({ readyQueueChunk: 2 });
     await ok(h.c.putProject({ commandId: h.cid(), id: 'people', title: 'People', status: 'active', settings: { assignees: ['person:alice'] } }));
-    for (let i = 0; i < 505; i++) await mk(h, { title: `for alice ${i}`, project: 'people' });
+    for (let i = 0; i < 3; i++) await mk(h, { title: `for alice ${i}`, project: 'people' });
     const mine = await mk(h, { title: 'for the dispatcher' });
-    const q = await h.c.readyQueue({ limit: 500 });
+    const q = await h.c.readyQueue({ limit: 2 });
     expect(q.map((r) => r.taskId)).toEqual([mine.id]);
   });
 
