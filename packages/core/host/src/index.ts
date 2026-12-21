@@ -364,7 +364,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
             scoped('ledger').transaction((tx) => tx.find('events', { limit: 1000000 })),
           ]);
           const findings = evidence.filter((row) => typeof row.path === 'string' && row.path.startsWith('audit:') && row.meta && typeof row.meta === 'object' && typeof (row.meta as Record<string, unknown>).id === 'string').map((row) => row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved' });
-          const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: row.taskId ?? null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
+          const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: typeof row.taskId === 'string' ? row.taskId : null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
           return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: results, instructionViolations };
         },
         addThread: (req) => ledgerC.addThread({ ...req, ref: (req.ref && typeof req.ref === 'object' ? req.ref : null) as Record<string, unknown> | null }),
