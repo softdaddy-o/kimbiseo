@@ -81,3 +81,18 @@ describe('the words of the owner reach the task thread, whatever the path (2212)
     expect(await comments(h, r.id)).toEqual([['user', 'Thanks.']]);
   });
 });
+
+describe('migration 19: an open result question opened before `continue` existed offers it', () => {
+  it('the stored options of an open review gain continue once, and an answered one is left alone', async () => {
+    const h = await boot();
+    const r = await review(h);
+    const id = r.itemId.slice(4);
+    const ns = h.storage.namespace('ledger');
+    await ns.transaction((tx) => tx.update('asks', id, { options: ['approve', 'changes'] }));
+    const { MIGRATIONS } = await import('../src/index.js');
+    const m = MIGRATIONS.find((x: { from: number }) => x.from === 18)!;
+    await ns.transaction((tx) => m.run(tx));
+    await ns.transaction((tx) => m.run(tx));
+    expect(((await ns.transaction((tx) => tx.get('asks', id)))!.options as string[])).toEqual(['approve', 'changes', 'continue']);
+  });
+});

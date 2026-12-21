@@ -45,7 +45,7 @@ export type { TaskView } from '@kimbiseo/contracts';
 
 /** Version of the ledger collections. 0 -> 1 adopts data written before versions (the `v` column is added by `define`). */
 export const LEDGER_SCHEMA_VERSION = SCHEMA_VERSIONS.ledger!;
-const MIGRATIONS = [
+export const MIGRATIONS = [
   { from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} },
   {
     // MG2c: an import record written before the profile existed is `full` (every import then was a V1 file). The new `thread.kind`
@@ -222,6 +222,19 @@ const MIGRATIONS = [
     to: 18,
     name: 'decision artifact kind',
     run: async () => {},
+  },
+  {
+    // A result question also offers `continue` (accept the result and go on with the owner words, V14:continue): a question opened before gets it in its options, so every
+    // surface lists it from the stored row alone. Open questions only; an answered one is history.
+    from: 18,
+    to: 19,
+    name: 'open result questions offer continue',
+    run: async (tx: Tx) => {
+      for (const a of await tx.find('asks', { where: { kind: 'result_review', status: 'open' } })) {
+        const options = (a.options as string[] | undefined) ?? [];
+        if (!options.includes('continue')) await tx.update('asks', a.id as string, { options: [...options, 'continue'] });
+      }
+    },
   },
 ];
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */

@@ -193,8 +193,6 @@ export function todoOf(input: TodoInput): ActionItem[] {
       const projectId = own ? (ms.get(a.ownerId as string)?.projectId ?? null) : a.taskId ? (projectOfTask.get(a.taskId) ?? null) : null;
       const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : actorsOf({ audience: 'owner' }, settingsOf(projectId));
       if (kind === null || !mine(actors)) continue;
-      // A result question also offers `continue` (accept and go on with the owner's words), also one opened before that option existed.
-      const offered = a.kind === 'result_review' && !a.options.includes('continue') ? [...a.options, 'continue'] : a.options;
       asks.push({
         id: `ask:${a.id}`,
         kind,
@@ -202,10 +200,10 @@ export function todoOf(input: TodoInput): ActionItem[] {
         taskId: a.taskId,
         title: own ? goalTitle(ms.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject,
         targets: (a.targets ?? []).map((t) => ({ ...t })),
-        input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: offered.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
+        input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
         since: a.createdAt,
         priority: own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0,
-        origin: { source: 'ask', askId: a.id, askKind: a.kind, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: offered },
+        origin: { source: 'ask', askId: a.id, askKind: a.kind, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },
         dueAt: a.dueAt ?? null,
         onDue: a.onDue ?? null,
         defaultOption: a.defaultOption ?? null,

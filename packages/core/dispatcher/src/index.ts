@@ -778,7 +778,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           if (!noted.has(key)) {
             noted.add(key);
             try {
-              await ledger.addThread({ commandId: `unmapped:${key}`, taskId: task.id, by: ACTOR, kind: 'system', text: `${stalled}: map the project in machines.json (a key such as ${res.project} or a prefix pattern), or claim the task as a session` });
+              await ledger.addThread({ commandId: `unmapped:${key}`, taskId: task.id, by: ACTOR, kind: 'system', text: stepText('task-unplaced', { subject: res.project, ref: res.machineId }) });
             } catch {
               // The note is a convenience; the health signal and the queue still report it.
             }

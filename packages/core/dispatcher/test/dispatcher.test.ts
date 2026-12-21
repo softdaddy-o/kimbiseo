@@ -564,7 +564,7 @@ describe('dispatcher placement (machines.json)', () => {
     await d.tick();
     const notes = w.calls.filter((c) => c.startsWith('thread unmapped:'));
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toMatch(/no workspace for project P-nowhere on machine m1.*machines\.json/);
+    expect(notes[0]).toMatch(/No workspace is mapped for project P-nowhere on machine m1.*machines\.json/);
     expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ taskId: 'u1', status: 'skipped', reason: 'workspace-unmapped' });
   });
 
