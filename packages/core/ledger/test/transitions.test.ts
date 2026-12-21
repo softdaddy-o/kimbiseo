@@ -352,6 +352,8 @@ const scenarios: Record<string, Scenario> = {
     const r = await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
     await ok(tr(h, id, 'answer', 'user', { askId: r.askId, answer: { choice: 'changes', text: 'Do it again, shorter.' } }));
     expect(await get(h, id)).toMatchObject({ state: 'ready', nextStep: { kind: 'work', text: 'Do it again, shorter.' } });
+    // 2212: the words of the answer are in the task thread as the owner's comment, so the task page shows them
+    expect((await h.c.thread({ taskId: id })).filter((p) => p.kind === 'comment').map((p) => [p.by, p.text])).toEqual([['user', 'Do it again, shorter.']]);
     return id;
   },
   'V14:keep-waiting': async (h) => {

@@ -139,6 +139,21 @@ describe('D2: decide', () => {
   });
 });
 
+describe('D2: the note of a decision is shown in the task thread (2212)', () => {
+  it('a note on the choice becomes a comment of the owner; no note, no comment', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    await ok(h.c.decideDecision({ commandId: h.cid(), id, by: 'user', choice: 'A', note: '  do A, but tell me first  ' } as never));
+    const comments = (await h.c.thread({ taskId: t.id, limit: 100 } as never) as Array<{ kind: string; by: string; text: string }>).filter((e) => e.kind === 'comment');
+    expect(comments.map((e) => [e.by, e.text])).toEqual([['user', 'do A, but tell me first']]);
+    const t2 = await mk(h);
+    const id2 = await filed(h, t2.id);
+    await ok(h.c.decideDecision({ commandId: h.cid(), id: id2, by: 'user', choice: 'A' } as never));
+    expect((await h.c.thread({ taskId: t2.id, limit: 100 } as never) as Array<{ kind: string }>).filter((e) => e.kind === 'comment')).toHaveLength(0);
+  });
+});
+
 describe('D3: dismiss (2204)', () => {
   it('the owner dismissing a request keeps who and why in the decision and tells the task; the requester taking it back is not a dismissal', async () => {
     const h = await boot();

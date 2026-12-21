@@ -2081,6 +2081,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // History is not state: the event and the thread line name the decision and nothing else; the choice is read from the decision.
         await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: caller, payload: { artifactId: req.id }, at });
         await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: req.id }), runId: null, ref: null });
+        // The owner's note on the choice is their own words: the task thread carries it as a comment, so the task page shows it (the system line above stays id-only).
+        if (req.note !== undefined && req.note.trim() !== '') await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: req.note.trim(), runId: null, ref: null });
         const result = { ok: true as const, id: req.id, chosen };
         await remember(tx, req.commandId, result, at);
         return result;

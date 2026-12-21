@@ -1185,7 +1185,10 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
     if (!allowed) return reject('actor-not-allowed');
   }
   const answered = { id: ask.id, patch: { status: 'answered', answeredAt: iso(now), answer: ans, answeredBy: typeof ev.answeredBy === 'string' ? ev.answeredBy : actor } };
-  const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan => plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra });
+  // The words of an answer are the owner's own: they go to the task thread as a comment, whatever the branch, so the task page shows them. The ask row and the next step keep them too, but no page reads those.
+  const said = typeof ans.text === 'string' ? ans.text.trim() : '';
+  const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan =>
+    plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra, thread: [...(extra.thread ?? []), ...(said !== '' ? [{ by: actor, kind: 'comment' as const, text: said }] : [])] });
 
   if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
