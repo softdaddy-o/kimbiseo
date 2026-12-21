@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LandRefused, acquireLock, land } from '../land.mjs';
+import { LandRefused, acquireLock, land, lockDir } from '../land.mjs';
 import { planSteps } from '../receipt.mjs';
 
 const HEAD = 'h'.repeat(40);
@@ -44,6 +44,14 @@ describe('tools/land.mjs', () => {
     expect(r.sha).toBe(HEAD);
     expect(r.steps).toEqual(['clean-tree', 'lock', 'fast-forward', 'receipt', 'receipt-file', 'fast-forward again', 'push']);
     expect(w.calls.indexOf('receipt')).toBeLessThan(w.calls.indexOf('push origin HEAD:main'));
+  });
+
+  it('does not run receipt or push when lock acquisition fails', async () => {
+    const w = world();
+    const lock = async () => { throw new Error('cannot take the land lock at fixed path'); };
+    await expect(land({ ...w.args, lock })).rejects.toThrow(/cannot take the land lock/);
+    expect(w.calls).not.toContain('receipt');
+    expect(pushed(w.calls)).toBe(false);
   });
 
   const refused = async (over: Parameters<typeof world>[0], step: string, text?: RegExp) => {
@@ -130,25 +138,20 @@ describe('the machine-wide land lock', () => {
     expect(existsSync(lockFile(d))).toBe(false);
   });
 
-  it('a lock file that cannot be read is warned about and the land goes on (no fail-closed path)', async () => {
+  it('a lock file that cannot be read refuses the land', async () => {
     const d = dir();
     writeFileSync(lockFile(d), '{ not json');
     const logs: string[] = [];
-    const release = await acquireLock({ dir: d, info: info('dddddddd'), log: (l) => logs.push(l), ...fast });
-    expect(logs.join('\n')).toMatch(/cannot be read.*going on without the lock/);
-    release();
-    // the unreadable file is not ours: it is left alone
+    await expect(acquireLock({ dir: d, info: info('dddddddd'), log: (l) => logs.push(l), ...fast })).rejects.toThrow(/cannot read the land lock/);
     expect(readFileSync(lockFile(d), 'utf8')).toBe('{ not json');
   });
 
-  it('a folder that cannot be written is warned about and the land goes on', async () => {
+  it('a folder that cannot be written refuses the land', async () => {
     const d = dir();
     const blocker = join(d, 'file');
     writeFileSync(blocker, 'x');
     const logs: string[] = [];
-    const release = await acquireLock({ dir: join(blocker, 'sub'), info: info('eeeeeeee'), log: (l) => logs.push(l), ...fast });
-    expect(logs.join('\n')).toMatch(/cannot take the land lock/);
-    expect(() => release()).not.toThrow();
+    await expect(acquireLock({ dir: join(blocker, 'sub'), info: info('eeeeeeee'), log: (l) => logs.push(l), ...fast })).rejects.toThrow(/cannot take the land lock/);
   });
 
   it('release gives back only its own lock', async () => {
@@ -169,5 +172,12 @@ describe('the machine-wide land lock', () => {
     const ev2: string[] = [];
     await expect(land({ ...dirty.args, lock: async () => { ev2.push('lock'); return () => {}; } })).rejects.toThrow(/clean-tree/);
     expect(ev2).toEqual([]);
+  });
+});
+
+describe('land lock location', () => {
+  it('uses a fixed locks folder under the state home and never OS TEMP', () => {
+    expect(lockDir({ KIMBISEO_HOME: 'kim-home' } as NodeJS.ProcessEnv)).toBe(join('kim-home', 'locks'));
+    expect(lockDir({} as NodeJS.ProcessEnv).toLowerCase()).toMatch(/\.kimbiseo[\\/]locks$/);
   });
 });

@@ -6,22 +6,22 @@
 // Steps, in order; the first that fails stops the run and nothing is pushed:
 //   1. clean-tree  the working tree has no change (tracked or untracked)
 //   2. lock  one land (one receipt) at a time on this machine: the lock file holds pid, sha, worktree and start time; a land that finds it
-//      held prints who holds it and waits; a lock whose pid is dead is taken over; a lock that cannot be read or written is warned about and
-//      ignored (no fail-closed path). It is released when this process ends, however it ends.
+//      held prints who holds it and waits; a lock whose pid is dead is taken over; a lock that cannot be read or written refuses the land.
+//      It is released when this process ends, however it ends.
 //   3. fast-forward  origin/main is fetched and is an ancestor of HEAD, and HEAD is ahead of it (checked after the wait, so it is current)
 //   4. receipt  `tools/receipt.mjs` runs on HEAD
 //   5. receipt-file  the receipt file of HEAD's exact commit says ok and clean, and `verifyReceipt` holds it
 //   6. fast-forward again  origin/main did not move during the run
 //   7. push  `git push origin HEAD:main`
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyReceipt } from './receipt.mjs';
 
-/** The folder of the machine-wide lock: KIMBISEO_HOME when set, else the OS temp folder. */
-export const lockDir = (env = process.env) => (env.KIMBISEO_HOME && env.KIMBISEO_HOME !== '' ? env.KIMBISEO_HOME : tmpdir());
+/** Fixed per-user folder for the machine-wide lock. It never falls back to OS TEMP. */
+export const lockDir = (env = process.env) => join(env.KIMBISEO_HOME && env.KIMBISEO_HOME !== '' ? env.KIMBISEO_HOME : join(homedir(), '.kimbiseo'), 'locks');
 
 /** Whether a process with this pid exists. A pid we may not signal (EPERM) exists. */
 export function pidAlive(pid) {
@@ -36,8 +36,8 @@ export function pidAlive(pid) {
 
 /**
  * Takes the machine-wide land lock and returns a function that gives it back. The file is created exclusively (`wx`), so two lands never
- * both win. Held by a live pid: print who and wait (`pollMs`). Held by a dead pid: take it over. State that cannot be determined (the file
- * cannot be read or parsed, the folder cannot be written): warn and go on without the lock; this never refuses a land.
+ * both win. Held by a live pid: print who and wait (`pollMs`). Held by a dead pid: take it over. State that cannot be determined is a hard
+ * refusal, because proceeding could allow concurrent lands.
  */
 export async function acquireLock({ dir = lockDir(), info, isAlive = pidAlive, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {}, pollMs = 5000, now = () => Date.now() }) {
   const file = join(dir, 'land.lock.json');
@@ -58,8 +58,7 @@ export async function acquireLock({ dir = lockDir(), info, isAlive = pidAlive, s
       return release;
     } catch (e) {
       if (e?.code !== 'EEXIST') {
-        log(`warning: cannot take the land lock (${e?.message ?? e}); going on without it`);
-        return () => {};
+        throw new Error(`cannot take the land lock at ${file}: ${e?.message ?? e}`);
       }
     }
     let holder;
@@ -68,15 +67,16 @@ export async function acquireLock({ dir = lockDir(), info, isAlive = pidAlive, s
       if (!holder || typeof holder.pid !== 'number') throw new Error('no pid in the lock file');
     } catch (e) {
       if (e?.code === 'ENOENT') continue; // released between our two calls: try again
-      log(`warning: the land lock file cannot be read (${e?.message ?? e}); going on without the lock`);
-      return () => {};
+      throw new Error(`cannot read the land lock at ${file}: ${e?.message ?? e}`);
     }
     if (!isAlive(holder.pid)) {
       log(`land lock held by pid ${holder.pid}, which is gone: taking it over`);
+      const staleFile = `${file}.${process.pid}.${Date.now()}.stale`;
       try {
-        unlinkSync(file);
+        renameSync(file, staleFile);
+        unlinkSync(staleFile);
       } catch {
-        // someone else took it over first: the next round decides
+        // Another land renamed or replaced it first: the next round decides.
       }
       continue;
     }
@@ -178,3 +178,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     (e) => { console.error(e instanceof LandRefused ? e.message : `land failed: ${e.message}`); process.exit(1); },
   );
 }
+
+
