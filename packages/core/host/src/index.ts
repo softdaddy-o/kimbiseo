@@ -371,7 +371,11 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         },
         addThread: (req) => ledgerC.addThread({ ...req, ref: (req.ref && typeof req.ref === 'object' ? req.ref : null) as Record<string, unknown> | null }),
         persist: async (finding) => {
-          const targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 }))).find((row) => row.kind === 'audit' || (row.body && typeof row.body === 'object' && (row.body as Record<string, unknown>).kind === 'audit'))?.id as string | undefined;
+          let targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 }))).find((row) => row.kind === 'audit' || (row.body && typeof row.body === 'object' && (row.body as Record<string, unknown>).kind === 'audit'))?.id as string | undefined;
+          if (!targetTaskId) {
+            const made = await ledgerC.create({ commandId: 'audit-task', title: 'Operational audit findings', body: { kind: 'audit', system: true }, lane: 'normal', actor: 'dispatcher', ack: 'auto', project: null, origin: 'local', state: 'ready' });
+            if (made.ok) targetTaskId = made.id;
+          }
           if (!targetTaskId) return;
           await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
         },
