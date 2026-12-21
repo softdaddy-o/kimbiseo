@@ -156,6 +156,7 @@ export interface Host {
 /** Opens the database (exclusive), loads plugins, and mounts the modules in one process. */
 export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const env = opts.env ?? process.env;
+  const background = env.KIM_BACKGROUND !== 'off';
   // A configuration problem anywhere refuses the start and says which file, which field and why.
   const loaded = loadConfig({ ...(opts.home ? { home: opts.home } : {}), env });
   const { home, config, plugins: pluginsFile } = loaded;
@@ -347,8 +348,9 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       // Occupancy v2 rollback (docs/architecture/occupancy-v2.md 7.2): `KIM_OCCUPANCY_V2=off` restores the single-resource workspace lease and the warn-only check without a code change.
       ...(env.KIM_OCCUPANCY_V2 === 'off' ? { occupancyBundleLeases: false, atomicWorkspaceBundle: false, startResourceCheck: 'warn' as const } : {}),
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
-      schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
-      audit: {
+      // Background schedules are the work a server makes by itself: the pack schedules and the audit. `KIM_BACKGROUND=off` leaves every one of them out (the test homes set it), so a test server makes no work of its own and nothing changes what a report shows between two calls. A new background schedule is registered here, behind the same switch.
+      schedules: () => (background ? loaded.packLayer.schedules : []).map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
+      ...(background ? { audit: {
         load: async (): Promise<AuditSnapshot> => {
           const safeFind = async (namespace: string, collection: string) => {
             try { return await scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 })); } catch { return []; }
@@ -386,7 +388,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
           await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}:${finding.lastSeenAt}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
         },
         options: {},
-      },
+      } } : {}),
       pollIntervalMs: config.pollIntervalMs,
       judgment: {
         engines: () => registry.judgment,

@@ -61,7 +61,8 @@ describe('a pack in a running server', () => {
     expect(loaded.messages['task.done']).toBe('Done: sales');
     expect(loaded.packLayer.failures).toEqual([]);
 
-    const first = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20 });
+    // this test is about the schedule itself: the background schedules are on for its servers
+    const first = await startServer({ home: home.home, env: { ...home.env, KIM_BACKGROUND: 'on' }, idleTickMs: 60_000, minRoundGapMs: 20 });
     servers.push(first);
     await first.roundNow();
     const c = await connect(home.home);
@@ -81,7 +82,7 @@ describe('a pack in a running server', () => {
     removePack(o, 'reports');
     expect(JSON.stringify(loadConfig({ home: home.home, env: home.env }).profiles)).toBe(before);
     // Move the clock past the hour slot by using a second schedule-free start: nothing new may be created.
-    const second = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20 });
+    const second = await startServer({ home: home.home, env: { ...home.env, KIM_BACKGROUND: 'on' }, idleTickMs: 60_000, minRoundGapMs: 20 });
     servers.push(second);
     await second.roundNow();
     const c2 = await connect(home.home);
