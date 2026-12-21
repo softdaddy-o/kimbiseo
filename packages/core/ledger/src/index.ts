@@ -2821,3 +2821,6 @@ class MilestoneWriteRefused extends Error {
     super(`milestone ${id} refused: ${reason}`);
   }
 }
+
+export { OCCUPANCY_STATES, RESULT_STATES, WAIT_STATES, canOccupancyTransition, canResultTransition, canWaitTransition } from './m8-occupancy.js';
+export type { OccupancyRecord, OccupancyState, ResultArrivalRecord, ResultState, WaitRecord, WaitState } from './m8-occupancy.js';
