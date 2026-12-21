@@ -17,6 +17,13 @@ const MODULES = ['ledger', 'dispatcher', 'sessions', 'resources', 'tokens', 'tra
 
 const homes: TestHome[] = [];
 const servers: RunningServer[] = [];
+const registryCache = new Map<string, Awaited<ReturnType<typeof createTestRegistry>>>();
+const testRegistry = async (plugins: Array<{ id: string; package: string }>) => {
+  const key = plugins.map((p) => `${p.id}:${p.package}`).sort().join('|');
+  let registry = registryCache.get(key);
+  if (!registry) { registry = await createTestRegistry({ plugins }); registryCache.set(key, registry); }
+  return registry;
+};
 afterEach(async () => {
   for (const s of servers.splice(0)) await s.stop().catch(() => undefined);
   for (const h of homes.splice(0)) h.cleanup();
@@ -72,7 +79,7 @@ describe('server and the http transport: on only when the placement file says so
     homes.push(home);
     withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
     const server = await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
-    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const registry = await testRegistry([{ id: 'http', package: '@kimbiseo/transport-http' }]);
     const kit = (await registry.openTransport('http')).kit;
     const remote = await (kit.dial as NonNullable<typeof kit.dial>)({ endpoint: `http://127.0.0.1:${port}`, token: TOKEN, contractMajor: contractMajors([serverContract]) });
     expect((await client(serverContract, remote).info({})).pid).toBe(process.pid);
@@ -236,7 +243,7 @@ describe('caller identity at the entrances', () => {
     homes.push(home);
     withTopology(home, { http: `127.0.0.1:${port}` });
     const server = await start(home, { ...home.env, KIM_HTTP_TOKEN: TOKEN });
-    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }, { id: 'socket', package: '@kimbiseo/transport-socket' }] });
+    const registry = await testRegistry([{ id: 'http', package: '@kimbiseo/transport-http' }, { id: 'socket', package: '@kimbiseo/transport-socket' }]);
     const http = (await registry.openTransport('http')).kit;
     const socket = (await registry.openTransport('socket')).kit;
     const dialHttp = (token: string) => (http.dial as NonNullable<typeof http.dial>)({ endpoint: `http://127.0.0.1:${port}`, token, contractMajor: contractMajors([serverContract]) });
@@ -310,7 +317,7 @@ describe('an html report in a frame of the page', () => {
     withTopology(home, { http: `127.0.0.1:${port}` });
     await start(home, { ...home.env, KIM_HTTP_TOKEN: TOKEN });
     const base = `http://127.0.0.1:${port}`;
-    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const registry = await testRegistry([{ id: 'http', package: '@kimbiseo/transport-http' }]);
     const http = (await registry.openTransport('http')).kit;
     const owner = client(serverContract, await (http.dial as NonNullable<typeof http.dial>)({ endpoint: base, token: TOKEN, contractMajor: contractMajors([serverContract]) }));
 
