@@ -16,6 +16,17 @@ describe('operational audit', () => {
     const n = await recordAuditFindings(detectAuditFindings({ tasks: [{ id: '7', state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }, { now }), async x => { calls.push(x); });
     expect(n).toBe(1); expect(calls[0]).toMatchObject({ taskId: '7', by: 'audit', kind: 'system' });
   });
+  it('does not re-append an already observed open finding', async () => {
+    const calls: unknown[] = [];
+    const finding = detectAuditFindings({ tasks: [{ id: '7', state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }, { now })[0]!;
+    const n = await recordAuditFindings([{ ...finding, firstSeenAt: '2029-12-01T00:00:00.000Z' }], async x => calls.push(x));
+    expect(n).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+  it('flags a completed task when the submission marker is absent', () => {
+    expect(detectAuditFindings({ tasks: [{ id: '9', state: 'done' }] }, { now }).map(x => x.kind)).toContain('result-unsubmitted');
+    expect(detectAuditFindings({ tasks: [{ id: 9, state: 'done' }], resultArtifacts: [{ taskId: '9' }] }, { now }).map(x => x.kind)).not.toContain('result-unsubmitted');
+  });
   it('runs windowlessly on a deterministic 30-minute slot', () => expect(auditSchedule).toMatchObject({ key: 'system/audit', everyMs: 1_800_000, missedPolicy: 'skip' }));
   it('persists the code-determined lifecycle record before recording the thread', async () => {
     const saved: string[] = [];

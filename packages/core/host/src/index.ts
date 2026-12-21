@@ -41,6 +41,7 @@ import { createOutbox, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
+import type { AuditSnapshot } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 import { openCredentialStore, workerCredentialsOf } from './credentials.js';
 
@@ -347,6 +348,32 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ...(env.KIM_OCCUPANCY_V2 === 'off' ? { occupancyBundleLeases: false, atomicWorkspaceBundle: false, startResourceCheck: 'warn' as const } : {}),
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
+      audit: {
+        load: async (): Promise<AuditSnapshot> => {
+          const safeFind = async (namespace: string, collection: string) => {
+            try { return await scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 })); } catch { return []; }
+          };
+          const [tasks, projects, milestones, sessions, leases, evidence, results] = await Promise.all([
+            scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 })),
+            scoped('ledger').transaction((tx) => tx.find('projects', { limit: 1000000 })),
+            scoped('ledger').transaction((tx) => tx.find('milestones', { limit: 1000000 })),
+            safeFind('sessions', 'runs'),
+            safeFind('resources', 'leases'),
+            scoped('ledger').transaction((tx) => tx.find('artifacts', { where: { kind: 'evidence' }, limit: 1000000 })),
+            scoped('ledger').transaction((tx) => tx.find('artifacts', { where: { kind: 'result' }, limit: 1000000 })),
+          ]);
+          const findings = evidence.filter((row) => typeof row.path === 'string' && row.path.startsWith('audit:')).map((row) => row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved' });
+          const auditTaskId = tasks.find((row) => row.kind === 'audit' || row.title === 'Operational audit')?.id as string | null | undefined;
+          return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: results, auditTaskId: auditTaskId ?? null };
+        },
+        addThread: (req) => ledgerC.addThread({ ...req, ref: (req.ref && typeof req.ref === 'object' ? req.ref : null) as Record<string, unknown> | null }),
+        persist: async (finding) => {
+          const targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { where: { kind: 'audit' }, limit: 1 })))[0]?.id as string | undefined;
+          if (!targetTaskId) return;
+          await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
+        },
+        options: {},
+      },
       pollIntervalMs: config.pollIntervalMs,
       judgment: {
         engines: () => registry.judgment,

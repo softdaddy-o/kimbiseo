@@ -12,6 +12,8 @@ export interface AuditFinding {
 export interface AuditSnapshot {
   tasks?: Array<Record<string, unknown>>; sessions?: Array<Record<string, unknown>>;
   projects?: Array<Record<string, unknown>>; milestones?: Array<Record<string, unknown>>;
+  resultArtifacts?: Array<{ taskId?: string | null }>;
+  auditTaskId?: string | null;
   leases?: Array<Record<string, unknown>>; findings?: Array<Pick<AuditFinding, 'id' | 'firstSeenAt' | 'state'>>;
   instructionViolations?: Array<{ id: string; taskId?: string | null; subjectId: string; severity?: AuditSeverity; evidence?: Record<string, unknown>; owner?: AuditOwner }>;
 }
@@ -32,7 +34,7 @@ export function detectAuditFindings(snapshot: AuditSnapshot, options: AuditOptio
   for (const m of snapshot.milestones ?? []) if (['pending', 'active'].includes(String(m.status)) && !snapshot.tasks?.some(t => t.milestone === m.id && String(t.state) !== 'done')) out.push(make('idle-milestone', 'info', String(m.id), null, 'milestones', ['id','projectId','status'], { status: m.status }, 'coordinator', options.now, prior));
   for (const v of snapshot.instructionViolations ?? []) out.push(make('instruction-violation', v.severity ?? 'critical', v.subjectId, v.taskId ?? null, 'instructionViolations', ['id','taskId','subjectId'], v.evidence ?? {}, v.owner ?? 'coordinator', options.now, prior));
   for (const l of snapshot.leases ?? []) if (String(l.state) === 'granted' && age(l, nowMs) >= grantMs) out.push(make('grant-held-too-long', 'critical', String(l.id), null, 'leases', ['id','resource','state','createdAt'], { ageMs: age(l, nowMs), resource: l.resource }, 'resource-owner', options.now, prior));
-  for (const t of snapshot.tasks ?? []) if (String(t.state) === 'done' && t.resultSubmitted === false) out.push(make('result-unsubmitted', 'warning', String(t.id), idText(t.id), 'tasks', ['id','resultSubmitted'], {}, 'worker', options.now, prior));
+  for (const t of snapshot.tasks ?? []) if (String(t.state) === 'done' && t.resultSubmitted !== true && !snapshot.resultArtifacts?.some(a => idText(a.taskId) === idText(t.id))) out.push(make('result-unsubmitted', 'warning', String(t.id), idText(t.id), 'tasks/artifacts', ['id','resultSubmitted','resultArtifacts'], { resultSubmitted: t.resultSubmitted ?? null }, 'worker', options.now, prior));
   for (const t of snapshot.tasks ?? []) if (t.chairItem === true && t.reportLinked !== true) out.push(make('chair-item-missing-report', 'warning', String(t.id), idText(t.id), 'tasks', ['id','chairItem','reportLinked'], {}, 'chair', options.now, prior));
   return out;
 }
@@ -46,7 +48,7 @@ export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledg
 }
 export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
   let written = 0;
-  for (const f of findings) if (f.taskId && f.state === 'open') {
+  for (const f of findings) if (f.taskId && f.state === 'open' && f.firstSeenAt === f.lastSeenAt) {
     try { await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: `[audit:${f.severity}] ${f.kind} (${f.subjectId})`, ref: f }); }
     catch { continue; }
     written += 1;
@@ -57,7 +59,11 @@ export async function recordAuditFindings(findings: AuditFinding[], addThread: (
 /** Host adapter: load a snapshot, decide, then append system entries. No session is edited. */
 export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions & { persist?: (finding: AuditFinding) => Promise<void> }): Promise<AuditFinding[]> {
   const findings = detectAuditFindings(await load(), options);
-  if (options.persist) for (const finding of findings) await options.persist(finding);
+  if (options.persist) {
+    for (const finding of findings) {
+      try { await options.persist(finding); } catch { /* persistence is best-effort; the thread path still reports the finding */ }
+    }
+  }
   await recordAuditFindings(findings, addThread);
   return findings;
 }
