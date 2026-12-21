@@ -30,7 +30,7 @@ describe('operational audit', () => {
   it('runs windowlessly on a deterministic 30-minute slot', () => expect(auditSchedule).toMatchObject({ key: 'system/audit', everyMs: 1_800_000, missedPolicy: 'skip' }));
   it('persists the code-determined lifecycle record before recording the thread', async () => {
     const saved: string[] = [];
-    await runAudit(async () => ({ tasks: [{ id: 7, state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }), async () => undefined, { now, persist: async (f) => saved.push(f.id) });
+    await runAudit(async () => ({ tasks: [{ id: 7, state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }] }), async () => undefined, { now, persist: async (f) => { saved.push(f.id); } });
     expect(saved).toEqual(['audit:stalled-task:7']);
   });
 });
