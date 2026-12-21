@@ -67,7 +67,7 @@ describe('kim grant run', () => {
   }, 240_000);
   afterAll(async () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
-    await exited;
+    await exited?.catch(() => undefined);
     home?.cleanup();
   });
 
@@ -113,22 +113,30 @@ describe('kim grant run', () => {
 
   it('while the command runs the lease is working with a job open; the grant arrives in the queue and the command starts at once', async () => {
     await hold('sess-h2', 'kh2');
-    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-d', '--key', 'kd']);
-    const running = kimProcess(home, ['grant', 'run', 'kd', '--session', 'sess-d', '--timeout', '60', '--', ...touch('d', 0, 15000)]);
-    await wait(2500);
-    await free('sess-h2', 'kh2');
-    // the command starts when the grant arrives; poll until its lease shows the job open (no fixed sleep: a loaded machine starts late)
-    let live: Record<string, any> = {};
-    for (let i = 0; i < 40; i++) {
-      live = json((await kim(home, ['grant', 'status', 'kd', '--json'])).stdout).leases[0];
-      if (live.jobOpen === true) break;
-      await wait(1000);
+    let held = true;
+    try {
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-d', '--key', 'kd']);
+      const running = kimProcess(home, ['grant', 'run', 'kd', '--session', 'sess-d', '--timeout', '60', '--', ...touch('d', 0, 15000)]);
+      await wait(2500);
+      await free('sess-h2', 'kh2');
+      held = false;
+      // the command starts when the grant arrives; poll until its lease shows the job open (no fixed sleep: a loaded machine starts late)
+      let live: Record<string, any> = {};
+      for (let i = 0; i < 40; i++) {
+        live = json((await kim(home, ['grant', 'status', 'kd', '--json'])).stdout).leases[0];
+        if (live.jobOpen === true) break;
+        await wait(1000);
+      }
+      expect(live).toMatchObject({ state: 'granted', phase: 'working', jobOpen: true });
+      const d = await running;
+      expect(d.code, d.stderr).toBe(0);
+      expect(existsSync(mark('d'))).toBe(true);
+      expect(json((await kim(home, ['grant', 'status', 'kd', '--json'])).stdout).leases[0].state).toBe('released');
+    } finally {
+      // the holder is given back by the scenario itself; a scenario that failed before that leaves nothing behind
+      if (held) await free('sess-h2', 'kh2').catch(() => undefined);
+      await free('sess-d', 'kd').catch(() => undefined);
     }
-    expect(live).toMatchObject({ state: 'granted', phase: 'working', jobOpen: true });
-    const d = await running;
-    expect(d.code, d.stderr).toBe(0);
-    expect(existsSync(mark('d'))).toBe(true);
-    expect(json((await kim(home, ['grant', 'status', 'kd', '--json'])).stdout).leases[0].state).toBe('released');
   }, 180_000);
 
   it('a command that cannot be started is 127, and the grant is still given back', async () => {
