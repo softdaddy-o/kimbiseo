@@ -268,7 +268,7 @@ export const MARKDOWN_SCRIPT = String.raw`
   function fillBlocks(doc, parent, tree) {
     tree.forEach(function (b) {
       if (b.t === 'p') { var p = el(doc, 'p', 'md-p'); fillInline(doc, p, b.c); parent.appendChild(p); }
-      else if (b.t === 'h') { var hn = el(doc, b.level <= 2 ? 'h4' : b.level === 3 ? 'h5' : 'h6', 'md-h'); fillInline(doc, hn, b.c); parent.appendChild(hn); }
+      else if (b.t === 'h') { var hl = Math.min(Math.max(b.level | 0, 1), 6); var hn = el(doc, 'h' + Math.min(hl + 1, 6), 'md-h md-h' + hl); fillInline(doc, hn, b.c); parent.appendChild(hn); }
       else if (b.t === 'hr') parent.appendChild(el(doc, 'hr', 'md-hr'));
       else if (b.t === 'pre') { var pre = el(doc, 'pre', 'md-pre'); var cd = doc.createElement('code'); cd.textContent = b.v; pre.appendChild(cd); parent.appendChild(pre); }
       else if (b.t === 'quote') { var bq = el(doc, 'blockquote', 'md-quote'); fillBlocks(doc, bq, b.c); parent.appendChild(bq); }

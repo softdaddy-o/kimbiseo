@@ -160,7 +160,9 @@ describe('the page parts', () => {
   it('the style sets every state color for both schemes and loads nothing', () => {
     expect(PAGE_STYLE).not.toMatch(/url\(|@import|https?:/i);
     for (const s of ['mine', 'running', 'waiting', 'ready', 'backlog', 'held', 'done']) expect([...PAGE_STYLE.matchAll(new RegExp(`--s-${s}:`, 'g'))]).toHaveLength(2);
-    expect(PAGE_STYLE).toMatch(/prefers-color-scheme:\s*dark/);
+    expect(PAGE_STYLE.replace(/:root[\s\S]*?\n}\n:root\[data-theme="dark"\][\s\S]*?\n}\n/, '')).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
+    expect(PAGE_STYLE).not.toMatch(/prefers-color-scheme/);
+    expect(PAGE_STYLE).toMatch(/:root\[data-theme="dark"\]/);
     expect(PAGE_STYLE).toMatch(/prefers-reduced-motion/);
     expect(PAGE_STYLE).toMatch(/:focus-visible/);
   });

@@ -9,6 +9,7 @@ import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
 import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
 import { PAGE_STYLE } from './web/style.js';
+import { THEME_SCRIPT } from './web/theme.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
 
 // CH3: the minimal chat page of the http entrance. One page with its style and script inline (no external script, font, image or request); it asks for the
@@ -798,7 +799,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
   const json = JSON.stringify(strings).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo</title>
-<style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
+<script nonce="${nonce}">${THEME_SCRIPT}</script><style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
 <script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_MAJORS = ${JSON.stringify(Object.fromEntries(Object.entries(majors).filter((e) => Number.isInteger(e[1]))))};window.KIM_STRINGS = ${json};</script>
 <script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>

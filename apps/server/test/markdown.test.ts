@@ -207,3 +207,13 @@ describe('elements', () => {
     expect(task!.getAttribute('target')).toBeNull();
   });
 });
+
+describe('heading levels (2188)', () => {
+  it('gives each heading level its own class so the document has a visible hierarchy', () => {
+    const h = html('# one\n\n## two\n\n### three\n\n#### four');
+    expect(h).toContain('<h2 class="md-h md-h1">one</h2>');
+    expect(h).toContain('<h3 class="md-h md-h2">two</h3>');
+    expect(h).toContain('<h4 class="md-h md-h3">three</h4>');
+    expect(h).toContain('<h5 class="md-h md-h4">four</h5>');
+  });
+});
