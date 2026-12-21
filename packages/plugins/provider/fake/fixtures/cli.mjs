@@ -2,7 +2,10 @@
 // line-delimited JSON dialect as the real CLI. Prompt markers control its behaviour:
 //   [mark=<file>]   append a line to <file> when the process starts (counts executions)
 //   [sleep=<ms>]    wait before answering
-//   [waitfile=<file>] wait until <file> exists before answering (a run that lives until its test lets it go, not for a fixed time)
+//   [waitfile=<file>] wait until <file> exists before answering (a run that lives until its test lets it go, not for a fixed time). The wait is bounded: it ends
+//                   as a failed run (exit 1) after [waitmax=<ms>] (default 600000) or as soon as the process that started it is gone, so a test that fails before it
+//                   writes the file leaves no process behind
+//   [waitmax=<ms>]  the bound of [waitfile=...]
 //   [sleepfirst=<ms>] wait before answering, but only on the first start recorded by [mark=...]
 //   [fail]          report a failed run and exit 1
 //   [rate]          report a rate limit error and exit 1
@@ -29,7 +32,25 @@ if (marker) {
 const sleepMs = /\[sleep=(\d+)\]/.exec(prompt);
 if (sleepMs) await new Promise((r) => setTimeout(r, Number(sleepMs[1])));
 const waitFile = /\[waitfile=([^\]]+)\]/.exec(prompt);
-if (waitFile) while (!existsSync(waitFile[1])) await new Promise((r) => setTimeout(r, 50));
+if (waitFile) {
+  const waitMax = /\[waitmax=(\d+)\]/.exec(prompt);
+  const until = Date.now() + (waitMax ? Number(waitMax[1]) : 600_000);
+  const parentAlive = () => {
+    try {
+      process.kill(process.ppid, 0);
+      return true;
+    } catch (e) {
+      return e?.code === 'EPERM'; // a parent we may not signal still exists
+    }
+  };
+  while (!existsSync(waitFile[1])) {
+    if (Date.now() > until || !parentAlive()) {
+      process.stderr.write(Date.now() > until ? 'waitfile: the release file never came\n' : 'waitfile: the process that started this run is gone\n');
+      process.exit(1);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 const sleepFirst = /\[sleepfirst=(\d+)\]/.exec(prompt);
 if (sleepFirst && startsBefore === 0) await new Promise((r) => setTimeout(r, Number(sleepFirst[1])));
 

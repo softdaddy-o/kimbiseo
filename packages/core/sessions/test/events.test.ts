@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, parseTraceInputs, pidExists, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
 import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { fakeProviderCliPath } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 
 // The events of a run that the observation needs (core 4.4): start and end carry their times, a run with no output for a while is
@@ -91,38 +93,44 @@ describe('sessions.run.idle', () => {
     const release = join(mkdtempSync(join(tmpdir(), 'kb-sev-rel-')), 'release');
     dirs.push(join(release, '..'));
     const run = await h.reserve(`[waitfile=${release}]`);
-    await h.sessions.start({ commandId: 's1', runId: run.id });
-    // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
-    // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
-    const readyBy = Date.now() + 60_000;
-    for (;;) {
-      const { run: now } = await h.sessions.refresh({ runId: run.id });
-      if (now?.status === 'running') break;
-      // Any other status than reserved or launching means the run is over before it was seen running: say so, instead of waiting for a timeout.
-      if (!now || (now.status !== 'reserved' && now.status !== 'launching')) throw new Error(`the run ended before it was seen running: status ${now?.status ?? 'missing'}`);
-      if (Date.now() > readyBy) throw new Error(`the run did not start within 60 s: status ${now.status}`);
-      await sleep(50);
+    // A test that fails before it lets the run go must not leave the run waiting: the file is written and the run cancelled in the finally below.
+    try {
+      await h.sessions.start({ commandId: 's1', runId: run.id });
+      // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
+      // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
+      const readyBy = Date.now() + 60_000;
+      for (;;) {
+        const { run: now } = await h.sessions.refresh({ runId: run.id });
+        if (now?.status === 'running') break;
+        // Any other status than reserved or launching means the run is over before it was seen running: say so, instead of waiting for a timeout.
+        if (!now || (now.status !== 'reserved' && now.status !== 'launching')) throw new Error(`the run ended before it was seen running: status ${now?.status ?? 'missing'}`);
+        if (Date.now() > readyBy) throw new Error(`the run did not start within 60 s: status ${now.status}`);
+        await sleep(50);
+      }
+      const end = Date.now() + 10_000;
+      while ((await h.events('sessions.run.idle')).length === 0) {
+        const { run: now } = await h.sessions.refresh({ runId: run.id });
+        if (Date.now() > end) throw new Error(`no idle event within 10 s of the run being seen running: status ${now?.status}`);
+        await sleep(50);
+      }
+      for (let i = 0; i < 5; i++) {
+        await h.sessions.refresh({ runId: run.id }); // more looks inside the same stretch add nothing
+        await sleep(20);
+      }
+      const idle = await h.events('sessions.run.idle');
+      expect(idle).toHaveLength(1);
+      expect(idle[0]).toEqual(expect.objectContaining({ kind: 'decision', runId: run.id, outcome: 'idle' }));
+      expect(parseTraceInputs('sessions.run.idle', idle[0]!.inputs)).toEqual({ ok: true });
+      expect((idle[0]!.inputs as { sinceOutputMs: number }).sinceOutputMs).toBeGreaterThanOrEqual(150);
+      writeFileSync(release, 'go');
+      await h.until(run.id, (s) => s === 'ended');
+      const [ended] = await h.events('sessions.run.ended');
+      expect((ended!.inputs as { idleMs: number }).idleMs).toBeGreaterThan(0);
+      expect(await h.events('sessions.run.idle')).toHaveLength(1);
+    } finally {
+      writeFileSync(release, 'go');
+      await h.sessions.cancel({ commandId: 's1-end', runId: run.id, reason: 'the test is over' });
     }
-    const end = Date.now() + 10_000;
-    while ((await h.events('sessions.run.idle')).length === 0) {
-      const { run: now } = await h.sessions.refresh({ runId: run.id });
-      if (Date.now() > end) throw new Error(`no idle event within 10 s of the run being seen running: status ${now?.status}`);
-      await sleep(50);
-    }
-    for (let i = 0; i < 5; i++) {
-      await h.sessions.refresh({ runId: run.id }); // more looks inside the same stretch add nothing
-      await sleep(20);
-    }
-    const idle = await h.events('sessions.run.idle');
-    expect(idle).toHaveLength(1);
-    expect(idle[0]).toEqual(expect.objectContaining({ kind: 'decision', runId: run.id, outcome: 'idle' }));
-    expect(parseTraceInputs('sessions.run.idle', idle[0]!.inputs)).toEqual({ ok: true });
-    expect((idle[0]!.inputs as { sinceOutputMs: number }).sinceOutputMs).toBeGreaterThanOrEqual(150);
-    writeFileSync(release, 'go');
-    await h.until(run.id, (s) => s === 'ended');
-    const [ended] = await h.events('sessions.run.ended');
-    expect((ended!.inputs as { idleMs: number }).idleMs).toBeGreaterThan(0);
-    expect(await h.events('sessions.run.idle')).toHaveLength(1);
   }, 90_000);
 
   it('a run that keeps producing output is never idle', async () => {
@@ -156,5 +164,27 @@ describe('sessions.run.lost carries the class of the loss', () => {
     await h.until(run.id, (s) => s === 'lost');
     const [lost] = await h.events('sessions.run.lost');
     expect(lost!.error).toEqual({ class: 'vanished', message: 'wrapper-gone' });
+  });
+});
+
+// [waitfile=...] of the scripted CLI is bounded (#2176): a test that fails before it writes the release file must not leave the fake provider waiting for ever.
+describe('the scripted CLI [waitfile=...] is bounded', () => {
+  it('ends as a failed run when the release file never comes before [waitmax]', () => {
+    const missing = join(mkdtempSync(join(tmpdir(), 'kb-fake-wait-')), 'never');
+    const r = spawnSync(process.execPath, [fakeProviderCliPath], { input: `[waitfile=${missing}] [waitmax=400]`, encoding: 'utf8', timeout: 30_000 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('release file never came');
+  });
+
+  it('ends when the process that started it is gone, whatever [waitmax] says', async () => {
+    const missing = join(mkdtempSync(join(tmpdir(), 'kb-fake-wait-')), 'never');
+    // A middle process starts the fake with a long bound, prints its pid and exits at once; the fake must follow it.
+    const middle = `const { spawn } = require('node:child_process'); const c = spawn(process.execPath, [${JSON.stringify(fakeProviderCliPath)}], { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true }); c.stdin.write(${JSON.stringify(`[waitfile=${missing}] [waitmax=600000]`)}); c.stdin.end(); console.log(c.pid); setTimeout(() => process.exit(0), 300);`;
+    const out = spawnSync(process.execPath, ['-e', middle], { encoding: 'utf8', timeout: 30_000 });
+    const pid = Number(out.stdout.trim());
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    const end = Date.now() + 15_000;
+    while (pidExists(pid) && Date.now() < end) await sleep(100);
+    expect(pidExists(pid)).toBe(false);
   });
 });
