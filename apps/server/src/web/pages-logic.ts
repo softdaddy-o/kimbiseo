@@ -184,7 +184,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
         return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: TASK_STATES, project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]).then(function (r) { ms[p.id] = r[0]; ts[p.id] = r[1]; });
       }));
       var reports = {};
-      await Promise.all(Object.keys(ts).flatMap(function (projectId) { return ts[projectId].map(function (t) { return call('ledger', 'artifactsList', { taskId: t.id, kind: 'report', limit: 200 }).then(function (a) { reports[t.id] = a; }); }); }));
+      await Promise.all(Object.keys(ts).flatMap(function (projectId) { return ts[projectId].map(function (t) { return call('ledger', 'artifactsList', { taskId: t.id, kind: 'report', limit: 1000 }).then(function (a) { reports[t.id] = a; }); }); }));
       var rows = buildRoadmap(projects, ms, ts, reports);
       if (gen === cacheGen) roadmapCache = { key: ck, at: Date.now(), rows: rows };
       return { project: arg || null, projects: rows };
@@ -214,7 +214,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       // the page of one decision (#/decision/<id>) also reads the stored decision: it shows the options and, once decided, how it ended (the call kim decision show makes)
       if (arg && arg.indexOf('decision:') === 0) tdata.decision = await soft(call('ledger', 'artifactsGet', { id: arg.slice(9) }));
       var reports = {};
-      await Promise.all(tdata.items.map(function (item) { var key = item.taskId || item.projectId; if (!key) return null; var req = item.taskId ? { taskId: item.taskId, kind: 'report', limit: 200 } : { projectId: item.projectId, kind: 'report', limit: 200 }; return call('ledger', 'artifactsList', req).then(function (a) { reports[key] = a; }); }));
+      await Promise.all(tdata.items.map(function (item) { var key = item.taskId || item.projectId; if (!key) return null; var req = item.taskId ? { taskId: item.taskId, kind: 'report', limit: 1000 } : { projectId: item.projectId, kind: 'report', limit: 1000 }; return call('ledger', 'artifactsList', req).then(function (a) { reports[key] = a; }); }));
       tdata.reports = reports;
       return tdata;
     }
@@ -248,3 +248,4 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   root.KimPages = { setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
+
