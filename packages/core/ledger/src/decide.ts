@@ -717,9 +717,16 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   const step = (ev.step as 'work' | 'review' | undefined) ?? expected;
   const at = iso(now);
 
+  const evidence = ev.workEvidence as string | undefined;
+  if (step === 'work' && expected === 'work' && (evidence === 'waiting_only' || evidence === 'blocked')) {
+    const question = typeof ev.summary === 'string' && ev.summary.trim() ? ev.summary.trim().slice(0, 4000) : stepText('result-progress');
+    const row = await judgmentWait(env, task, task.rev + 1, question);
+    return plan('V11', `V11:${evidence}`, 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, logEvidence: { workEvidence: evidence } });
+  }
+
   // V7p (#1998): a progress result does not answer "is it finished?". The task goes on with the summary as its next step and nobody is asked
   // to accept it (an accepted progress result would close an unfinished task). A review run's result is never progress.
-  const workResult = step === 'work' && expected === 'work' && art.kind !== 'review';
+  const workResult = step === 'work' && expected === 'work' && art.kind !== 'review' && evidence !== 'waiting_only' && evidence !== 'blocked';
   if (ev.resultKind === 'progress' && workResult) {
     const text = typeof ev.summary === 'string' && ev.summary.trim() !== '' ? ev.summary.trim().slice(0, 4000) : stepText('result-progress');
     return plan('V7p', 'V7p', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });

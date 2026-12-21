@@ -354,6 +354,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V7p', rule: 'V7p', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'progress result: the summary is the next step and no question is asked' },
   { id: 'V7r', rule: 'V7r', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review required: next step is a review of the result' },
   { id: 'V7c', rule: 'V7c', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review asked for changes: next step is work again' },
+  { id: 'V11e', rule: 'V11', event: 'run-end:result', from: ['running'], to: ['waiting'], summary: 'waiting-only or blocked evidence: judgment wait without result review' },
   { id: 'V8', rule: 'V8', event: 'run-end:wait', from: ['running'], to: ['waiting'], summary: 'the run asks to wait' },
   { id: 'V9', rule: 'V9', event: 'run-end:ask', from: ['running'], to: ['running', 'ready'], summary: 'the run asks the user (a stored answer makes it ready)' },
   { id: 'V10', rule: 'V10', event: 'run-end:fail', from: ['running'], to: ['ready'], summary: 'retry with back-off' },
@@ -596,6 +597,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
       /** The result artifact (work step) or the review artifact (review step). */
       artifactId: z.string().min(1),
       policyAsk: z.object({ action: z.string().min(1), key: z.string().min(1), reason: z.string() }).optional(),
+      workEvidence: z.enum(['meaningful_work', 'waiting_only', 'blocked']).optional(),
     })
     .passthrough(),
   'run-end:next': z.object({ runId, next: z.object({ text: z.string().min(1), tier: z.enum(['small', 'large']).optional() }), assignTo: z.object({ assignees: z.array(z.string()).nullable() }).optional(), policyAsk: z.unknown().optional() }).passthrough(),

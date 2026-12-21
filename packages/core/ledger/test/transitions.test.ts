@@ -138,6 +138,14 @@ const scenarios: Record<string, Scenario> = {
     expect(waits[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment', span: 3600 });
     return id;
   },
+  V11e: async (h) => {
+    const { id, runId } = await running(h);
+    const art = await artifact(h, id, 'result');
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art, workEvidence: 'waiting_only', summary: 'waiting for input' }));
+    expect(await get(h, id)).toMatchObject({ state: 'waiting' });
+    expect((await h.c.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment' });
+    return id;
+  },
   ...Object.fromEntries(
     [['V9n', 'run-end:next', { next: { text: 'go on' } }], ['V9w', 'run-end:wait', { wait: { kind: 'time', on: { at: '2031-01-01T00:00:00.000Z' }, label: 'later' } }], ['V9f', 'run-end:fail', { attempt: 1, retryable: true }], ['V9i', 'run-end:invalid', { attempt: 1 }], ['V9l', 'run-end:lost', { attempt: 1 }]].map(([row, event, extra]) => [
       row as string,

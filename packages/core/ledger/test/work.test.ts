@@ -4,6 +4,17 @@ import { artifact, boot, mk, ok, start, tr } from './helpers.js';
 // AI-6c (action-items-ai6.md, rows W1 and W2): a task that waits for work by someone who is not KimBiseo is an item of `work`, derived and never stored.
 
 describe('the work source', () => {
+  it('keeps waiting-only and blocked evidence in waiting without opening result review', async () => {
+    for (const workEvidence of ['waiting_only', 'blocked'] as const) {
+      const h = await boot();
+      const t = await mk(h, { title: workEvidence });
+      const runId = await start(h, t.id);
+      const art = await artifact(h, t.id, 'result');
+      await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, workEvidence, summary: 'still waiting' }));
+      expect((await h.c.get({ id: t.id }))!.state).toBe('waiting');
+    }
+  });
+
   it('W1: the default assignee gives no item', async () => {
     const h = await boot();
     await mk(h, { title: 'plain' });
