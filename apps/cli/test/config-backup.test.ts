@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { createHost } from '@kimbiseo/host';
 import { kim, makeHome, runToEnd } from './helpers.js';
@@ -32,6 +32,7 @@ interface SharedBackup {
   home: TestHome;
   backupDir: string;
   scratch: string;
+  taskId: string;
 }
 let sharedBackup: Promise<SharedBackup> | undefined;
 /** The tests that depend on it all fail with the same first cause, named once: the shared backup could not be made. */
@@ -44,7 +45,7 @@ const shared = (): Promise<SharedBackup> =>
       if (ran.code !== 0) throw new Error(`the task did not finish (exit ${ran.code}): ${ran.stderr}`);
       const made = await kim(home, ['backup', '--to', scratch]);
       if (made.code !== 0) throw new Error(`kim backup failed (exit ${made.code}): ${made.stderr}`);
-      return { home, backupDir: join(scratch, readdirSync(scratch)[0] as string), scratch };
+      return { home, backupDir: join(scratch, readdirSync(scratch)[0] as string), scratch, taskId: ran.taskId };
     } catch (e) {
       await home.cleanup();
       await removeDirPatiently(scratch);
@@ -93,20 +94,17 @@ describe('a bad configuration', () => {
 });
 
 describe('kim backup and kim restore', () => {
+  // The shared home and backup are made here, with a limit of their own, so that no test's 120 s limit pays for them.
+  beforeAll(async () => {
+    await shared();
+  }, 240_000);
+
   it('brings the same data and configuration back into an empty folder', async () => {
-    const home = fresh();
-    const done = await runToEnd(home, 'say hello in one word');
-    expect(done.code).toBe(0);
-    const taskId = done.taskId;
+    // The home with its finished task and its backup are the file's shared ones (made once), so this test runs a restore and two reads, not a task and a backup as well.
+    const { home, backupDir, taskId } = await shared();
     const before = await kim(home, ['show', taskId]);
     expect(before.stdout).toContain('state:  done');
-
-    const target = tmp('backups');
-    const backup = await kim(home, ['backup', '--to', target]);
-    expect(backup.code, backup.stderr).toBe(0);
-    const [dirName] = readdirSync(target);
-    expect(dirName).toMatch(/^kimbiseo-\d{8}T\d{9}Z$/);
-    const backupDir = join(target, dirName as string);
+    expect(backupDir.split(sep).pop()).toMatch(/^kimbiseo-\d{8}T\d{9}Z$/);
     expect(readdirSync(backupDir).sort()).toEqual(['config.json', 'db.tar.gz', 'manifest.json']);
     expect(JSON.parse(readFileSync(join(backupDir, 'manifest.json'), 'utf8'))).toMatchObject({
       format: 'kimbiseo-backup',

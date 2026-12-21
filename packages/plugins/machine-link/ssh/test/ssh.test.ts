@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LinkError, findNodeProcessesByCommandLine, killTree, newId } from '@kimbiseo/contracts';
 import type { MachineLink } from '@kimbiseo/contracts';
-import { createTestRegistry, removeDirPatiently, runConformance } from '@kimbiseo/sdk/testing';
+import { createTestRegistry, machineLinkCases, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import type { LinkMake } from '@kimbiseo/sdk/testing';
 
 // The ssh options and the ops bundle can be replaced only with this test hook set (see the plugin).
 process.env.KIMBISEO_LINK_SSH_TEST_HOOKS = '1';
@@ -85,18 +86,29 @@ async function open(extra: Record<string, unknown> = {}): Promise<{ link: Machin
 const control = (home: string, body: Record<string, unknown>): void => writeFileSync(join(home, '.fake-ssh.json'), JSON.stringify(body));
 
 describe('link-ssh conformance (machine-transport.md, section 1)', () => {
-  it('passes the machine-link suite against the fake ssh and scp pair', async () => {
-    const r = await registry;
-    expect(r.failures).toEqual([]);
-    const results = await runConformance(r, 'ssh', {
-      linkOptions: () => {
-        const home = newHome();
-        return options(home);
-      },
-    });
-    expect(results.length).toBeGreaterThanOrEqual(14);
-    expect(results.filter((x) => x.status !== 'pass')).toEqual([]);
+  // One test per case of the suite: a single test that ran all of them shared one 120 s limit, so a busy machine failed it while every case was fine.
+  const make: LinkMake = {
+    open: async () => {
+      const link = await (await registry).links.open('ssh', options(newHome()));
+      if (!link) throw new Error('link-ssh did not load');
+      return link;
+    },
+    scratch: () => {
+      const d = mkdtempSync(join(tmpdir(), 'kb-link-ssh-scratch-'));
+      dirs.push(d);
+      return d;
+    },
+  };
+  it('loads without failures and the suite still has all its cases', async () => {
+    expect((await registry).failures).toEqual([]);
+    expect(machineLinkCases.length).toBeGreaterThanOrEqual(14);
   });
+  for (const c of machineLinkCases) {
+    it(`passes: ${c.name}`, async () => {
+      await registry;
+      await c.run(make);
+    });
+  }
 });
 
 describe('link-ssh options', () => {
