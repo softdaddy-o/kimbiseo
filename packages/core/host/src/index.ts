@@ -353,23 +353,25 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
           const safeFind = async (namespace: string, collection: string) => {
             try { return await scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 })); } catch { return []; }
           };
+          const safeLedgerFind = (collection: string, where?: Record<string, unknown>) => safeFind('ledger', collection);
           const [tasks, projects, milestones, sessions, leases, evidence, results, events] = await Promise.all([
-            scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 })),
-            scoped('ledger').transaction((tx) => tx.find('projects', { limit: 1000000 })),
-            scoped('ledger').transaction((tx) => tx.find('milestones', { limit: 1000000 })),
+            safeLedgerFind('tasks'),
+            safeLedgerFind('projects'),
+            safeLedgerFind('milestones'),
             safeFind('sessions', 'runs'),
             safeFind('resources', 'leases'),
-            scoped('ledger').transaction((tx) => tx.find('artifacts', { where: { kind: 'evidence' }, limit: 1000000 })),
-            scoped('ledger').transaction((tx) => tx.find('artifacts', { where: { kind: 'result' }, limit: 1000000 })),
-            scoped('ledger').transaction((tx) => tx.find('events', { limit: 1000000 })),
+            safeLedgerFind('artifacts'),
+            safeLedgerFind('artifacts'),
+            safeLedgerFind('events'),
           ]);
-          const findings = evidence.filter((row) => typeof row.path === 'string' && row.path.startsWith('audit:') && row.meta && typeof row.meta === 'object' && typeof (row.meta as Record<string, unknown>).id === 'string').map((row) => row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved' });
+          const findings = evidence.filter((row) => row.kind === 'evidence' && typeof row.path === 'string' && row.path.startsWith('audit:') && row.meta && typeof row.meta === 'object' && typeof (row.meta as Record<string, unknown>).id === 'string').map((row) => row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved' });
+          const resultRows = results.filter((row) => row.kind === 'result');
           const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: typeof row.taskId === 'string' ? row.taskId : null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
-          return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: results, instructionViolations };
+          return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: resultRows, instructionViolations };
         },
         addThread: (req) => ledgerC.addThread({ ...req, ref: (req.ref && typeof req.ref === 'object' ? req.ref : null) as Record<string, unknown> | null }),
         persist: async (finding) => {
-          const targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { where: { kind: 'audit' }, limit: 1 })))[0]?.id as string | undefined;
+          const targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 }))).find((row) => row.kind === 'audit' || (row.body && typeof row.body === 'object' && (row.body as Record<string, unknown>).kind === 'audit'))?.id as string | undefined;
           if (!targetTaskId) return;
           await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
         },
