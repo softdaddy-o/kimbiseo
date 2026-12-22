@@ -29,6 +29,8 @@ Key rules (checked by the schema): a key has at most one `*`, and only as its la
 
 Resolution of a project `p` on machine `m` (code, never a model): exact `workspaces[p]`; else the pattern with the longest prefix of `p`; else unmapped. A task without a project uses `workspaces['*']`, else the run folder. A workspace entry may name a `profile`: the run uses `<tier>@<profile>` when that profile exists and no `<tier>@<project>` does (a file name cannot hold a `*`, so a group of projects names its profile here); otherwise the tier profile, as before. The profile is chosen before the machine, so it comes from the entry of the local machine; the `profile` of an entry on a linked machine is not read.
 
+A repository is chosen by name. An entry whose options name a `repo` does not serve through a catch-all key (`*` or `P-*`): it would put the code work of every new project into a repository nobody chose for it, and the run would find out only when it cannot commit. Such a project is unmapped, so its tasks stay `ready` and the task thread says which project has no workspace. Name the project, or a family of projects (`P-acme-*`), in `machines.json`.
+
 ## 2. Dispatcher rule
 
 For one candidate task, before a reservation is tried for provider `P`:

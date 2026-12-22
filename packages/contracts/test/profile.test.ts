@@ -209,6 +209,16 @@ describe('project keys and provider limits of machines.json (placement.md 1)', (
     expect(workspaceEntryFor(ws, 'Q-1')).toBeUndefined();
   });
 
+  it('workspaceEntryFor: a repository is chosen by name, a catch-all entry that names one serves nobody', () => {
+    const docs = { plugin: 'workspace-git-clone', options: { repo: 'docs' } };
+    const code = { plugin: 'workspace-git-clone', options: { repo: 'code' } };
+    const ws = { '*': docs, 'P-*': docs, 'P-acme-*': code, 'P-tool': docs };
+    expect(workspaceEntryFor(ws, 'P-new')).toBeUndefined();
+    expect(workspaceEntryFor(ws, null)).toBeUndefined();
+    expect(workspaceEntryFor(ws, 'P-acme-b')).toBe(code);
+    expect(workspaceEntryFor(ws, 'P-tool')).toBe(docs);
+  });
+
   it('the file accepts providerLimits and pattern keys, and refuses a bad key, a zero limit and an unknown limit field', () => {
     const base = { schemaVersion: FORMAT_VERSIONS.machines, machines: { m: { workspaces: { 'P-acme-*': { plugin: 'workspace-p4' } } } }, providerLimits: { claude: { maxRuns: 3 } } };
     expect(MachinesFileSchema.safeParse(base).success).toBe(true);

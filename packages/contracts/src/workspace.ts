@@ -261,10 +261,15 @@ export type WorkspaceResolution =
   /** A project is set and this machine has no entry for it: this machine is not a candidate, nothing starts in a guessed folder. */
   | { kind: 'unmapped'; machineId: string; project: string };
 
+/** `*`, or a pattern that names no family of projects (`P-*` is every project id). */
+const isCatchAll = (key: string): boolean => key === '*' || key === 'P-*';
+/** True when the entry puts a run into one named repository. */
+const namesRepository = (entry: MachineWorkspaceEntry | undefined): boolean => typeof entry?.options.repo === 'string';
+
 /** The workspace entry that serves a project in one machine's `workspaces`; a task without a project uses `*`. */
 export function workspaceEntryFor(workspaces: Record<string, MachineWorkspaceEntry>, project: string | null): MachineWorkspaceEntry | undefined {
-  if (project === null) return workspaces['*'];
-  const key = matchProjectKey(Object.keys(workspaces), project);
+  if (project === null) return namesRepository(workspaces['*']) ? undefined : workspaces['*'];
+  const key = matchProjectKey(Object.keys(workspaces).filter((k) => !(isCatchAll(k) && namesRepository(workspaces[k]))), project);
   return key === undefined ? undefined : workspaces[key];
 }
 
