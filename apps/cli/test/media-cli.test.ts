@@ -71,7 +71,9 @@ describe('kim media', () => {
     homes.push(h);
     const id = await seedTask(h, 'with media', { state: 'ready' });
     const file = join(h.home, 'shot.png');
-    writeFileSync(file, png(4));
+    // More than two chunks of the upload.
+    const size = 1_200_000;
+    writeFileSync(file, Buffer.concat([png(4), Buffer.alloc(size - png(4).length, 5)]));
     await startServerProc(h);
 
     const a = await kim(h, ['media', 'attach', id, file]);
@@ -79,7 +81,7 @@ describe('kim media', () => {
     const artifact = /\[([^\]]+)\]/.exec(a.stdout)![1]!;
     expect((await kim(h, ['media', 'attach', id, file])).stdout).toContain('already attached');
     expect((await kim(h, ['media', 'list', id])).stdout).toContain('stored');
-    expect((await kim(h, ['media', 'usage'])).stdout).toContain('used 72 of');
+    expect((await kim(h, ['media', 'usage'])).stdout).toContain(`used ${size} of`);
     const refused = await kim(h, ['media', 'delete', artifact]);
     expect(refused.code).toBe(2);
     expect(refused.stderr).toContain('not-owner');

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { CredentialKind, PrincipalKind } from '../principal.js';
+import { MEDIA_CHUNK_BYTES } from '../media.js';
 import { MediaRefusal, MediaStatus } from './ledger.js';
 
 /** What the resident server reports about itself (`kim status`, health checks, the upgrade check). */
@@ -64,6 +65,18 @@ export function reportMaxBytes(format: (typeof REPORT_FORMATS)[number]): number 
 const ReportAttachRefusal = z.enum(['no-such-task', 'bad-name', 'bad-format', 'empty', 'too-large', 'not-text', 'write-failed', 'register-failed']);
 const ReportReadRefusal = z.enum(['not-found', 'not-a-report', 'unopenable', 'missing-file', 'too-large']);
 
+export const MediaUploadStep = z.union([
+  z.object({ done: z.literal(false), uploadId: z.string(), received: z.number().int() }),
+  z.object({
+    done: z.literal(true),
+    result: z.union([
+      z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), bytes: z.number().int(), hash: z.string(), mime: z.string(), title: z.string() }),
+      MediaRefusal.extend({ object: z.string().optional() }),
+    ]),
+  }),
+]);
+export type MediaUploadStep = z.infer<typeof MediaUploadStep>;
+
 export const MediaUsage = MediaStatus.extend({ storeReachable: z.boolean() });
 export type MediaUsage = z.infer<typeof MediaUsage>;
 
@@ -85,15 +98,17 @@ export const serverContract = defineContract({
       res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), hash: z.string(), bytes: z.number().int(), format: z.enum(REPORT_FORMATS), title: z.string(), duplicate: z.boolean() }), z.object({ ok: z.literal(false), reason: ReportAttachRefusal })]),
     },
     /**
-     * Attaches a picture or clip of this machine to a task (media.md section 5). The local socket only: `path` is an absolute path of the server's machine, which
-     * the server reads itself, so a large file never travels as JSON. The http entrance refuses this call; it has `POST /media`, which takes the bytes.
+     * Attaches a picture or clip to a task (media.md section 5) over a connection that carries no raw stream: the caller opens its own file, announces size
+     * and hash here and sends the bytes with `mediaUploadChunk`. The server never opens a path a caller names. `done`: there is nothing more to send.
      */
-    mediaAttach: {
-      req: z.object({ commandId: z.string(), taskId: z.string().min(1), path: z.string().min(1).max(4096), title: z.string().max(200).optional(), capturedBy: z.string().min(1).max(200).optional(), runId: z.string().nullable().default(null) }),
-      res: z.union([
-        z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), bytes: z.number().int(), hash: z.string(), mime: z.string(), title: z.string() }),
-        MediaRefusal.extend({ object: z.string().optional() }),
-      ]),
+    mediaUploadStart: {
+      req: z.object({ commandId: z.string(), taskId: z.string().min(1), name: z.string().min(1).max(255), title: z.string().max(200).optional(), capturedBy: z.string().min(1).max(200).optional(), runId: z.string().nullable().default(null), bytes: z.number().int().nonnegative(), hash: z.string().max(64) }),
+      res: MediaUploadStep,
+    },
+    /** The next chunk, base64; `offset` is what was sent before it. Only the principal that started the upload may send. */
+    mediaUploadChunk: {
+      req: z.object({ commandId: z.string(), uploadId: z.string().min(1), offset: z.number().int().nonnegative(), data: z.string().min(1).max(Math.ceil(MEDIA_CHUNK_BYTES / 3) * 4) }),
+      res: MediaUploadStep,
     },
     /** `media.delete`: the object is deleted from its store. The owner or a coordinator. */
     mediaDelete: {

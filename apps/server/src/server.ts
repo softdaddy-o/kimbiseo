@@ -112,19 +112,9 @@ function reportFrames(host: Host): HttpFrames {
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
 async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup, media: HttpMedia): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames, frames: reportFrames(host), media }, socketOnly(served));
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames, frames: reportFrames(host), media }, served);
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
-}
-
-/** The calls that read a file of this machine by its path are for the local socket: over the network they would let a caller name any file. */
-function socketOnly(served: Transport): Transport {
-  return {
-    async call(module, op, req, ctx) {
-      if (module === 'server' && op === 'mediaAttach') throw new ContractError('server.mediaAttach is served on the local socket only; send the bytes with POST /media');
-      return served.call(module, op, req, ctx);
-    },
-  };
 }
 
 /** Modules the server hosts itself, so a placement file need not give them an implementation entry. */

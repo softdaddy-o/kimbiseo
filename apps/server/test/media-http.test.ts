@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, client, parseMediaPath, serverContract } from '@kimbiseo/contracts';
+import { ConfigError, MEDIA_CHUNK_BYTES, client, parseMediaPath, serverContract } from '@kimbiseo/contracts';
 import { openCredentialStore, readServerInfo } from '@kimbiseo/host';
 import { createTestRegistry } from '@kimbiseo/sdk/testing';
 import { startServer } from '@kimbiseo/server';
@@ -142,6 +142,26 @@ describe('POST /media', () => {
     expect((await s.upload(mp4(1, 10000))).body.res).toMatchObject({ ok: true });
   }, 150_000);
 
+  it('answers a refused upload without reading the rest of it', async () => {
+    const s = await running({ capBytes: 200_000_000, maxFileBytes: 50_000_000 });
+    const head = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8_000, 1)]);
+    // 40 MB are announced and 8 kB sent; the sender then stays silent. The answer comes and the connection is closed.
+    const r = await new Promise<{ status: number; body: string; closedAfterMs: number }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: s.port, method: 'POST', path: `/media?task=${s.task}&name=clip.mp4`, headers: { ...s.auth, 'content-length': '40000000', 'x-content-sha256': sha(head) } }, (res) => {
+        const at = Date.now();
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.socket.once('close', () => resolve({ status: res.statusCode!, body, closedAfterMs: Date.now() - at }));
+      });
+      req.on('error', () => {});
+      req.write(head);
+      setTimeout(() => reject(new Error('no answer')), 30_000).unref();
+    });
+    expect(r.status).toBe(415);
+    expect(r.body).toContain('type-mismatch');
+    expect(r.closedAfterMs).toBeLessThan(10_000);
+  }, 150_000);
+
   it('answers from the headers alone when the length is missing or over the limit, and needs the token', async () => {
     const s = await running({ capBytes: 100_000, maxFileBytes: 5_000 });
     const path = `/media?task=${s.task}&name=clip.mp4`;
@@ -232,28 +252,37 @@ describe('the signed address and the download', () => {
   }, 150_000);
 });
 
-describe('the calls of the local socket', () => {
-  it('attaches a file of this machine by its path, lists the usage, and is not served over http', async () => {
-    const s = await running({ capBytes: 100_000, maxFileBytes: 5_000 });
-    const file = join(s.h.home, 'shot.png');
-    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
-    writeFileSync(file, png);
-    const big = join(s.h.home, 'big.mp4');
-    writeFileSync(big, mp4(9, 5_001));
-    const client = await connect(s.h.home);
-    const attach = (path: string, commandId: string) => client.server.mediaAttach({ commandId, taskId: s.task, path });
-    expect(await attach(file, 'a1')).toMatchObject({ ok: true, bytes: png.length, mime: 'image/png', hash: sha(png), title: 'shot.png' });
-    expect(await attach(file, 'a2')).toMatchObject({ ok: false, reason: 'duplicate' });
-    expect(await attach(big, 'a3')).toMatchObject({ ok: false, reason: 'too-large' });
-    expect(await attach('shot.png', 'a4')).toMatchObject({ ok: false, reason: 'bad-path' });
-    expect(await attach('\\\\host\\share\\x.png', 'a5')).toMatchObject({ ok: false, reason: 'bad-path' });
-    expect(await attach(s.h.home, 'a6')).toMatchObject({ ok: false, reason: 'not-a-file' });
-    expect(await client.server.mediaUsage({})).toMatchObject({ usage: { usedBytes: png.length, capBytes: 100_000, storeReachable: true }, problem: null });
-    await client.remote.close();
+describe('uploads over the local socket', () => {
+  const png = (size: number, n: number) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(size - 8, n)]);
+  const start = (task: string, data: Buffer, commandId: string) => ({ commandId, taskId: task, name: 'shot.png', bytes: data.length, hash: sha(data) });
 
-    const over = await fetch(`${s.base}/api/server/v1/mediaAttach`, { method: 'POST', headers: s.auth, body: JSON.stringify({ commandId: 'h1', taskId: s.task, path: file }) });
-    expect(over.status).toBe(400);
-    expect(((await over.json()) as { error: { message: string } }).error.message).toContain('local socket only');
+  it('takes the bytes the caller sends, chunk by chunk, and opens no path', async () => {
+    const s = await running({ capBytes: 10_000_000, maxFileBytes: 2_000_000 });
+    const data = png(MEDIA_CHUNK_BYTES * 2 + 100, 7);
+    const client = await connect(s.h.home);
+    const first = await client.server.mediaUploadStart(start(s.task, data, 'a1'));
+    if (first.done) throw new Error('nothing was asked for');
+    const send = (offset: number) => client.server.mediaUploadChunk({ commandId: `c${offset}`, uploadId: first.uploadId, offset, data: data.subarray(offset, offset + MEDIA_CHUNK_BYTES).toString('base64') });
+    expect(await send(0)).toMatchObject({ done: false, received: MEDIA_CHUNK_BYTES });
+    expect(await send(0)).toEqual({ done: true, result: { ok: false, reason: 'out-of-order' } });
+    // Another principal cannot add to it.
+    const owner = await asOwner(s.h.home);
+    expect(await owner.server.mediaUploadChunk({ commandId: 'x', uploadId: first.uploadId, offset: MEDIA_CHUNK_BYTES, data: 'AAAA' })).toEqual({ done: true, result: { ok: false, reason: 'no-such-upload' } });
+    await owner.remote.close();
+    await send(MEDIA_CHUNK_BYTES);
+    expect(await send(MEDIA_CHUNK_BYTES * 2)).toMatchObject({ done: true, result: { ok: true, bytes: data.length, hash: sha(data) } });
+    expect(await client.server.mediaUsage({})).toMatchObject({ usage: { usedBytes: data.length, storeReachable: true }, problem: null });
+    await expect(client.remote.call('server', 'mediaAttach', { commandId: 'p', taskId: s.task, path: join(s.h.home, 'config', 'media.json') })).rejects.toThrow();
+    await client.remote.close();
+  }, 150_000);
+
+  it('runs a few uploads at once and refuses the next, on both entrances', async () => {
+    const s = await running({ capBytes: 100_000, maxFileBytes: 5_000 });
+    const client = await connect(s.h.home);
+    for (let i = 0; i < 4; i++) expect(await client.server.mediaUploadStart(start(s.task, png(100, i), `s${i}`))).toMatchObject({ done: false });
+    expect(await client.server.mediaUploadStart(start(s.task, png(100, 9), 's9'))).toEqual({ done: true, result: { ok: false, reason: 'busy' } });
+    expect(await s.upload(mp4(1))).toMatchObject({ status: 503, body: { error: { name: 'busy' } } });
+    await client.remote.close();
   }, 150_000);
 });
 

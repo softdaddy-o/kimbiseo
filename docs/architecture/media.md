@@ -133,12 +133,13 @@ State of a media artifact (`meta.state`) and who changes it. The ledger is the s
 
 **As built (second slice).**
 
-- With a server running, `kim media attach` talks over the local socket: `server.mediaAttach` takes the absolute path of the file, and the server reads, hashes and streams it. The HTTP entrance refuses that call (a caller over the network must not name a file of the server's machine) and a network share path is refused. `server.mediaDelete` and `server.mediaUsage` sit beside it; `list`, `pin` and `unpin` are ledger calls.
+- The server never opens a path a caller names: a caller could then have it read a file the caller may not read. With a server running, `kim media attach` opens the file itself and sends it over the local socket with `server.mediaUploadStart` and `server.mediaUploadChunk` (512 KiB a chunk); an upload silent for a minute is given up. `server.mediaDelete` and `server.mediaUsage` sit beside them; `list`, `pin` and `unpin` are ledger calls.
+- At most four uploads run at once, socket and HTTP together (`busy`). A refused HTTP upload is answered at once; at most 1 MiB more, for at most 2 seconds, is read before the connection closes.
 - `delete`, `pin` and `unpin` need a proven owner or coordinator, as other owner-only acts do: with a server, a command without a credential is `unknown` and is refused.
 - There is no general file watcher yet. `media.json` is looked at again before each use of the media and at each health evaluation; a refused change is traced as `server.config.rejected` and shown by the signal `server.media_config`.
 - The media is swept at the start of the server and every 24 hours.
 - A video plays in a page. Its signed address opened by itself in Chromium does not play: the policy `default-src 'none'; sandbox` also binds the player document the browser makes for it. An image opens both ways.
-- The task page (with `media-src 'self'` and `img-src 'self'` in its policy) is not built yet.
+- The task page is the third slice. It needs `media-src 'self'` and `img-src 'self'` in its policy and a download link for each clip.
 
 ## 6. What the implementation changes in the contracts
 

@@ -2,7 +2,7 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ArtifactView, MediaMeta } from '@kimbiseo/contracts';
-import { attachMediaFile } from '@kimbiseo/media';
+import { attachMediaFile, readMediaFile } from '@kimbiseo/media';
 import type { AttachMediaResult } from '@kimbiseo/media';
 import type { Backend } from './backend.js';
 
@@ -10,7 +10,10 @@ const REFUSAL: Record<string, string> = {
   'no-such-task': 'there is no such task',
   'not-a-file': 'it is not a file',
   'cannot-read': 'it cannot be read',
-  'bad-path': 'give a file of this machine (a network share path is not read)',
+  busy: 'too many uploads are running; try again shortly',
+  'no-such-upload': 'the server gave the upload up',
+  'out-of-order': 'the chunks did not arrive in order',
+  'upload-failed': 'the upload did not complete',
   empty: 'the file is empty',
   'too-large': 'the file is over the size limit of one file (maxFileBytes of media.json)',
   'bad-type': 'media is a .png, .jpg, .jpeg, .webp, .gif, .mp4, .webm or .mov file',
@@ -51,6 +54,24 @@ export function unreadableMedia(files: readonly string[]): string | null {
   return null;
 }
 
+/** Sends a file this process opens to the server, chunk by chunk. */
+async function sendMedia(b: Backend, req: { taskId: string; path: string; title?: string; capturedBy?: string }, commandId: string): Promise<AttachMediaResult> {
+  const { path, ...rest } = req;
+  const file = await readMediaFile(path);
+  if (!file.ok) return file;
+  let step = await b.server!.mediaUploadStart({ commandId, ...rest, name: file.name, bytes: file.bytes, hash: file.hash, runId: null });
+  let offset = 0;
+  if (!step.done) {
+    for await (const chunk of file.body()) {
+      step = await b.server!.mediaUploadChunk({ commandId: `${commandId}:${offset}`, uploadId: step.uploadId, offset, data: Buffer.from(chunk).toString('base64') });
+      offset += chunk.length;
+      if (step.done) break;
+    }
+  }
+  // The file got shorter while it was read; the server gives the upload up when nothing more comes.
+  return step.done ? step.result : { ok: false, reason: 'size-mismatch' };
+}
+
 export interface AttachedMedia { file: string; result: AttachMediaResult }
 
 /** Attaches files to a task as media. A duplicate counts as attached. The first refusal stops the rest; what was attached before it stays attached. */
@@ -60,9 +81,9 @@ export async function attachMedia(b: Backend, taskId: string, files: string[], o
   if (unreadable) return { ok: false, error: unreadable, attached: [] };
   const attached: AttachedMedia[] = [];
   for (const [i, file] of files.entries()) {
-    const req = { taskId, path: resolve(file), ...(o.title !== undefined ? { title: o.title.slice(0, 200) } : {}), ...(o.capturedBy !== undefined ? { capturedBy: o.capturedBy } : {}), runId: null };
+    const req = { taskId, path: resolve(file), ...(o.title !== undefined ? { title: o.title.slice(0, 200) } : {}), ...(o.capturedBy !== undefined ? { capturedBy: o.capturedBy } : {}) };
     let result: AttachMediaResult;
-    if (b.server) result = await b.server.mediaAttach({ commandId: `${o.commandId}:${i}`, ...req });
+    if (b.server) result = await sendMedia(b, req, `${o.commandId}:${i}`);
     else {
       const opened = await b.media!.open();
       result = opened.ok ? await attachMediaFile(opened.service, { ...req, by: o.by }, b.media!.config().maxFileBytes) : { ok: false, reason: 'store-unavailable', object: opened.problem };

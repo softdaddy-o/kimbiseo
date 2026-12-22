@@ -2,11 +2,14 @@
 import { MediaStoreError, parseMediaPath, principalString } from '@kimbiseo/contracts';
 import type { CallContext, Handlers, HttpMedia, HttpMediaObject, MediaMeta, serverContract } from '@kimbiseo/contracts';
 import type { Host } from '@kimbiseo/host';
-import { attachMediaFile } from '@kimbiseo/media';
+import { createMediaUploads } from '@kimbiseo/media';
+import type { AttachMediaReq, AttachMediaResult } from '@kimbiseo/media';
 
-type MediaHandlers = Pick<Handlers<typeof serverContract>, 'mediaAttach' | 'mediaDelete' | 'mediaUsage'>;
+type MediaHandlers = Pick<Handlers<typeof serverContract>, 'mediaUploadStart' | 'mediaUploadChunk' | 'mediaDelete' | 'mediaUsage'>;
 
 const unavailable = { ok: false as const, reason: 'store-unavailable' };
+/** Uploads that run at once, over the socket and over http together: each holds a reservation, a temporary file and a connection. */
+export const MAX_UPLOADS = 4;
 /** The same people the ledger lets delete and pin: the owner and a coordinator (and the host itself). */
 const ownerCall = (ctx: CallContext): boolean => ['user', 'coordinator', 'system'].includes(ctx.principal.kind);
 
@@ -23,6 +26,23 @@ export interface ServerMedia {
 export function createServerMedia(host: Host): ServerMedia {
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> = Promise.resolve();
+  const uploads = createMediaUploads();
+  let uploading = 0;
+
+  /** The one way an upload of either entrance reaches the service; a refusal for lack of a slot reads no byte. */
+  async function attach(req: AttachMediaReq): Promise<AttachMediaResult> {
+    if (uploading >= MAX_UPLOADS) return { ok: false, reason: 'busy' };
+    uploading++;
+    try {
+      const opened = await host.media.open();
+      if (!opened.ok) return unavailable;
+      const r = await opened.service.attach(req);
+      host.logger.info('media attach', { event: 'server.media.attach', taskId: req.taskId, ok: r.ok, ...(r.ok ? { artifactId: r.artifactId, bytes: r.bytes } : { reason: r.reason }), by: req.by });
+      return r;
+    } finally {
+      uploading--;
+    }
+  }
 
   const sweep = (): Promise<void> => {
     running = running.then(async () => {
@@ -39,13 +59,13 @@ export function createServerMedia(host: Host): ServerMedia {
   };
 
   const handlers: MediaHandlers = {
-    async mediaAttach(req, ctx) {
-      const opened = await host.media.open();
-      if (!opened.ok) return unavailable;
+    async mediaUploadStart(req, ctx) {
       const { commandId: _commandId, ...file } = req;
-      const r = await attachMediaFile(opened.service, { ...file, by: principalString(ctx.principal) }, host.media.config().maxFileBytes);
-      host.logger.info('media attach', { event: 'server.media.attach', taskId: req.taskId, ok: r.ok, ...(r.ok ? { artifactId: r.artifactId, bytes: r.bytes } : { reason: r.reason }), by: principalString(ctx.principal) });
-      return r;
+      const by = principalString(ctx.principal);
+      return uploads.start(by, req.bytes, (body) => attach({ ...file, by, body }));
+    },
+    async mediaUploadChunk(req, ctx) {
+      return uploads.chunk(principalString(ctx.principal), req.uploadId, req.offset, Buffer.from(req.data, 'base64'));
     },
     async mediaDelete(req, ctx) {
       if (!ownerCall(ctx)) return { ok: false as const, reason: 'not-owner' };
@@ -59,13 +79,7 @@ export function createServerMedia(host: Host): ServerMedia {
   };
 
   const http: HttpMedia = {
-    async upload(req, principal) {
-      const opened = await host.media.open();
-      if (!opened.ok) return unavailable;
-      const r = await opened.service.attach({ ...req, by: principalString(principal) });
-      host.logger.info('media upload', { event: 'server.media.attach', taskId: req.taskId, ok: r.ok, ...(r.ok ? { artifactId: r.artifactId, bytes: r.bytes } : { reason: r.reason }), by: principalString(principal) });
-      return r;
-    },
+    upload: (req, principal) => attach({ ...req, by: principalString(principal) }),
     async object(taskId, artifactId): Promise<HttpMediaObject> {
       const row = await host.ledger.artifactsGet({ id: artifactId });
       const at = row?.kind === 'media' && row.taskId === taskId ? parseMediaPath(row.path) : null;
@@ -105,6 +119,7 @@ export function createServerMedia(host: Host): ServerMedia {
     },
     async stop() {
       if (timer) clearInterval(timer);
+      await uploads.close();
       await running;
     },
   };

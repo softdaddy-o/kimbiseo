@@ -161,3 +161,6 @@ export const MEDIA_PENDING_MAX_MS = 60 * 60 * 1000;
 export const MEDIA_PROTECT_RECENT_MS = 24 * 60 * 60 * 1000;
 /** A reading of `usage()` older than this is not used. */
 export const MEDIA_USAGE_FRESH_MS = 60 * 60 * 1000;
+
+/** The most one `mediaUploadChunk` call carries: small enough for every transport's line and body limits. */
+export const MEDIA_CHUNK_BYTES = 512 * 1024;

@@ -9,6 +9,9 @@ import { ContractError } from '@kimbiseo/contracts';
 const TICKET_TTL_MS = 10 * 60_000;
 /** An upload that sends nothing for this long is given up. */
 const UPLOAD_IDLE_MS = 60_000;
+/** After a refusal this much more of the body is read, for this long, so that the answer arrives; then the connection is closed. */
+const LINGER_BYTES = 1024 * 1024;
+const LINGER_MS = 2_000;
 /** On every response of these routes: the address is a credential, so it is neither sent on as a referrer nor kept by a cache. */
 const PRIVATE = { 'referrer-policy': 'no-referrer', 'cache-control': 'private, no-store' };
 /** On every response of the download: the object is shown as what it is and can run nothing. */
@@ -16,7 +19,7 @@ const SEALED = { ...PRIVATE, 'x-content-type-options': 'nosniff', 'content-secur
 
 const STATUS: Record<string, number> = {
   'length-required': 411, 'hash-required': 400, empty: 400, 'unsafe-path': 400, 'size-mismatch': 400, 'hash-mismatch': 400, 'upload-failed': 400,
-  'bad-type': 415, 'type-mismatch': 415, 'too-large': 413, 'no-such-task': 404, 'upload-in-progress': 409, 'being-removed': 409, 'store-full': 507, 'store-unavailable': 503,
+  'bad-type': 415, 'type-mismatch': 415, 'too-large': 413, 'no-such-task': 404, 'upload-in-progress': 409, 'being-removed': 409, 'store-full': 507, 'store-unavailable': 503, busy: 503,
 };
 const OBJECT_REFUSAL = { 'not-found': [404, 'there is no such media of this task'], gone: [410, 'the media was removed'], unavailable: [503, 'the store of this media does not answer'] } as const;
 
@@ -28,6 +31,33 @@ function answer(res: ServerResponse, status: number, body: unknown, headers: Rec
 
 const refuse = (res: ServerResponse, status: number, name: string, message: string, headers: Record<string, string> = PRIVATE): void =>
   answer(res, status, { ok: false, error: { name, message } }, headers);
+
+/** Answers a request whose body was not read to its end, and closes: the sender cannot make the server read on. */
+function answerAndClose(req: IncomingMessage, res: ServerResponse, status: number, body: unknown): Promise<void> {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { ...PRIVATE, connection: 'close', 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) });
+  // The whole answer goes out now; ending the response (which closes the connection) waits for a bounded part of the body.
+  res.write(text);
+  return new Promise((resolve) => {
+    let dropped = 0;
+    let timer: NodeJS.Timeout | undefined;
+    const end = (): void => {
+      clearTimeout(timer);
+      req.off('data', count);
+      if (!res.writableEnded) res.end(() => (req.complete ? undefined : req.destroy()));
+      resolve();
+    };
+    const count = (chunk: Buffer): void => {
+      dropped += chunk.length;
+      if (dropped > LINGER_BYTES) end();
+    };
+    if (req.readableEnded || req.destroyed) return end();
+    timer = setTimeout(end, LINGER_MS);
+    timer.unref();
+    req.on('data', count).once('end', end).once('close', end).once('error', end);
+    req.resume();
+  });
+}
 
 /** One range of `bytes=`: inclusive ends; 'unsatisfiable'; or null to send the whole object (no header, or a form that is not served). */
 export function parseRange(header: string | undefined, bytes: number): { start: number; end: number } | 'unsatisfiable' | null {
@@ -132,11 +162,7 @@ export function mediaRoutes(media: HttpMedia, logger?: Pick<Logger, 'warn'>): Me
   }
 
   async function upload(req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal, keepOpen: () => void): Promise<void> {
-    // Answers that leave the body unread close the connection.
-    const early = (status: number, name: string, message: string) => {
-      refuse(res, status, name, message, { ...PRIVATE, connection: 'close' });
-      req.resume();
-    };
+    const early = (status: number, name: string, message: string) => answerAndClose(req, res, status, { ok: false, error: { name, message } });
     const length = req.headers['content-length'];
     if (req.headers['transfer-encoding'] !== undefined || length === undefined || !/^\d{1,15}$/.test(length)) return early(411, 'length-required', 'send the file with Content-Length');
     const hash = String(req.headers['x-content-sha256'] ?? '').toLowerCase();
@@ -167,21 +193,17 @@ export function mediaRoutes(media: HttpMedia, logger?: Pick<Logger, 'warn'>): Me
       const by = q.get('by');
       const result = await media.upload({ taskId, name, ...(title ? { title } : {}), ...(by ? { capturedBy: by } : {}), bytes: Number(length), hash, body: body() }, principal);
       const reason = result.ok ? null : String(result.reason);
-      if (reason === 'too-large') return early(413, reason, 'the file is over the size limit');
-      // The rest of the body is read and dropped, so the caller can finish sending and receive the answer.
-      if (!req.readableEnded && !req.destroyed) {
-        wait();
-        req.on('data', wait);
-        await new Promise<void>((resolve) => {
-          req.once('end', resolve).once('close', resolve).once('error', () => resolve());
-          req.resume();
-        });
-      }
-      if (reason === null || reason === 'duplicate') return answer(res, 200, { ok: true, res: result }, PRIVATE);
-      answer(res, STATUS[reason] ?? 409, { ok: false, error: { name: reason, message: reason }, res: result }, PRIVATE);
+      const done = reason === null || reason === 'duplicate';
+      const status = done ? 200 : (STATUS[reason] ?? 409);
+      const payload = done ? { ok: true, res: result } : { ok: false, error: { name: reason, message: reason }, res: result };
+      clearTimeout(idle);
+      if (!req.readableEnded) return await answerAndClose(req, res, status, payload);
+      answer(res, status, payload, PRIVATE);
     } catch (e) {
       if (e instanceof ContractError) return early(400, e.name, e.message);
-      failed(res, 'POST /media', e);
+      logger?.warn('http POST /media failed', { event: 'transport.http_call_failed', error: (e as Error).message });
+      if (res.headersSent) res.destroy();
+      else await early(500, 'InternalError', 'the call failed on the server');
     } finally {
       clearTimeout(idle);
     }
