@@ -949,7 +949,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         outcome: 'selected',
       });
 
-      const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      // The request the task was filed with, or the description that has replaced it (set-body).
+      const described = typeof task.body.description === 'string' && task.body.description ? `${task.title}\n\n${task.body.description}` : task.title;
+      const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : described;
       // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
       const history = await taskHistory(task.id, profile.startBudget);
       const filed = profile.role !== 'judgment' && typeof task.body.userWords === 'string' ? `${filedTaskLine(task.id, task.title)}\n\n${basePrompt}` : basePrompt;

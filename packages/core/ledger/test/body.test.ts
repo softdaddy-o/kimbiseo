@@ -42,6 +42,14 @@ describe('V37 set-body', () => {
     expect(ev[0]!.payload).toMatchObject({ from: 'Old text', to: 'New text' });
   });
 
+  it('a new description replaces the filed request, so the next run is told the correction', async () => {
+    const h = await boot();
+    const id = await h.mk('local', { prompt: 'do not implement yet', description: 'Old text' });
+    expect(await h.set(USER, id, 'Implement it')).toMatchObject({ ok: true });
+    const body = (await h.host.get({ id }))!.body as Record<string, unknown>;
+    expect(body).toEqual({ description: 'Implement it', replacedPrompt: 'do not implement yet' });
+  });
+
   it('the same text again changes nothing; a coordinator may; a session may not', async () => {
     const h = await boot();
     const id = await h.mk();

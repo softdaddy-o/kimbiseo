@@ -47,3 +47,7 @@ A hand-back never loops: the claimed set is checked against the abilities of the
 ## 5. Tests
 
 `packages/contracts/test/abilities.test.ts` (profile abilities from real profile shapes, the claim reader), `packages/core/ledger/test/body.test.ts` (V37 abilities), `packages/core/dispatcher/test/dispatcher.test.ts` ("abilities: the start gate and the capability claim"), `packages/core/sessions/test/conflicts.test.ts` (a claim ends as a result with `abilities`).
+
+## The work instruction of a run
+
+A run is told one thing: the request the task was filed with (`body.prompt`), or, once the owner or a coordinator sets the description, the title and that description. Setting it moves the filed request to `body.replacedPrompt`, so a correction reaches the next run.

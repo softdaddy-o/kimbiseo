@@ -93,8 +93,9 @@ describe('dispatcher run prompt', () => {
 
   const baseTask = { id: 't1', rev: 1, state: 'ready', title: 'job', body: { prompt: 'continue the export fix' }, lane: 'fast', tier: 'small', priority: 0, runId: null, nextRunAt: null, ack: 'auto', createdAt: NOW } as unknown as TaskView;
 
-  async function start(opts: { thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown>; project?: string }) {
-    const task = opts.project ? { ...baseTask, project: opts.project } : baseTask;
+  async function start(opts: { body?: Record<string, unknown>; thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown>; project?: string }) {
+    const named = opts.body ? ({ ...baseTask, body: opts.body } as unknown as TaskView) : baseTask;
+    const task = opts.project ? { ...named, project: opts.project } : named;
     const reserved: Array<{ spec: { prompt: string; startBudget?: number; taskContext?: Record<string, unknown> } }> = [];
     const calls: Array<Record<string, unknown>> = [];
     const ledger = {
@@ -159,6 +160,11 @@ describe('dispatcher run prompt', () => {
     expect(at(5)).toBeGreaterThan(-1);
     for (let i = 6; i < 25; i++) expect(at(i)).toBeGreaterThan(at(i - 1));
     expect(prompt).toContain('earlier entries are not shown');
+  });
+
+  it('tells the run the description that replaced the filed request', async () => {
+    const { spec } = await start({ thread: [], files: [], body: { description: 'implement it now', replacedPrompt: 'do not implement yet' } });
+    expect(bare(spec?.prompt)).toBe('job\n\nimplement it now');
   });
 
   it('gives a task with no thread and no file the same prompt as before, with no context record', async () => {

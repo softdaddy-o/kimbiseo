@@ -635,6 +635,11 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const sameAbilities = haveAbilities.join(',') === wantAbilities.join(',');
       if (from === to && sameAbilities) return plan('V37', 'V37:same', task.state, {}, { bump: false });
       const nextBody: Rec = { ...body, description: to };
+      // A run is told one thing: a description set by hand replaces the request the task was filed with, or a correction never reaches the next run.
+      if (from !== to && to !== '' && typeof body.prompt === 'string') {
+        nextBody.replacedPrompt = body.prompt;
+        delete nextBody.prompt;
+      }
       if (!sameAbilities) {
         if (wantAbilities.length === 0) delete nextBody.abilities;
         else nextBody.abilities = wantAbilities;
