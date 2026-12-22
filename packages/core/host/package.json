@@ -21,6 +21,7 @@
     "@kimbiseo/dispatcher": "*",
     "@kimbiseo/health": "*",
     "@kimbiseo/ledger": "*",
+    "@kimbiseo/media": "*",
     "@kimbiseo/notify": "*",
     "@kimbiseo/packs": "*",
     "@kimbiseo/registry": "*",

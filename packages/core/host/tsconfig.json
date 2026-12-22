@@ -22,6 +22,9 @@
       "path": "../ledger"
     },
     {
+      "path": "../media"
+    },
+    {
       "path": "../notify"
     },
     {

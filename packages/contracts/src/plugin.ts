@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ContractDef, Handlers, Transport } from './contract.js';
-import type { CredentialLookup, Hello } from './principal.js';
+import type { CredentialLookup, Hello, Principal } from './principal.js';
 import type { Clock, Logger } from './util.js';
 import type { Storage } from './storage.js';
 import type { PluginContext, ProviderPlugin, StoragePlugin, TransportManifestSchema } from './provider.js';
@@ -77,6 +77,48 @@ export interface ListenOptions {
    * with its own policy (no script, no request but embedded pictures, `sandbox`), so the page's policy does not reach it. Other transports ignore it.
    */
   frames?: HttpFrames;
+  /**
+   * Media of tasks over http (media.md section 5): the streamed upload and the signed download. The transport does the wire
+   * part (headers, ranges, the signed address); what a call means is the host's. Other transports ignore it.
+   */
+  media?: HttpMedia;
+}
+
+export interface HttpMediaUpload {
+  taskId: string;
+  name: string;
+  title?: string | undefined;
+  capturedBy?: string | undefined;
+  /** The announced size and sha256. */
+  bytes: number;
+  hash: string;
+  /** Read once, chunk by chunk; not touched when the upload is refused on what was announced. */
+  body: AsyncIterable<Uint8Array>;
+}
+
+/** The answer of an upload: the attached artifact, or a refusal with its reason code. */
+export type HttpMediaUploadResult = { ok: true } & Record<string, unknown> | ({ ok: false; reason: string } & Record<string, unknown>);
+
+/** A media artifact of a task. `key` is the store key, taken from the artifact. `gone`: it was removed; `unavailable`: its store cannot be asked. */
+export type HttpMediaObject =
+  | { ok: false; reason: 'not-found' }
+  | { ok: false; reason: 'gone' | 'unavailable'; key: string }
+  | {
+      ok: true;
+      key: string;
+      mime: string;
+      bytes: number;
+      /** The store can read a part of an object. */
+      ranges: boolean;
+      /** `range` is inclusive. */
+      open(range?: { start: number; end: number }): Promise<AsyncIterable<Uint8Array>>;
+      /** A store that signs its own addresses: the address to send the caller to. */
+      redirect?: (seconds: number) => Promise<string>;
+    };
+
+export interface HttpMedia {
+  upload(req: HttpMediaUpload, principal: Principal): Promise<HttpMediaUploadResult>;
+  object(taskId: string, artifactId: string): Promise<HttpMediaObject>;
 }
 
 /** Where the http transport reads a frame document. `key` is what the page asked a ticket for; null says there is no such document (or it is not for a frame). */

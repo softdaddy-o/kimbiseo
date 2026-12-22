@@ -4,9 +4,10 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { CredentialLookup, HttpFrames, HttpPage, Principal, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import type { CredentialLookup, HttpFrames, HttpMedia, HttpPage, Principal, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError, REPORT_ATTACH_BODY_MAX_BYTES, USER, httpTokenProblem } from '@kimbiseo/contracts';
 import { checkBindAddress, parseHttpAddress } from './address.js';
+import { mediaRoutes } from './media.js';
 
 export { checkBindAddress, isPrivateBindAddress, parseHttpAddress } from './address.js';
 
@@ -32,7 +33,10 @@ const FRAME_TTL_MS = 10 * 60_000;
 const FRAME_KEY = /^[\x21-\x7e]{1,300}$/;
 /** The policy of a frame document: the report's own style, pictures embedded in it and nothing else; no script, form, popup, frame, base or request; the frame has no origin (sandbox). */
 const FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
+/** The time a caller has to send an ordinary request. An upload of media is bounded by its own idle time and by the whole-request limit. */
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Longer than the longest upload, and shorter than the hour after which the recovery reaps an unfinished one. */
+const UPLOAD_TIMEOUT_MS = 55 * 60_000;
 const HEADERS_TIMEOUT_MS = 10_000;
 /** How long a stop waits for calls in flight before it closes their connections. */
 const STOP_GRACE_MS = 5_000;
@@ -50,6 +54,8 @@ export interface HttpListenSettings {
   pages?: Record<string, HttpPage>;
   /** Documents shown in frames (see `ListenOptions.frames`). */
   frames?: HttpFrames;
+  /** Media of tasks (see `ListenOptions.media`). */
+  media?: HttpMedia;
   /** Resolves a bearer value that is not the entrance token to a credential's principal. */
   credentials?: CredentialLookup;
   /** Receives what a failed call hides from the response. */
@@ -112,7 +118,7 @@ interface Started {
   inflight: Set<Promise<void>>;
 }
 
-async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup, hostNames: string[] = [], frames?: HttpFrames): Promise<Started> {
+async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup, hostNames: string[] = [], frames?: HttpFrames, media?: HttpMedia): Promise<Started> {
   const bind = checkBindAddress(rawBind);
   // The Host header may name the bound address or one of the configured names; anything else is a DNS-rebinding page.
   const DNS_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -122,7 +128,14 @@ async function startServer(rawBind: string, port: number, token: string, contrac
   // A frame address is signed with a key that exists only in this process: it names one document and an end time, and nothing else gives access without the token.
   const frameKey = randomBytes(32);
   const frameSig = (key: string, expires: number): string => createHmac('sha256', frameKey).update(`${expires}|${key}`).digest('base64url');
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const routes = media ? mediaRoutes(media, logger) : undefined;
+  /** The request came to the bound address and names it (or one of the configured names): anything else is a DNS-rebinding page. */
+  const onBoundAddress = (req: IncomingMessage): boolean => {
+    const hostHeader = (req.headers.host ?? '').toLowerCase();
+    const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
+    return names.has(hostName) && (req.socket.localAddress === undefined || req.socket.localAddress.toLowerCase() === bind);
+  };
+  const handle = async (req: IncomingMessage, res: ServerResponse, keepOpen: () => void): Promise<void> => {
     // A fixed page is the one thing served without the token (it holds no data; the page asks for the token and calls the API with it). The same address checks apply.
     // A path that does not parse is no page: it falls through to the token check below (401 without the token), never to an error.
     let pagePath: string | undefined;
@@ -136,9 +149,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     const page = pagePath !== undefined && Object.hasOwn(pages, pagePath) ? pages[pagePath] : undefined;
     // The document of a frame: the signed address is the credential (the frame cannot send a header), so it is checked here, with the same address checks as a page.
     if (pagePath === '/frame' && frames) {
-      const hostHeader = (req.headers.host ?? '').toLowerCase();
-      const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
-      if (!names.has(hostName) || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      if (!onBoundAddress(req)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
       const q = new URL(req.url ?? '/', 'http://x').searchParams;
       const key = q.get('k') ?? '';
       const expires = Number(q.get('e'));
@@ -153,9 +164,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       return;
     }
     if (page) {
-      const hostHeader = (req.headers.host ?? '').toLowerCase();
-      const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
-      if (!names.has(hostName) || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      if (!onBoundAddress(req)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
       const nonce = randomBytes(16).toString('base64');
       const text = page.body({ nonce, contractMajor });
       const packed = await encodeBody(req, text);
@@ -170,6 +179,10 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       });
       res.end(packed.body);
       return;
+    }
+    if (routes && pagePath?.startsWith('/media/')) {
+      if (!onBoundAddress(req)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      return routes.download(req, res, new URL(req.url ?? '/', 'http://x'));
     }
     // Authentication comes first: a caller without the token learns nothing about routes or modules.
     const header = req.headers.authorization ?? '';
@@ -193,6 +206,11 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       pathname = new URL(req.url ?? '/', 'http://x').pathname;
     } catch {
       return refuse(res, 400, 'BadRequest', 'the request path is not valid');
+    }
+    if (routes && (pathname === '/media' || pathname === '/media-ticket')) {
+      if (req.method !== 'POST') return refuse(res, 405, 'MethodNotAllowed', 'use POST', { allow: 'POST' });
+      if (pathname === '/media-ticket') return routes.ticket(res, await readBody(req));
+      return routes.upload(req, res, new URL(req.url ?? '/', 'http://x'), principal, keepOpen);
     }
     // The address of a frame document, for a caller that holds the token (the page asks, then puts the address in a frame).
     if (pathname === '/frame-ticket' && frames) {
@@ -250,14 +268,21 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     }
   };
   const server = createServer((req, res) => {
-    const job = handle(req, res).catch(() => {
+    const deadline = setTimeout(() => {
+      if (!req.complete) req.destroy();
+    }, REQUEST_TIMEOUT_MS);
+    deadline.unref();
+    res.once('close', () => {
+      if (req.complete) clearTimeout(deadline);
+    });
+    const job = handle(req, res, () => clearTimeout(deadline)).catch(() => {
       if (!res.headersSent) refuse(res, 500, 'InternalError', 'the request failed');
       else res.destroy();
     });
     inflight.add(job);
     void job.finally(() => inflight.delete(job));
   });
-  server.requestTimeout = REQUEST_TIMEOUT_MS;
+  server.requestTimeout = UPLOAD_TIMEOUT_MS;
   server.headersTimeout = HEADERS_TIMEOUT_MS;
   await new Promise<void>((resolve, reject) => {
     server.once('error', (e: NodeJS.ErrnoException) =>
@@ -302,7 +327,7 @@ export async function listenHttp(settings: HttpListenSettings, transport: Transp
   const bind = checkBindAddress(settings.bind);
   const name = settings.tokenEnv ?? DEFAULT_TOKEN_ENV;
   const token = checkToken((settings.env ?? process.env)[name], `the environment variable ${name}`);
-  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials, settings.hostNames, settings.frames);
+  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials, settings.hostNames, settings.frames, settings.media);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
 }
 
@@ -362,7 +387,7 @@ function listenWith(logger: Logger | undefined) {
   }
   if (u.protocol !== 'http:' || u.port === '') throw new ContractError('the http transport listens on an endpoint like http://127.0.0.1:8787');
   const { bind, port } = parseHttpAddress(`${u.hostname}:${u.port}`);
-  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials, o.hostNames, o.frames);
+  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials, o.hostNames, o.frames, o.media);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
   };
 }

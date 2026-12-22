@@ -38,6 +38,7 @@
     "@kimbiseo/transport-http": "*",
     "@kimbiseo/transport-socket": "*",
     "commander": "15.1.0",
+    "@kimbiseo/media": "*",
     "@kimbiseo/reports": "*",
     "@kimbiseo/media-store-local-fs": "*"
   },

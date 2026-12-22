@@ -227,6 +227,12 @@ function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems
   return parsed.data;
 }
 
+/** `media.json` of the settings folder, checked; the defaults when there is no file. undefined: it has problems (added to `problems`). */
+export function readMediaConfig(configDir: string, problems: ConfigProblem[]): MediaConfig | undefined {
+  const file = join(configDir, 'media.json');
+  return existsSync(file) ? parseWith(file, readJson(file, problems), MediaFileSchema, problems) : defaultMediaConfig();
+}
+
 function jsonFilesIn(dir: string): string[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
   return readdirSync(dir)
@@ -325,8 +331,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     }
   }
 
-  const mediaFile = join(configDir, 'media.json');
-  const media = (existsSync(mediaFile) ? parseWith(mediaFile, readJson(mediaFile, problems), MediaFileSchema, problems) : undefined) ?? defaultMediaConfig();
+  const media = readMediaConfig(configDir, problems) ?? defaultMediaConfig();
 
   let prices: PriceTable | undefined;
   const pricesFile = join(configDir, 'prices.json');

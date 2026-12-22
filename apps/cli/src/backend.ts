@@ -1,7 +1,7 @@
 import { CREDENTIAL_REFUSED, StorageLockedError, client, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
 import { createHost, flushOutbox, loadConfig, probeServer, readStarting } from '@kimbiseo/host';
-import type { FlushResult } from '@kimbiseo/host';
+import type { FlushResult, MediaHost } from '@kimbiseo/host';
 
 /**
  * What a command works against: the resident server over its local socket, or, when no server is running and
@@ -19,6 +19,8 @@ export interface Backend {
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   reloadConfig(): Promise<{ changed: boolean; active: number; inactive: number; resources: number }>;
+  /** The media of the host in this process; null with a server (which has its own). */
+  media: MediaHost | null;
   /** Only with a server. */
   server: ContractClient<typeof serverContract> | null;
   /** Local mode: rounds until nothing is ready or running. */
@@ -48,7 +50,7 @@ export interface OpenOptions {
   graceMs?: number;
 }
 
-function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close'>): Backend {
+function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close' | 'media'>): Backend {
   const ledger = client(ledgerContract, t);
   return {
     mode,
@@ -110,6 +112,7 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
     return {
       ok: true,
       backend: fromTransport('server', home, remote, {
+        media: null,
         drain: async () => {
           await client(serverContract, remote).wake({});
           return { stalled: null };
@@ -132,6 +135,7 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
     return {
       ok: true,
       backend: fromTransport('local', home, host.transport, {
+        media: host.media,
         drain: () => host.drain(),
         close: () => host.close(),
       }),

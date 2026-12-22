@@ -77,6 +77,8 @@ function readAuthorshipMode(file: string, log: Logger): 'off' | 'warn' | 'on' {
   }
 }
 
+import { createMediaHost } from './media-host.js';
+import type { MediaHost } from './media-host.js';
 export * from './config.js';
 export * from './backup.js';
 export * from './backup-retention.js';
@@ -89,6 +91,7 @@ export * from './credentials.js';
 export * from './secrets-file.js';
 export * from './installation.js';
 export * from './media-store.js';
+export * from './media-host.js';
 export { BACKGROUND_PROBE_MS, PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';
 export type { ProbeReport } from './machine-links.js';
 export * from './server-events.js';
@@ -149,6 +152,8 @@ export interface Host {
   notify: { channels: () => OpenChannel[]; tells: boolean; setTaskChannel: Notifier['setTaskChannel'] };
   /** The latest external health values (`health.external`, core-extensions 4.15.15): the one thing the health module stores. */
   healthExternal: ExternalStore;
+  /** Pictures and clips of tasks: the settings in use and the service over their store. */
+  media: MediaHost;
   /** The links of the linked machines of `machines.json` by machine id, with the id of the plugin that opened each (empty for a host that only reads). */
   machineLinks: ReadonlyMap<string, { plugin: string; link: MachineLink }>;
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
@@ -464,6 +469,19 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     probeTimer?.unref();
     transport.mount(traceContract, trace.handlers);
 
+    const media = createMediaHost({
+      home,
+      configDir: loaded.configDir,
+      initial: loaded.media,
+      stores: registry.mediaStores,
+      ledger: ledgerC,
+      onRejected: (file, problem) => {
+        logger.warn('a changed setting was refused; the settings in use stay', { event: 'server.config.rejected', file, problem });
+        void serverOutbox.recordAlone({ component: 'server', actor: 'server', kind: 'failure', name: 'server.config.rejected', inputs: { file, problem }, outcome: 'previous settings kept' });
+      },
+      onWarning: (w) => logger.warn('media needs a look', { event: 'server.media.warning', ...w }),
+    });
+
     return {
       home,
       secrets,
@@ -481,6 +499,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
           const changed = JSON.stringify(currentLoaded.resources) !== JSON.stringify(next.resources);
           const result = await resourcesC.syncDefs({ commandId: `config-reload-${Date.now()}-${Math.random().toString(36).slice(2)}`, defs: next.resources });
           currentLoaded = next;
+          media.refresh();
           return { changed, active: result.active, inactive: result.inactive, resources: next.resources.length };
         });
         reloadTail = run.then(() => undefined, () => undefined);
@@ -500,6 +519,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         await trace.pull();
       },
       healthExternal,
+      media,
       machineLinks,
       recordServerEvent: (e) => serverOutbox.recordAlone({ component: 'server', actor: 'server', ...e }),
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),

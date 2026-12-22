@@ -35,7 +35,7 @@ describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
       'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
-      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
+      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
     const r = evaluate({ inputs: base() });
@@ -190,6 +190,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       traceOutbox: [],
       inconsistencies: [],
       endpointProtection: { ok: true },
+      mediaConfigProblem: null,
       machineIdle: [],
       changeAuthorship: { mode: 'warn', wouldRefuse: 0, registrations: 1 },
       resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),

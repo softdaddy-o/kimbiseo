@@ -126,6 +126,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
       : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
     tracker: trackerStatus ? trackerInputOf(trackerStatus) : null,
     endpointProtection: d.endpointProtection(),
+    mediaConfigProblem: d.host.media.configProblem(),
     machineIdle,
     resourceSignals,
     changeAuthorship: changeAuthorship ? { mode: changeAuthorship.mode, wouldRefuse: changeAuthorship.wouldRefuse, registrations: changeAuthorship.registrations } : null,

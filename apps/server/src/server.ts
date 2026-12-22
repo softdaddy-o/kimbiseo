@@ -1,7 +1,7 @@
 import { attachReport, readReport } from '@kimbiseo/reports';
 import { chatPagesFor } from './chat-page.js';
 import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
-import type { ContractDef, CredentialLookup, Handlers, HttpFrames, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
+import type { ContractDef, CredentialLookup, Handlers, HttpFrames, HttpMedia, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
 import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { existsSync, readFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
 import { createDiskAlerter } from './disk-alert.js';
+import { createServerMedia } from './media.js';
 import { createHealthService, loadHealthRules, mayPutExternal } from './health.js';
 import { startDiskCollector } from './disk-collector.js';
 import { startLocalDiskMeter } from './disk-local.js';
@@ -33,6 +34,8 @@ export interface ServerOptions {
   lockWaitMs?: number;
   /** Test hook: awaited before every attempt to take the database lock (a slow attempt on a loaded machine). */
   beforeLockAttempt?: () => Promise<void>;
+  /** Time between media sweeps (the first runs at start). Default 24 hours; 0 turns it off. */
+  mediaSweepIntervalMs?: number;
   /** Time between health evaluations. Default 1 minute (core 4.9). */
   healthIntervalMs?: number;
   /** Time between the disk measurements of the linked machines (the stopgap collector). Default 15 minutes; 0 turns it off. */
@@ -107,11 +110,21 @@ function reportFrames(host: Host): HttpFrames {
 }
 
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
-async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup): Promise<ListeningServer> {
+async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup, media: HttpMedia): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames, frames: reportFrames(host) }, served);
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames, frames: reportFrames(host), media }, socketOnly(served));
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
+}
+
+/** The calls that read a file of this machine by its path are for the local socket: over the network they would let a caller name any file. */
+function socketOnly(served: Transport): Transport {
+  return {
+    async call(module, op, req, ctx) {
+      if (module === 'server' && op === 'mediaAttach') throw new ContractError('server.mediaAttach is served on the local socket only; send the bytes with POST /media');
+      return served.call(module, op, req, ctx);
+    },
+  };
 }
 
 /** Modules the server hosts itself, so a placement file need not give them an implementation entry. */
@@ -404,7 +417,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const secrets = host.secrets;
   const inproc = await host.openTransport('inproc');
   const own = (inproc.local as NonNullable<typeof inproc.local>)();
+  const media = createServerMedia(host);
   const handlers: Handlers<typeof serverContract> = {
+    ...media.handlers,
     async wake() {
       wake();
       return { ok: true as const };
@@ -546,7 +561,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   await runRound();
   try {
     listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t), explainRefusal: (t) => credentials.explain(t) }, served);
-    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()], (t) => credentials.lookup(t));
+    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()], (t) => credentials.lookup(t), media.http);
   } catch (e) {
     return failStart(e);
   }
@@ -557,6 +572,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   if (!protection.ok) host.logger.warn('server.json could not be restricted to the current user; the token in it is readable by others', { event: 'server.file_protection_failed', reason: protection.reason });
   endStarting();
   schedule(minGap);
+  // Not awaited: a slow or missing store must not hold the start.
+  media.start(opts.mediaSweepIntervalMs ?? 24 * 60 * 60_000);
   const diskAlerter = createDiskAlerter({ ledger: host.ledger, stateFile: join(host.home, 'disk-alert-state.json'), settingsFile: join(host.configDir, 'notify.json'), logger: host.logger, t: makeTranslate(host.messages) });
   let evaluating = false;
   const evaluateHealth = async (): Promise<void> => {
@@ -622,6 +639,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await backupJob.idle();
       await httpListener?.close();
       await listener?.close();
+      await media.stop();
       // A clean stop keeps what the open windows hold.
       try {
         await flushLoadWindow();

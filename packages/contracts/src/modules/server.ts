@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { CredentialKind, PrincipalKind } from '../principal.js';
+import { MediaRefusal, MediaStatus } from './ledger.js';
 
 /** What the resident server reports about itself (`kim status`, health checks, the upgrade check). */
 export const ServerInfo = z.object({
@@ -63,10 +64,13 @@ export function reportMaxBytes(format: (typeof REPORT_FORMATS)[number]): number 
 const ReportAttachRefusal = z.enum(['no-such-task', 'bad-name', 'bad-format', 'empty', 'too-large', 'not-text', 'write-failed', 'register-failed']);
 const ReportReadRefusal = z.enum(['not-found', 'not-a-report', 'unopenable', 'missing-file', 'too-large']);
 
+export const MediaUsage = MediaStatus.extend({ storeReachable: z.boolean() });
+export type MediaUsage = z.infer<typeof MediaUsage>;
+
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.3.0',
+  version: '1.4.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
@@ -79,6 +83,22 @@ export const serverContract = defineContract({
     reportAttach: {
       req: z.object({ commandId: z.string(), taskId: z.string().min(1), name: z.string().min(1).max(200), title: z.string().max(200).optional(), content: z.string().max(REPORT_HTML_MAX_BYTES), runId: z.string().nullable().default(null) }),
       res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), hash: z.string(), bytes: z.number().int(), format: z.enum(REPORT_FORMATS), title: z.string(), duplicate: z.boolean() }), z.object({ ok: z.literal(false), reason: ReportAttachRefusal })]),
+    },
+    /**
+     * Attaches a picture or clip of this machine to a task (media.md section 5). The local socket only: `path` is an absolute path of the server's machine, which
+     * the server reads itself, so a large file never travels as JSON. The http entrance refuses this call; it has `POST /media`, which takes the bytes.
+     */
+    mediaAttach: {
+      req: z.object({ commandId: z.string(), taskId: z.string().min(1), path: z.string().min(1).max(4096), title: z.string().max(200).optional(), capturedBy: z.string().min(1).max(200).optional(), runId: z.string().nullable().default(null) }),
+      res: z.union([
+        z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), bytes: z.number().int(), hash: z.string(), mime: z.string(), title: z.string() }),
+        MediaRefusal.extend({ object: z.string().optional() }),
+      ]),
+    },
+    /** `media.delete`: the object is deleted from its store. The owner or a coordinator. */
+    mediaDelete: {
+      req: z.object({ commandId: z.string(), artifactId: z.string().min(1) }),
+      res: z.union([z.object({ ok: z.literal(true), artifactId: z.string() }), MediaRefusal.extend({ object: z.string().optional() })]),
     },
     /** Stops starting new runs; running runs keep going and a new server re-attaches to them. */
     drain: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
@@ -100,6 +120,8 @@ export const serverContract = defineContract({
   },
   queries: {
     info: { req: z.object({}).default({}), res: ServerInfo },
+    /** What `kim media usage` shows: the ledger's figures with the store's, and whether the store answered. `null`: the store could not be opened at all. */
+    mediaUsage: { req: z.object({}).default({}), res: z.object({ usage: MediaUsage.nullable(), problem: z.string().nullable() }) },
     /** The principal this connection is, as the server sees it. */
     whoami: { req: z.object({}).default({}), res: z.object({ principal: z.string(), kind: PrincipalKind, proven: z.boolean() }) },
     /**

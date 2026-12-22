@@ -38,6 +38,7 @@ import { readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progres
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
+import { attachMedia, deleteMedia, listMedia, mediaRefusalText, mediaUsage, pinMedia, unreadableMedia } from './media-docs.js';
 import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GroupBy, ListOptions, ListSort } from './roadmap.js';
 import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
@@ -1595,6 +1596,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
     .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
     .option('--report <file>', 'attach this document to the task as a report before the result is submitted (repeat it for more files)', (v: string, prev: string[] = []) => [...prev, v])
+    .option('--media <file>', 'attach this picture or clip to the task before the result is submitted (repeat it for more files)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
     .option('--kind <kind>', 'what the result concludes: done (default), progress (the task goes on and nobody is asked to accept it; --summary, else the first line of the result, is the next step) or blocked (the owner is asked, whatever the ack of the task is)')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
@@ -1603,7 +1605,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--json', 'print one JSON document')
     .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
-    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; report?: string[]; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; report?: string[]; media?: string[]; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
       const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
       if (given !== 1) {
         io.err('error: give exactly one of --result, --next and --fail');
@@ -1640,9 +1642,24 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
+          // A media file that cannot be read stops the submit before anything is attached.
+          const unreadable = unreadableMedia(o.media ?? []);
+          if (unreadable) {
+            io.err(`refused: ${unreadable}; nothing was submitted`);
+            process.exitCode = 2;
+            return;
+          }
           // The reports go first: a file that cannot be attached stops the submit, so a result never claims a document that is not there.
           if (o.report && o.report.length > 0) {
             const att = await attachFiles(b, id, o.report, { by: callerName(), commandId: newCommandId('report') });
+            if (!att.ok) {
+              io.err(`refused: ${att.error}; nothing was submitted`);
+              process.exitCode = 2;
+              return;
+            }
+          }
+          if (o.media && o.media.length > 0) {
+            const att = await attachMedia(b, id, o.media, { by: callerName(), commandId: newCommandId('media') });
             if (!att.ok) {
               io.err(`refused: ${att.error}; nothing was submitted`);
               process.exitCode = 2;
@@ -2421,6 +2438,95 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
 
   // ---- owner reports (docs/architecture/reports.md): read only. Nothing is written and no "last report" time is kept. -----------------
+  const mediaCmd = program.command('media').description('pictures and clips of tasks: attach, list, pin, delete and how full the store is');
+  mediaCmd
+    .command('attach <task> <file...>')
+    .description('attach pictures or clips (.png, .jpg, .webp, .gif, .mp4, .webm, .mov) to a task; an old unpinned one is removed when the store is full')
+    .option('--title <text>', 'the title (one file only; default: the file name)')
+    .option('--by <skill>', 'what captured it (default: person)')
+    .option('--json', 'print one JSON document')
+    .action(async (taskId: string, files: string[], o: { title?: string; by?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await attachMedia(b, id, files, { title: o.title, capturedBy: o.by, by: callerName(), commandId: newCommandId('media') });
+          emit(io, o.json, r, () => {
+            for (const a of r.attached) {
+              if (a.result.ok) io.out(`attached ${a.file} to ${formatTaskId(id)}: ${a.result.title} [${a.result.artifactId}]`);
+              else if (a.result.reason === 'duplicate') io.out(`attached ${a.file} to ${formatTaskId(id)} (already attached) [${a.result.artifactId}]`);
+            }
+            if (!r.ok) io.err(`refused: ${r.error}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  mediaCmd
+    .command('list <task>')
+    .description('the pictures and clips of a task, removed ones included')
+    .option('--json', 'print one JSON document')
+    .action(async (taskId: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const rows = await listMedia(b, id);
+          emit(io, o.json, rows, () => {
+            if (rows.length === 0) io.out(`no media on ${formatTaskId(id)}`);
+            for (const m of rows) io.out(`${m.artifactId}  ${m.state}${m.lost ? ' (lost)' : ''}${m.pinned ? ' pinned' : ''}  ${m.mime}  ${m.bytes} bytes  ${m.capturedBy}  ${m.registeredAt}  ${m.title}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  const mediaChange = async (json: boolean | undefined, done: string, act: (b: Backend, o: { by: string; commandId: string }) => Promise<{ ok: boolean; reason?: string }>): Promise<void> => {
+    await withBackend(
+      io,
+      async (b) => {
+        const r = await act(b, { by: callerName(), commandId: newCommandId('media') });
+        emit(io, json, r, () => (r.ok ? io.out(done) : io.err(`refused: ${mediaRefusalText(r as { reason: string })}`)));
+        if (!r.ok) process.exitCode = 2;
+      },
+      { quiet: true, json: json ?? false },
+    );
+  };
+  for (const [name, pinned, description] of [['pin', true, 'keep this one: the cap and age rules never remove it'], ['unpin', false, 'let the cap and age rules remove this one again']] as const) {
+    mediaCmd
+      .command(`${name} <artifact>`)
+      .description(description)
+      .option('--json', 'print one JSON document')
+      .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `${name}ned ${artifactId}`, (b, by) => pinMedia(b, artifactId, pinned, by)));
+  }
+  mediaCmd
+    .command('delete <artifact>')
+    .description('delete the object from the store; the task keeps a row that says it was deleted')
+    .option('--json', 'print one JSON document')
+    .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `deleted ${artifactId}`, (b, by) => deleteMedia(b, artifactId, by)));
+  mediaCmd
+    .command('usage')
+    .description('how full the media store is, its five largest objects and how much could be removed')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await mediaUsage(b);
+          emit(io, o.json, r, () => {
+            const u = r.usage;
+            if (!u) return io.err(`refused: ${mediaRefusalText({ reason: 'store-unavailable', object: r.problem ?? undefined })}`);
+            io.out(`used ${u.usedBytes} of ${u.capBytes} bytes, free ${u.freeBytes}, can be removed ${u.evictableBytes}`);
+            if (!u.storeReachable) io.out('the store does not answer: the figures are what the ledger holds');
+            if (u.outsideBytes > 0) io.out(`${u.outsideBytes} bytes in the store are not registered by KimBiseo`);
+            for (const l of u.largest.slice(0, 5)) io.out(`  ${l.artifactId}  ${l.bytes} bytes  task ${l.taskId}  ${l.title}`);
+          });
+          if (!r.usage) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
   const reportCmd = program.command('report').description('reports: where the roadmaps stand (progress), what happened while away (away), and documents attached to a task (attach, list)');
   type ReportOpts = { json?: boolean; http?: string; limit?: string; projects?: string; since?: string };
   const runReport = async (kind: 'progress' | 'away', o: ReportOpts): Promise<void> => {

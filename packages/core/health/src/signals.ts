@@ -53,6 +53,8 @@ export interface HealthInputs {
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
   unknownSince?: Record<string, string>;
+  /** Why `media.json` as it is now is not in use; null when it is. */
+  mediaConfigProblem?: string | null;
 }
 
 /** What `HealthInputs.tracker` is made of: the answer of `tracker.status` (core 4.10), as plain data: `openLinks` there is the one list of links that need somebody. */
@@ -416,6 +418,20 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => {
       if (!i.endpointProtection) return NOT_MEASURED('the server has not written server.json yet');
       return i.endpointProtection.ok ? { value: 0, reasons: [] } : { value: 1, reasons: [{ note: 'server.json is not restricted to the current user: ' + (i.endpointProtection.reason ?? 'unknown reason') }] };
+    },
+  },
+  {
+    id: 'server.media_config',
+    module: 'server',
+    unit: 'problems',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (i.mediaConfigProblem === undefined) return NOT_MEASURED('media.json was not looked at');
+      return i.mediaConfigProblem === null ? { value: 0, reasons: [] } : { value: 1, reasons: [{ note: 'a change of media.json was refused and the settings before it stay: ' + i.mediaConfigProblem }] };
     },
   },
   {

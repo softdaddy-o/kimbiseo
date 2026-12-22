@@ -679,6 +679,18 @@ export const MediaVictim = z.object({ artifactId: z.string(), key: z.string(), b
 export type MediaVictim = z.infer<typeof MediaVictim>;
 const MediaDone = z.union([z.object({ ok: z.literal(true), artifactId: z.string() }), MediaRefusal]);
 
+/** The used bytes of a store, the cap and who holds the room. */
+export const MediaStatus = z.object({
+  usedBytes: z.number().int(),
+  ledgerBytes: z.number().int(),
+  outsideBytes: z.number().int(),
+  capBytes: z.number().int(),
+  freeBytes: z.number().int(),
+  evictableBytes: z.number().int(),
+  largest: z.array(z.object({ artifactId: z.string(), taskId: z.string(), title: z.string(), bytes: z.number().int() })),
+});
+export type MediaStatus = z.infer<typeof MediaStatus>;
+
 export const ledgerContract = defineContract({
   module: 'ledger',
   version: '2.30.0',
@@ -1120,15 +1132,7 @@ export const ledgerContract = defineContract({
     /** The used-bytes rule of media.md 4 and what `kim media usage` shows. */
     mediaStatus: {
       req: z.object({ store: MediaStoreId, capBytes: z.number().int().positive(), storeUsage: StoreUsage }),
-      res: z.object({
-        usedBytes: z.number().int(),
-        ledgerBytes: z.number().int(),
-        outsideBytes: z.number().int(),
-        capBytes: z.number().int(),
-        freeBytes: z.number().int(),
-        evictableBytes: z.number().int(),
-        largest: z.array(z.object({ artifactId: z.string(), taskId: z.string(), title: z.string(), bytes: z.number().int() })),
-      }),
+      res: MediaStatus,
     },
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },

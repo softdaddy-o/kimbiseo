@@ -131,6 +131,15 @@ State of a media artifact (`meta.state`) and who changes it. The ledger is the s
 - CLI: `kim media attach <task> <file...> [--title <t>] [--by <skill>]`, `kim media list <task> [--json]`, `kim media pin|unpin|delete <artifact>`, `kim media usage` (used, cap, free, the five largest, the evictable total). Exit 2 on refusal, with the reason code. `kim submit ... --media <file>` (repeatable) attaches first, like `--report`: if one cannot be attached nothing is submitted; a submit that the ledger refuses after the attach leaves the media attached (attaching the same bytes again is a duplicate answer, harmless, and the cap rules still bound it).
 - Health: `media.used_pct` (yellow 80, red 95), `media.store` (reachable), `media.drift`.
 
+**As built (second slice).**
+
+- With a server running, `kim media attach` talks over the local socket: `server.mediaAttach` takes the absolute path of the file, and the server reads, hashes and streams it. The HTTP entrance refuses that call (a caller over the network must not name a file of the server's machine) and a network share path is refused. `server.mediaDelete` and `server.mediaUsage` sit beside it; `list`, `pin` and `unpin` are ledger calls.
+- `delete`, `pin` and `unpin` need a proven owner or coordinator, as other owner-only acts do: with a server, a command without a credential is `unknown` and is refused.
+- There is no general file watcher yet. `media.json` is looked at again before each use of the media and at each health evaluation; a refused change is traced as `server.config.rejected` and shown by the signal `server.media_config`.
+- The media is swept at the start of the server and every 24 hours.
+- A video plays in a page. Its signed address opened by itself in Chromium does not play: the policy `default-src 'none'; sandbox` also binds the player document the browser makes for it. An image opens both ways.
+- The task page (with `media-src 'self'` and `img-src 'self'` in its policy) is not built yet.
+
 ## 6. What the implementation changes in the contracts
 
 | Place | Change | Version effect |

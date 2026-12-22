@@ -121,6 +121,7 @@ export const TRACE_NAMES = [
   'tokens.window.ignored',
   'tokens.usage.read_failed',
   'tokens.models.refused',
+  'server.config.rejected',
   'server.load.window',
   'server.loop.blocked',
   'server.started',
@@ -179,6 +180,8 @@ export const TRACE_INPUT_SCHEMAS = {
     tokenRatePct: z.number().nullable(),
   }),
   /** One load sample came `lagMs` late: the event loop was blocked that long. Written at once, so a stall is found without waiting for the window; `inRound` and `roundMs` are read at that late sample, not at the block: a round may have ended (or the next begun) in between. */
+  /** A change of a settings file that fails its checks while the server runs: the settings in use stay (core.md 4.7). */
+  'server.config.rejected': z.object({ file: z.string(), problem: z.string() }),
   'server.loop.blocked': z.object({ lagMs: z.number(), blockedLoopMs: z.number(), inRound: z.boolean(), roundMs: z.number().nullable() }),
   'server.started': z.object({ previousExit: z.enum(['clean', 'crash', 'killed-hung', 'unknown']), downMs: z.number().nullable(), pid: z.number().int() }),
   'server.watchdog.killed': z.object({ reason: z.string(), silentMs: z.number(), restartCount: z.number().int() }),
