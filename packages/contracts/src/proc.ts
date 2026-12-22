@@ -19,8 +19,26 @@ function run(file: string, args: string[], timeoutMs = 15000): Promise<{ ok: boo
   });
 }
 
+/**
+ * An OS reading (start time, command line list) starts powershell, which takes many seconds on a loaded PC (the integration level of a land runs next to an editor and other builds).
+ * A reading that times out says nothing about the process, but a caller that takes it for "no such process" marks a live run lost or stores no start time. So the timeout is long
+ * and a failed reading is tried once more; only a reading that failed twice is reported as failed.
+ */
+export const OS_READ_TIMEOUT_MS = 60_000;
+export const OS_READ_TRIES = 2;
+
+/** Calls `attempt` until it answers ok or `tries` is used; answers the last answer. */
+export async function readWithRetry(attempt: () => Promise<{ ok: boolean; stdout: string }>, tries: number = OS_READ_TRIES): Promise<{ ok: boolean; stdout: string }> {
+  let last: { ok: boolean; stdout: string } = { ok: false, stdout: '' };
+  for (let i = 0; i < Math.max(1, tries); i++) {
+    last = await attempt();
+    if (last.ok) return last;
+  }
+  return last;
+}
+
 function powershell(command: string): Promise<{ ok: boolean; stdout: string }> {
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]);
+  return readWithRetry(() => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], OS_READ_TIMEOUT_MS));
 }
 
 /** True when a process with this pid exists (signal 0 probe). */

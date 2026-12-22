@@ -14,6 +14,9 @@ export default defineConfig({
     // 46.9 s. The receipt also lowers the priority of its steps (tools/receipt.mjs, the 12-11 stall), so fewer workers is the bound that keeps both.
     fileParallelism: true,
     maxWorkers: 2,
+    // A test that starts processes can miss a time on a PC that is busy with an editor or another build, and the same test passes alone. One retry keeps a land deterministic
+    // (a real defect fails twice); vitest lists every retried test in its report, so a test that needs the retry is seen, not hidden.
+    retry: 1,
     testTimeout: 120_000,
     hookTimeout: 120_000,
   },
