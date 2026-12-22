@@ -106,6 +106,14 @@ State of a media artifact (`meta.state`) and who changes it. The ledger is the s
 
 **Crash recovery.** The order is always: mark in the ledger, act on the store, record in the ledger. At server start and in the daily sweep: `sweepTemp(3600)` deletes the temporary parts of uploads that are no longer running (an hour is longer than the longest upload the transport allows); every `evicting` row has its object deleted (idempotent) and becomes `evicted`; every `pending` row older than 1 hour has its object deleted by key and is removed; a `stored` row whose object `stat` says is missing becomes `evicted` with `meta.lost = true` and a health warning (`media.lost`), because something outside KimBiseo removed it.
 
+**As built (first slice).**
+- A removed `pending` row is the state `aborted`: the storage contract has no row delete. No reader is shown it.
+- A row in `evicting` carries `meta.removal` (`evict` or `delete`), so recovery ends it as `evicted` or `deleted`.
+- A reserve whose key, or whose bytes on the same task, are still `evicting` is refused `being-removed`: the retried delete would take the new object.
+- Used bytes are the ledger sum plus what `usage()` holds beyond the committed objects. The larger of the two sums alone would not count outside bytes while an upload is pending.
+- The sweep does not evict for the cap when outside bytes alone fill it.
+- `local-fs` answers `store-unavailable`, not "missing", when the folder of the installation is not there, so an unmounted or replaced folder never marks clips lost.
+
 **Used bytes** = the sum of `meta.bytes` over artifacts in state `pending`, `stored` or `evicting` (an object counts until the store confirmed the delete), taken as the larger of that sum and the store's `usage()` when `usage()` was read in the last hour. So bytes written into the folder from outside count toward the cap and cannot make the bound false; a difference over 1% also raises the health warning `media.drift`. KimBiseo never deletes a file it did not register: when outside bytes fill the cap, an upload is refused with `store-full` and the reason says how many bytes are outside (`usage()` minus the ledger sum), so the owner clears them; evicting registered media cannot fix that and is not attempted for it.
 
 **Eviction order** (oldest first): the unpinned `stored` artifacts by `registeredAt`, oldest first, skipping any that is protected: the media of a task that is not `done`, the media named by an open decision or an open review, and anything attached in the last 24 hours. It deletes until `used <= capBytes - headroomBytes`. If protected media alone exceed the cap, the new upload is refused with `store-full` and the reason names the largest holders (no silent deletion of something in use). `evict: off` makes every over-cap upload refuse instead.

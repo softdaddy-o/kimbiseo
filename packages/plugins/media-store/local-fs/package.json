@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/media-store-local-fs",
+  "version": "0.0.0",
+  "description": "Media store in a folder of this machine (the default media-store plugin)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "media-store",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js",
+    "id": "local-fs"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

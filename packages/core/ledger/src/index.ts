@@ -17,6 +17,7 @@ import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, MilestoneOrderError, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, gateSpecOf, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, INTAKE_START, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
+import { mediaHandlers } from './media.js';
 import type { EventName, Exhaustion, IntakeGateRefused, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -236,6 +237,13 @@ export const MIGRATIONS = [
       }
     },
   },
+  {
+    // Media (media.md 6): `artifacts.kind` takes `media`. `define` replaces the enum CHECK; no row has the new kind, so nothing is rewritten.
+    from: 19,
+    to: 20,
+    name: 'media artifact kind',
+    run: async () => {},
+  },
 ];
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
 const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
@@ -285,6 +293,8 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
     }
   }
 }
+type MediaOp = 'mediaReserve' | 'mediaCommit' | 'mediaAbort' | 'mediaEvict' | 'mediaRemoved' | 'mediaDelete' | 'mediaPin' | 'mediaRows' | 'mediaStatus';
+
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
 
@@ -345,6 +355,8 @@ const view = (r: Rec): TaskView =>
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null, noticeKey: r.noticeKey ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
 const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
+/** The row of a media upload that did not end is not an artifact to any reader. */
+const shownArtifact = (r: Rec): boolean => !(r.kind === 'media' && (r.meta as Rec).state === 'aborted');
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
 /**
  * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
@@ -1376,6 +1388,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   };
 
   const handlers: Ledger['handlers'] = {
+    ...(mediaHandlers({
+      storage,
+      outbox,
+      now: () => clock.now(),
+      ids,
+      eventVersion: ROW_V,
+      judgedThenReplayed,
+      remember,
+    }) as unknown as Pick<Ledger['handlers'], MediaOp>),
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
       const out = await storage.transaction(async (tx): Promise<Out> => {
@@ -1661,7 +1682,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
         if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
         // A request and a decision have their own commands: filing one through here would skip their rules (who files, the bounds, the open one per task).
-        if (req.kind === 'request' || req.kind === 'decision') return bad('kind-has-its-own-command');
+        if (req.kind === 'request' || req.kind === 'decision' || req.kind === 'media') return bad('kind-has-its-own-command');
         if (req.origin !== undefined && req.kind !== 'report') return bad('origin-needs-report');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
@@ -2447,7 +2468,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (projectId) where.projectId = projectId;
       if (kind) where.kind = kind;
       if (since) where.registeredAt = { gte: since };
-      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))).map(artifactView) as never;
+      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))).filter(shownArtifact).map(artifactView) as never;
     },
 
     async submitRequests({ limit }) {
@@ -2723,7 +2744,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async artifactsGet({ id }) {
       const row = await storage.transaction((tx) => tx.get('artifacts', id));
-      return (row ? artifactView(row) : null) as never;
+      return (row && shownArtifact(row) ? artifactView(row) : null) as never;
     },
 
     async projects({ id }) {

@@ -87,6 +87,8 @@ export * from './topology.js';
 export * from './server-file.js';
 export * from './credentials.js';
 export * from './secrets-file.js';
+export * from './installation.js';
+export * from './media-store.js';
 export { BACKGROUND_PROBE_MS, PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';
 export type { ProbeReport } from './machine-links.js';
 export * from './server-events.js';

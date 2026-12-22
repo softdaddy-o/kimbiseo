@@ -22,6 +22,7 @@ export const FAKES: Record<PluginSlot, string> = {
   channel: '@kimbiseo/channel-fake',
   secrets: '@kimbiseo/secrets-env',
   'machine-link': '@kimbiseo/link-fake',
+  'media-store': '@kimbiseo/media-store-fake',
 };
 
 describe('the fake of every slot', () => {

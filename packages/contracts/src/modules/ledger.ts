@@ -6,6 +6,7 @@ import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
+import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -308,7 +309,7 @@ export const MilestoneView = z.object({
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
-export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request', 'decision']);
+export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request', 'decision', 'media']);
 export const ArtifactView = z.object({
   id: z.string(),
   /** The task the artifact belongs to. Exactly one of `taskId` and `projectId` is set (invariant I12); `projectId` is only for a `report`. */
@@ -654,9 +655,33 @@ const importTaskFields = {
   artifacts: z.array(ImportArtifact).max(500).default([]),
 };
 
+/** A refusal of a media command (media.md section 4). `artifactId` names the artifact the reason is about; `holders` and `outsideBytes` explain `store-full`. */
+export const MediaRefusal = z.object({
+  ok: z.literal(false),
+  reason: z.string(),
+  artifactId: z.string().optional(),
+  holders: z.array(z.object({ artifactId: z.string(), taskId: z.string(), title: z.string(), bytes: z.number().int() })).optional(),
+  outsideBytes: z.number().int().optional(),
+});
+export type MediaRefusal = z.infer<typeof MediaRefusal>;
+const MediaStoreId = z.string().regex(MEDIA_STORE_ID);
+const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+/** What the store reported holding, and when it was read. Null: not read. */
+const StoreUsage = z.object({ bytes: z.number().int().nonnegative(), at: z.string() }).nullable().default(null);
+const MediaLimits = z.object({
+  capBytes: z.number().int().positive(),
+  headroomBytes: z.number().int().nonnegative(),
+  evict: z.enum(['oldest-first', 'off']),
+  maxAgeDays: z.number().positive().optional(),
+});
+/** An object the store must now delete; each is recorded with `mediaRemoved`. */
+export const MediaVictim = z.object({ artifactId: z.string(), key: z.string(), bytes: z.number().int() });
+export type MediaVictim = z.infer<typeof MediaVictim>;
+const MediaDone = z.union([z.object({ ok: z.literal(true), artifactId: z.string() }), MediaRefusal]);
+
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.29.0',
+  version: '2.30.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -718,6 +743,41 @@ export const ledgerContract = defineContract({
       req: z.object({ commandId: z.string(), by: z.string(), text: z.string().min(1), channel: z.string().default('cli') }),
       res: z.object({ ok: z.literal(true), id: z.string() }),
     },
+    /** media.md 4: none -> `pending`. Duplicate rule, cap check and the marking of victims are this one transaction. Host only (`server-only`). */
+    mediaReserve: {
+      req: z.object({
+        commandId: z.string(),
+        by: z.string().min(1),
+        taskId: z.string(),
+        runId: z.string().nullable().default(null),
+        store: MediaStoreId,
+        name: z.string().min(1).max(500),
+        title: z.string().max(300).default(''),
+        capturedBy: z.string().max(64).default('person'),
+        mime: MediaMimeSchema,
+        bytes: z.number().int().positive(),
+        /** The hash the client announced. */
+        hash: Sha256,
+        durationSec: z.number().nonnegative().optional(),
+        width: z.number().int().positive().optional(),
+        height: z.number().int().positive().optional(),
+        limits: MediaLimits.extend({ maxFileBytes: z.number().int().positive() }),
+        storeUsage: StoreUsage,
+      }),
+      res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), key: z.string(), victims: z.array(MediaVictim) }), MediaRefusal]),
+    },
+    /** `pending` -> `stored`: the hash and size the store saw must be the announced ones. Host only. */
+    mediaCommit: { req: z.object({ commandId: z.string(), artifactId: z.string(), bytes: z.number().int().nonnegative(), hash: Sha256 }), res: MediaDone },
+    /** `pending` -> removed (`aborted`, shown to no reader). The object is deleted by key before. Host only. */
+    mediaAbort: { req: z.object({ commandId: z.string(), artifactId: z.string(), reason: z.string().max(200) }), res: MediaDone },
+    /** `stored` -> `evicting` by the cap or age rule. Host only. */
+    mediaEvict: { req: z.object({ commandId: z.string(), store: MediaStoreId, limits: MediaLimits, storeUsage: StoreUsage }), res: z.union([z.object({ ok: z.literal(true), victims: z.array(MediaVictim) }), MediaRefusal]) },
+    /** `evicting` -> `evicted` or `deleted` after the store deleted the object; with `lost`, `stored` -> `evicted` for an object something else removed. Host only. */
+    mediaRemoved: { req: z.object({ commandId: z.string(), artifactId: z.string(), lost: z.boolean().default(false) }), res: MediaDone },
+    /** `stored` -> `evicting`, ending `deleted`. Owner, coordinator or host. */
+    mediaDelete: { req: z.object({ commandId: z.string(), by: z.string().min(1), artifactId: z.string() }), res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), store: z.string(), key: z.string() }), MediaRefusal]) },
+    /** Sets `meta.pinned` of a `stored` artifact. Owner, coordinator or host. */
+    mediaPin: { req: z.object({ commandId: z.string(), by: z.string().min(1), artifactId: z.string(), pinned: z.boolean() }), res: MediaDone },
     registerArtifact: {
       req: z.object({
         commandId: z.string(),
@@ -1054,6 +1114,21 @@ export const ledgerContract = defineContract({
     submitRequests: {
       req: z.object({ limit: z.number().int().min(1).max(500).default(100) }).default({ limit: 100 }),
       res: z.array(z.object({ ref: z.string(), taskId: z.string(), artifactId: z.string(), description: z.string(), checks: json, by: z.string(), registeredAt: ts })),
+    },
+    /** Every media artifact of the filter, oldest first, without a page limit (recovery reads all of them). Aborted uploads only when asked for by state. */
+    mediaRows: { req: z.object({ store: z.string().optional(), taskId: z.string().optional(), states: z.array(MediaState).optional() }), res: z.array(ArtifactView) },
+    /** The used-bytes rule of media.md 4 and what `kim media usage` shows. */
+    mediaStatus: {
+      req: z.object({ store: MediaStoreId, capBytes: z.number().int().positive(), storeUsage: StoreUsage }),
+      res: z.object({
+        usedBytes: z.number().int(),
+        ledgerBytes: z.number().int(),
+        outsideBytes: z.number().int(),
+        capBytes: z.number().int(),
+        freeBytes: z.number().int(),
+        evictableBytes: z.number().int(),
+        largest: z.array(z.object({ artifactId: z.string(), taskId: z.string(), title: z.string(), bytes: z.number().int() })),
+      }),
     },
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },

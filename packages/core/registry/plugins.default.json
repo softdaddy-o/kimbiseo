@@ -23,6 +23,7 @@
     { "id": "http", "package": "@kimbiseo/transport-http" },
     { "id": "resource-process", "package": "@kimbiseo/resource-process" },
     { "id": "resource-machine", "package": "@kimbiseo/resource-machine" },
-    { "id": "resource-editor", "package": "@kimbiseo/resource-editor" }
+    { "id": "resource-editor", "package": "@kimbiseo/resource-editor" },
+    { "id": "local-fs", "package": "@kimbiseo/media-store-local-fs" }
   ]
 }

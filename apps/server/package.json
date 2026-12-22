@@ -28,7 +28,9 @@
     "@kimbiseo/transport-inproc": "*",
     "@kimbiseo/transport-http": "*",
     "@kimbiseo/transport-socket": "*",
-    "@kimbiseo/reports": "*"
+    "@kimbiseo/reports": "*",
+    "@kimbiseo/media-store-local-fs": "*",
+    "@kimbiseo/media": "*"
   },
   "devDependencies": {
     "@kimbiseo/sdk": "*"

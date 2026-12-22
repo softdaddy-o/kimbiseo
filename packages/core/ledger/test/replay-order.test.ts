@@ -43,7 +43,19 @@ async function filedDecision(h: H): Promise<string> {
   return ((await h.as(session).fileDecision({ commandId: h.cid(), taskId: t.id, by: 'user', decision: decisionBody } as never)) as { id: string }).id;
 }
 
+/** A stored media artifact, made by the host. */
+async function clip(h: H): Promise<Record<string, string>> {
+  const t = await mk(h);
+  const hash = 'a'.repeat(64);
+  const r = (await h.c.mediaReserve({ commandId: h.cid(), by: 'user', taskId: t.id, store: 'local', name: 'a.mp4', mime: 'video/mp4', bytes: 1, hash, limits: { capBytes: 10, maxFileBytes: 5, headroomBytes: 0, evict: 'off' } })) as { artifactId: string };
+  await ok(h.c.mediaCommit({ commandId: h.cid(), artifactId: r.artifactId, bytes: 1, hash }));
+  return { artifactId: r.artifactId };
+}
+
 const rows: Row[] = [
+  { name: 'mediaPin', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', setup: clip, call: (c, id, x) => c.mediaPin({ commandId: id, by: 'user', artifactId: x.artifactId as string, pinned: true }) },
+  { name: 'mediaDelete', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', setup: clip, call: (c, id, x) => c.mediaDelete({ commandId: id, by: 'user', artifactId: x.artifactId as string }) },
+  { name: 'mediaEvict', allowed: { kind: 'system', id: 'host', credentialId: null }, refused: [USER, coordinator, session], refusal: 'server-only', call: (c, id) => c.mediaEvict({ commandId: id, store: 'local', limits: { capBytes: 10, headroomBytes: 0, evict: 'off' } }) },
   { name: 'releaseImported', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', call: (c, id) => c.releaseImported({ commandId: id, actor: 'user', projectIds: ['p'] }) },
   { name: 'insertMilestone', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', call: (c, id) => c.insertMilestone({ commandId: id, id: 'p/M2', projectId: 'p', after: 'p/M1', goal, dependsOn: [], actor: 'user' } as never) },
   // putMilestones and putMilestone are judged by the stored row (a write that changes nothing but the status is for everyone), so after the owner's write a session repeating the same

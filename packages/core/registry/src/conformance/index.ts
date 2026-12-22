@@ -16,6 +16,7 @@ import { usageCases } from './usage.js';
 import { judgmentCases } from './judgment.js';
 import { channelCases, secretsCases } from './channel.js';
 import { freshWorkRoot, machineLinkCases, scratchFolder } from './machine-link.js';
+import { mediaStoreCases } from './media-store.js';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -35,6 +36,8 @@ export { usageCases } from './usage.js';
 export type { UsageKit } from './usage.js';
 export { judgmentCases } from './judgment.js';
 export { machineLinkCases } from './machine-link.js';
+export { mediaStoreCases } from './media-store.js';
+export type { MakeMediaStore } from './media-store.js';
 export type { LinkMake } from './machine-link.js';
 export type { JudgmentKit } from './judgment.js';
 
@@ -115,6 +118,24 @@ export async function runConformance(registry: Registry, id: string, extra: { re
       },
     };
     const results = await runCases('machine-link', machineLinkCases, make);
+    for (const f of folders) {
+      try {
+        rmSync(f, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // a folder in use is left in the temp folder
+      }
+    }
+    return results;
+  }
+  if (manifest.slot === 'media-store') {
+    const folders: string[] = [];
+    const results = await runCases('media-store', mediaStoreCases, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'kb-conf-media-'));
+      folders.push(dir);
+      const store = await registry.mediaStores.open(id, { id: 'conformance', options: { dir, installationId: 'conformance' } });
+      if (!store) throw new Error(`media-store plugin ${id} is not loaded`);
+      return store;
+    });
     for (const f of folders) {
       try {
         rmSync(f, { recursive: true, force: true, maxRetries: 3 });

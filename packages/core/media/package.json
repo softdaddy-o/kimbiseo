@@ -1,0 +1,21 @@
+{
+  "name": "@kimbiseo/media",
+  "version": "0.0.0",
+  "description": "Media on tasks: byte sniffing and the upload, removal and recovery steps between the ledger and a media store",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  }
+}

@@ -28,7 +28,7 @@ describe('ledger schema 17 on data written by schema 16', () => {
     await ns.define([ARTIFACTS_V16] as never);
     await ns.transaction((tx) => tx.insert('artifacts', { id: 'old', taskId: null, projectId: 'p', runId: null, kind: 'report', path: 'r', hash: '', meta: {}, registeredAt: T0 }));
     await createLedger({ storage: ns, clock: fixedClock(T0, 0), ids: sequentialIds('id') });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(19);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(20);
     expect(await ns.transaction((tx) => tx.get('artifacts', 'old'))).toMatchObject({ kind: 'report' });
     const row = (id: string, kind: string) => ({ id, taskId: null, projectId: 'p', runId: null, kind, path: 'r', hash: '', meta: {}, registeredAt: T0 });
     await ns.transaction((tx) => tx.insert('artifacts', row('req', 'request')));

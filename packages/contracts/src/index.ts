@@ -54,3 +54,4 @@ export * from './actors.js';
 export * from './action-items.js';
 export * from './attention-text.js';
 export * from './doc.js';
+export * from './media.js';

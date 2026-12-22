@@ -3,8 +3,8 @@ import { estimateTokens } from '@kimbiseo/dispatcher';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, upgradeMachinesDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { AccountConfig, ChannelFile, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, MediaFileSchema, defaultMediaConfig, ProfileBodySchema, upgradeConfigDoc, upgradeMachinesDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { AccountConfig, ChannelFile, ConfigProblem, MediaConfig, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPackLayer } from '@kimbiseo/packs';
 import type { LayerRole, PackLayer } from '@kimbiseo/packs';
 import { loadPluginsFile } from '@kimbiseo/registry';
@@ -110,6 +110,8 @@ export interface LoadedConfig {
   accounts: AccountConfig[];
   /** Notification and chat channels from `channels/*.json` (core-extensions 4.15.7): the file name without `.json` is the channel id. */
   channels: Array<{ id: string; file: string; doc: ChannelFile }>;
+  /** `media.json` (media.md 2.3) with every default filled in. */
+  media: MediaConfig;
   /** Prices from `prices.json`, overlaid on the shipped table; absent when the file is. */
   prices: PriceTable | undefined;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
@@ -323,6 +325,9 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     }
   }
 
+  const mediaFile = join(configDir, 'media.json');
+  const media = (existsSync(mediaFile) ? parseWith(mediaFile, readJson(mediaFile, problems), MediaFileSchema, problems) : undefined) ?? defaultMediaConfig();
+
   let prices: PriceTable | undefined;
   const pricesFile = join(configDir, 'prices.json');
   if (existsSync(pricesFile)) prices = parseWith(pricesFile, readJson(pricesFile, problems), PriceTableSchema, problems);
@@ -374,7 +379,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   if (addTokens > 4_000) warnings.push({ file: personaFile, field: 'persona', reason: `the persona additions of packs and settings are about ${addTokens} tokens, over the 4K budget; judgment runs still start, but each one carries them` });
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, channels, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, channels, media, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

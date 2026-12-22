@@ -12,6 +12,7 @@ import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
 import { ChannelManifestSchema, SecretsManifestSchema } from './channel.js';
 import { MachineLinkManifestSchema } from './machine-link.js';
+import { MediaStoreManifestSchema } from './media.js';
 import type { MachineLink } from './machine-link.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
@@ -187,7 +188,7 @@ export const UsageManifestSchema = z.object({
   }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema, MachineLinkManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema, MachineLinkManifestSchema, MediaStoreManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
