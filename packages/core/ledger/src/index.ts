@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
+import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
 import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta } from '@kimbiseo/contracts';
@@ -638,7 +638,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     return mine.filter((q) => q.status === 'clarifying' && q.id !== post.id && (q.at as string) <= (post.at as string) && !mine.some((o) => o.id !== q.id && o.id !== post.id && o.status !== 'new' && o.status !== 'clarifying' && (o.at as string) > (q.at as string) && (o.at as string) < (post.at as string)));
   }
 
-  async function createTask(tx: Tx, env: Env, req: CreateInput): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
+  async function createTask(tx: Tx, env: Env, req: CreateInput, requester?: string): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
     if (!req.title.trim()) return { ok: false, reason: 'title-required' };
     if (req.lane === 'fast' && actorClass(req.actor) !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
     const cls = actorClass(req.actor);
@@ -691,7 +691,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       lane: req.lane,
       priority: req.priority,
       title: req.title,
-      body: req.body,
+      body: req.origin !== 'local' || (typeof req.body.description === 'string' && req.body.description.trim() !== '') ? req.body : { ...req.body, description: originDescription({ title: req.title, body: req.body, goal: spec?.goal, by: requester ?? req.actor, via: req.via ?? 'create', at }) },
       ack: req.ack,
       tier: req.tier,
       nextStep: null,
@@ -1111,7 +1111,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             spec,
             executor: requestedExecutor ?? null,
             startIfGate: true,
-          });
+          }, post.by as string);
           if (!made.ok) return { reason: made.reason };
           await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId, reply: said });
           for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'created', taskId: made.id, runId });

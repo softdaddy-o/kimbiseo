@@ -201,3 +201,7 @@ A worker or the owner puts a document on a task so that it can be read from the 
 **Server contract.** `server` 1.3.0 adds `reportAttach` and `reportDocument`. A server older than 1.3.0 has neither route; upgrade the server first (`kim service upgrade`).
 
 **Not covered.** Editing or deleting an attached report; links to reports from the away and progress reports (a later step).
+
+**One current report per name.** Reports of a task with the same file name (without the `-<hash>` suffix) or the same title are versions of one report. `reportSlots` (contracts) derives this for the task page and `kim report list`: the newest is shown, earlier ones are folded or marked. Nothing is deleted or stored for it.
+
+**Every new local task has a description** with its purpose and origin (who filed it, when, through which entry, related task numbers); the ledger writes it at creation when the creator gave none (`originDescription`).

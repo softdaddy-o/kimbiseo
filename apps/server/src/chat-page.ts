@@ -1,4 +1,5 @@
 import { ACTION_KINDS, ACTION_OF_ASK } from '@kimbiseo/contracts';
+import { reportSlots } from '@kimbiseo/contracts';
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
@@ -24,6 +25,7 @@ const ASK_ACTIONS = JSON.stringify(ACTION_OF_ASK);
 
 /** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
 export const CHAT_SCRIPT = `
+${reportSlots.toString()}
 (function (root) {
   'use strict';
   var STR = root.KIM_STRINGS || {};
@@ -181,7 +183,8 @@ export const CHAT_SCRIPT = `
       });
       // The attached reports (an artifact of kind report whose path is a stored file) are listed apart, so a few other files never push them out.
       var isDoc = function (a) { return a.kind === 'report' && /^report:[A-Za-z0-9_-]+\\//.test(a.path); };
-      var docs = all[4].filter(isDoc).slice(-20).map(function (a) { var m = a.meta || {}; return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, format: typeof m.format === 'string' ? m.format : '', bytes: typeof m.bytes === 'number' ? m.bytes : null, at: a.registeredAt }; });
+      var docOf = function (a) { var m = a.meta || {}; return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, format: typeof m.format === 'string' ? m.format : '', bytes: typeof m.bytes === 'number' ? m.bytes : null, at: a.registeredAt }; };
+      var docs = reportSlots(all[4].filter(isDoc)).slice(0, 20).map(function (s) { var d = docOf(s.current); d.earlier = s.earlier.map(docOf); return d; });
       return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), reports: docs, artifacts: all[4].filter(function (a) { return !isDoc(a); }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
@@ -236,9 +239,14 @@ export const CHAT_SCRIPT = `
 
   // ---- the page ----
   var $ = function (id) { return document.getElementById(id); };
+  var appTitle = 'KimBiseo';
+  var titledHash = null;
+  /** The browser tab names its page: the heading of what is shown, then the program. */
+  function setTitle(name) { document.title = name ? name + ' · ' + appTitle : appTitle; }
   /** The fixed text of the page, translated once: text nodes and the placeholder, aria-label and title attributes. */
   (function translateStatic() {
     document.title = T(document.title);
+    appTitle = document.title;
     if (STR['lang']) document.documentElement.lang = STR['lang'];
     var all = document.body.querySelectorAll('*');
     Array.prototype.forEach.call(all, function (n) {
@@ -469,6 +477,10 @@ ${TODO_VIEW_SCRIPT}
     });
     return out;
   }
+  /** The line labels the ledger writes into a description (originDescription), in the reader's language. */
+  function localLabels(text) {
+    return text.replace(/^(Purpose|Success|Origin|Request): /gm, function (m, k) { return T(k + ':') + ' '; }).replace('not stated by the requester', function (m) { return T(m); });
+  }
   function renderItem(box, d, asks) {
     // an open rename form stays in place (its focus, typed text, pending call and refusal); everything around it is drawn again
     var kept = d.task && titleEdit === d.task.id ? $('item-head') : null;
@@ -478,6 +490,7 @@ ${TODO_VIEW_SCRIPT}
     } else { kept = null; box.textContent = ''; }
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
+    setTitle(ref(t.id) + ' ' + t.title);
     var review = asks.some(isReview);
     if (!kept) {
       var head = el('div', 'item-head'); head.id = 'item-head';
@@ -496,7 +509,7 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(el('h3', '', T('Description')));
     var shownDesc = el('div', '');
     if (descs.length === 0) shownDesc.appendChild(el('p', 'meta', T('No description')));
-    descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(x.text)); shownDesc.appendChild(c); });
+    descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(localLabels(x.text))); shownDesc.appendChild(c); });
     var bodyBox = el('div', ''); bodyBox.id = 'item-body';
     var storedDesc = t.body && typeof t.body.description === 'string' ? t.body.description : '';
     bodyBox.appendChild(editable({ key: 't:' + t.id + ':description', label: T('task description') + ' ' + t.id, value: storedDesc, multiline: true, max: 20000, shown: shownDesc, save: function (next, base) {
@@ -520,10 +533,17 @@ ${TODO_VIEW_SCRIPT}
     });
     if (d.reports && d.reports.length > 0) {
       box.appendChild(el('h3', '', T('Reports')));
-      d.reports.slice().reverse().forEach(function (x) {
+      var docLine = function (x, into) {
         var p = el('p', 'meta'); var a = el('a', '', x.title); a.href = '#/doc/' + encodeURIComponent(t.id) + '/' + encodeURIComponent(x.id);
         p.appendChild(a); p.appendChild(document.createTextNode(' · ' + (x.format || 'file') + (x.bytes !== null ? ' · ' + sizeText(x.bytes) : '') + (x.at ? ' · ' + when(x.at) : '')));
-        box.appendChild(p);
+        into.appendChild(p);
+      };
+      d.reports.forEach(function (x) {
+        docLine(x, box);
+        if (!x.earlier || x.earlier.length === 0) return;
+        var old = el('details', 'meta'); old.appendChild(el('summary', '', T('Earlier versions ({n})', { n: x.earlier.length })));
+        x.earlier.forEach(function (v) { docLine(v, old); });
+        box.appendChild(old);
       });
     }
     if (d.artifacts.length > 0) {
@@ -562,6 +582,7 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(back);
     if (!d || d.ok !== true) { box.appendChild(el('p', 'note bad', T(DOC_REFUSAL[d && d.reason] || DOC_REFUSAL.unavailable))); return; }
     box.appendChild(el('h2', '', d.title));
+    setTitle(ref(d.taskId) + ' ' + d.title);
     box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
     if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
     if (d.format === 'html') {
@@ -599,6 +620,9 @@ ${TODO_VIEW_SCRIPT}
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
+    // The tab title: a task or a report names itself when it is drawn; its number stands until then.
+    if (r.name === 'item' || r.name === 'doc') { if (titledHash !== location.hash) { titledHash = location.hash; setTitle(ref(r.id)); } }
+    else { titledHash = null; setTitle(($('nav-' + on).textContent || '').trim() + (r.name === 'page' && r.arg ? ' ' + r.arg : '')); }
   }
 
   function typingIn(id) {

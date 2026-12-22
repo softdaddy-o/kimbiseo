@@ -1648,6 +1648,14 @@ describe('abilities: the start gate and the capability claim', () => {
     expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small' });
   });
 
+  it('a work run with nothing declared goes to a profile with edit and shell when the tier has one', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    const full = { model: 'm', timeoutSec: 5, prefer: ['fake'], context: { tools: [...READ, 'Edit', 'Write', 'Bash'] } };
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-full': full } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small-full' });
+  });
+
   it('does not start a task whose need no profile of its tier gives; the round says why, the thread says it once, and the queue row is the alert', async () => {
     const w = world({ tasks: [needing(['shell'])], runs: [] });
     const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small } });

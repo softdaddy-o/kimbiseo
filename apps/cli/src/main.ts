@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ownerCardOfItem, renderOwnerCard, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { reportSlots, ownerCardOfItem, renderOwnerCard, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -2556,10 +2556,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          const rows = (await b.ledger.artifactsList({ taskId: id, kind: 'report', limit: 1000 })).map((a) => ({ artifactId: a.id, path: a.path, title: String((a.meta as { title?: unknown }).title ?? ''), format: (a.meta as { format?: unknown }).format ?? null, registeredAt: a.registeredAt, openable: /^report:[A-Za-z0-9_-]+\//.test(a.path) }));
+          const rows = reportSlots(await b.ledger.artifactsList({ taskId: id, kind: 'report', limit: 1000 })).flatMap((s) => [s.current, ...s.earlier].map((a) => ({ a, current: a === s.current }))).map(({ a, current }) => ({ current, artifactId: a.id, path: a.path, title: String((a.meta as { title?: unknown }).title ?? ''), format: (a.meta as { format?: unknown }).format ?? null, registeredAt: a.registeredAt, openable: /^report:[A-Za-z0-9_-]+\//.test(a.path) }));
           emit(io, o.json, rows, () => {
             if (rows.length === 0) io.out(`no reports on ${formatTaskId(id)}`);
-            for (const r of rows) io.out(`${r.artifactId}  ${r.registeredAt}  ${r.title || r.path}${r.openable ? '' : '  (not an attached file)'}`);
+            for (const r of rows) io.out(`${r.artifactId}  ${r.registeredAt}  ${r.title || r.path}${r.current ? '' : '  (earlier version)'}${r.openable ? '' : '  (not an attached file)'}`);
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },

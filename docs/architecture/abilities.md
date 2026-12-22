@@ -24,7 +24,7 @@ The tier is unchanged. It stays the cost class. The profile of a task is now `f(
 | When | Who | Condition | Result |
 | --- | --- | --- | --- |
 | need set | owner or coordinator (V37) | task not held by a run | `body.abilities` set or cleared; one thread note; one `task.abilities.changed` event; any origin (the need is our data; the description of a tracker task stays refused) |
-| start, need empty | dispatcher | none | the profile of the tier (as before); a wider profile is never chosen for a task that asked for nothing |
+| start, need empty | dispatcher | none | an unknown need is not "nothing": a work run (not judgment, not pinned) goes to the narrowest profile of the tier with `read`, `edit`, `shell`; without one it keeps the tier profile |
 | start, need covered by the profile of the tier | dispatcher | `abilitiesMissing(profile, need)` is empty | run starts on it |
 | start, tier profile lacks the need | dispatcher | task not pinned | the narrowest profile of the same tier that covers the need (a `<tier profile>@<project>` file first, then `<tier profile>` and `<tier profile>-<variant>`); trace `dispatcher.profile.chosen_by_need` |
 | start, no profile covers | dispatcher | any | the task is not started; queue row `skipped` with reason `no-capable-profile`; one system note on the thread; health `dispatcher.unplaced` names the task in the same round |

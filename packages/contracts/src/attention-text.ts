@@ -226,3 +226,20 @@ export function attentionText(item: AttentionItem, tr: AttentionTr = identity): 
   const lines = [headline, ...(conclusion ? [conclusion] : []), ...options.map((o) => `${o.id}: ${o.label}${o.consequence ? `. ${o.consequence}` : ''}${o.recommended ? ` (${tr('recommended')})` : ''}`)];
   return { headline, conclusion, options, lines };
 }
+
+/**
+ * The description of a new local task that came without one: purpose and origin, so that no task reaches the owner as a bare title
+ * (the web page translates the line labels). The purpose is what the creator gave; it is never invented.
+ */
+export function originDescription(facts: { title: string; body: Record<string, unknown>; goal?: string | undefined; by: string; via: string; at: string }): string {
+  const field = (k: string): string => (typeof facts.body[k] === 'string' ? (facts.body[k] as string).trim() : '');
+  const words = field('userWords');
+  const said = /(?:^|[\s.])(?:\\uBAA9\\uC801|Purpose)\s*:\s*([^\n]+?)(?=\s+(?:\\uD604\\uC0C1|\\uC6D0\\uC778|\\uC131\\uACF5\\uC758 \\uC815\\uC758|\\uC791\\uC5C5 \\uC0C1\\uC138|Success)\s*:|\n|$)/.exec(words)?.[1]?.trim() ?? '';
+  const purpose = field('purpose') || facts.goal?.trim() || said;
+  const related = [...new Set([...`${facts.title}\n${words}`.matchAll(/#(\d{1,7})\b/g)].map((m) => `#${m[1]}`))];
+  const lines = [`Purpose: ${purpose || 'not stated by the requester'}`];
+  if (field('successDefinition')) lines.push(`Success: ${field('successDefinition')}`);
+  lines.push(`Origin: ${facts.by} · ${facts.at.slice(0, 10)} · ${facts.via}${related.length > 0 ? ` · related ${related.join(', ')}` : ''}`);
+  if (words) lines.push(`Request: ${words}`);
+  return lines.join('\n');
+}

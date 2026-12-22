@@ -640,6 +640,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   // ---- S1: start one candidate ------------------------------------------------------------------------------
 
+  /** What a work run is assumed to need when its task declares nothing. */
+  const DEFAULT_WORK_NEED: Ability[] = ['read', 'edit', 'shell'];
+
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
   /** The profile family of a task: the profile of its tier, and the `<profile>-<variant>` and `<profile>@<project>` files beside it (abilities.md). */
@@ -759,6 +762,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // when none does, the task does not start and the owner's side sees why in the same round (health `dispatcher.unplaced`, the thread note).
       const need = abilitiesOf(task.body);
       let profileName = pinName ?? autoProfile;
+      // Nothing declared is "unknown", not "nothing needed" (abilities.md): a work run then goes to a profile with edit and shell when the tier has one. Fail-open: without one the tier profile stays.
+      if (need.length === 0 && pinName === null && opts.profiles[profileName]?.role !== 'judgment' && abilitiesMissing(profilesProviding(profileName), DEFAULT_WORK_NEED).length > 0) {
+        const pick = coveringProfile(task, DEFAULT_WORK_NEED);
+        if (pick) {
+          await trace({ kind: 'decision', name: 'dispatcher.profile.chosen_by_need', taskId: task.id, reason: 'need-unknown', inputs: { from: profileName, to: pick, need: DEFAULT_WORK_NEED }, outcome: 'switched' });
+          profileName = pick;
+        }
+      }
       if (need.length > 0) {
         const lacks = abilitiesMissing(profilesProviding(profileName), need);
         if (lacks.length > 0) {

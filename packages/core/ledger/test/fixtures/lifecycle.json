@@ -64,6 +64,7 @@
         "ack": "auto",
         "blockedBy": [],
         "body": {
+          "description": "Purpose: not stated by the requester\nOrigin: user · 2030-01-01 · create",
           "prompt": "say hello"
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
@@ -172,6 +173,7 @@
         "ack": "auto",
         "blockedBy": [],
         "body": {
+          "description": "Purpose: not stated by the requester\nOrigin: user · 2030-01-01 · create",
           "prompt": "say hello"
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
@@ -362,6 +364,7 @@
           "ack": "auto",
           "blockedBy": [],
           "body": {
+            "description": "Purpose: not stated by the requester\nOrigin: user · 2030-01-01 · create",
             "prompt": "say hello"
           },
           "createdAt": "2030-01-01T00:00:00.000Z",
