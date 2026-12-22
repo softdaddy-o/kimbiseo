@@ -409,6 +409,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       wake();
       return { ok: true as const };
     },
+    async reloadConfig() {
+      const r = await host.reloadConfig();
+      return { ok: true as const, ...r };
+    },
     async drain() {
       accepting = false;
       return { ok: true as const };

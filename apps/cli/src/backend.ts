@@ -18,6 +18,7 @@ export interface Backend {
   trace: ContractClient<typeof traceContract>;
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
+  reloadConfig(): Promise<{ changed: boolean; active: number; inactive: number; resources: number }>;
   /** Only with a server. */
   server: ContractClient<typeof serverContract> | null;
   /** Local mode: rounds until nothing is ready or running. */
@@ -59,6 +60,10 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
     trace: client(traceContract, t),
     tracker: client(trackerContract, t),
     dispatcher: client(dispatcherContract, t),
+    reloadConfig: async () => {
+      if (mode !== 'server') throw new Error('config reload requires the resident server');
+      return (await client(serverContract, t).reloadConfig({ commandId: `config-reload-${Date.now()}` }));
+    },
     server: mode === 'server' ? client(serverContract, t) : null,
     async flushTrace() {
       await client(traceContract, t).pull({});

@@ -4123,6 +4123,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         process.exitCode = reportFailure(io, e);
       }
     });
+  configCmd
+    .command('reload')
+    .description('reload resources.d into the resident server without restarting it')
+    .option('--json', 'print JSON')
+    .action(async (o: { json?: boolean }) => {
+      const r = await withBackend(io, async (b) => b.reloadConfig(), { serverOnly: true, json: o.json });
+      if (r) emit(io, o.json, r, () => io.out(`configuration reloaded (${r.resources} resources, ${r.active} active, ${r.inactive} inactive${r.changed ? ', changed' : ', unchanged'})`));
+    });
 
   const pluginCmd = program.command('plugin').description('list, add, remove and test plugins (changes apply at the next start)');
   const pluginLogger = () => {

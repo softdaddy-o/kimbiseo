@@ -110,6 +110,7 @@ export interface Host {
   /** The settings folder this host read. */
   configDir: string;
   config: Config;
+  reloadConfig(): Promise<{ changed: boolean; active: number; inactive: number; resources: number }>;
   /** The pack layer this start applied (and the packs it had to leave out). */
   packs: PackLayer;
   messages: Record<string, string>;
@@ -160,6 +161,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   // A configuration problem anywhere refuses the start and says which file, which field and why.
   const loaded = loadConfig({ ...(opts.home ? { home: opts.home } : {}), env });
   const { home, config, plugins: pluginsFile } = loaded;
+  let currentLoaded = loaded;
+  let reloadTail: Promise<unknown> = Promise.resolve();
   const { id: storageId, dataDir } = resolveStorage(loaded);
   const runDir = resolve(config.runDir ?? join(home, 'runs'));
   const workDir = resolve(config.workDir ?? join(home, 'work'));
@@ -463,13 +466,24 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       home,
       secrets,
       configDir: loaded.configDir,
-      config,
+      get config() { return currentLoaded.config; },
       packs: loaded.packLayer,
       messages: loaded.messages,
       ledger: ledgerC,
       sessions: sessionsC,
       tokens: tokensC,
       resources: resourcesC,
+      reloadConfig: async () => {
+        const run = reloadTail.then(async () => {
+          const next = loadConfig({ home, configDir: loaded.configDir, env });
+          const changed = JSON.stringify(currentLoaded.resources) !== JSON.stringify(next.resources);
+          const result = await resourcesC.syncDefs({ commandId: `config-reload-${Date.now()}-${Math.random().toString(36).slice(2)}`, defs: next.resources });
+          currentLoaded = next;
+          return { changed, active: result.active, inactive: result.inactive, resources: next.resources.length };
+        });
+        reloadTail = run.then(() => undefined, () => undefined);
+        return run;
+      },
       trace: client(traceContract, transport),
       tracker: trackerC,
       dispatcher: dispatcherC,

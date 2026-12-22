@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
@@ -34,6 +34,24 @@ async function inspect(home: TestHome, taskId: string) {
 }
 
 describe('a task through the whole path', () => {
+  it('reloads resources.d atomically without restarting the host', async () => {
+    const home = fresh();
+    const dir = join(home.home, 'config', 'resources.d');
+    mkdirSync(dir, { recursive: true });
+    const def = (capacity: number) => ({ schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'editor.exe' }, capacity, readCapacity: 1, startWithinMin: null });
+    writeFileSync(join(dir, 'editor.json'), JSON.stringify(def(1)));
+    const host = await createHost({ home: home.home, env: home.env });
+    try {
+      writeFileSync(join(dir, 'editor.json'), JSON.stringify(def(2)));
+      const result = await host.reloadConfig();
+      expect(result.changed).toBe(true);
+      expect(result.resources).toBe(1);
+      expect((await host.resources.resources({})).find((r) => r.id === 'editor')?.capacity).toBe(2);
+    } finally {
+      await host.close();
+    }
+  });
+
   it('creates a task, runs it once, ends done, and shows the whole chain on one screen', async () => {
     const home = fresh();
     const r = await runToEnd(home, 'say hello in one word');

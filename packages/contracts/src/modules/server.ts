@@ -54,6 +54,7 @@ export const serverContract = defineContract({
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
+    reloadConfig: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true), changed: z.boolean(), active: z.number().int(), inactive: z.number().int(), resources: z.number().int() }) },
     /**
      * Attaches a document to a task as a report (docs/architecture/reports.md, section 7): the server stores the file under `reports/<task>/` of its home and
      * registers one artifact of kind `report` (path `report:<task>/<name>`, hash, meta title/format/bytes/name). The same name and content attach once
