@@ -2012,10 +2012,16 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--tag <tag>', 'add a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
     .option('--untag <tag>', 'remove a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
     .option('--rank <n>', 'the position among the roadmaps, smaller first, or none')
+    .option('--executor <executor>', 'default executor for tasks without an explicit executor: kim or external')
     .option('--json', 'print one JSON document')
     .description('set the name, the text, the grouping and the order of a project in the roadmap list (docs/architecture/roadmap-view.md, web-edit.md); only those keys change (owner)')
-    .action(async (id: string, o: { title?: string; text?: string; group?: string; tag?: string[]; untag?: string[]; rank?: string; json?: boolean }) => {
+    .action(async (id: string, o: { title?: string; text?: string; group?: string; tag?: string[]; untag?: string[]; rank?: string; executor?: string; json?: boolean }) => {
       const set: { title?: string; text?: string; group?: string | null; addTags?: string[]; removeTags?: string[]; rank?: number | null } = {};
+      if (o.executor !== undefined && o.executor !== 'kim' && o.executor !== 'external') {
+        io.err('error: --executor must be kim or external');
+        process.exitCode = 2;
+        return;
+      }
       if (o.title !== undefined) set.title = o.title;
       if (o.text !== undefined) set.text = o.text;
       if (o.group !== undefined) set.group = o.group === 'none' ? null : o.group;
@@ -2029,7 +2035,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         }
         set.rank = o.rank === 'none' ? null : Number(o.rank.trim());
       }
-      if (Object.keys(set).length === 0) {
+      if (o.executor !== undefined && Object.keys(set).length > 0) {
+        io.err('error: --executor cannot be combined with other project edits');
+        process.exitCode = 2;
+        return;
+      }
+      if (Object.keys(set).length === 0 && o.executor === undefined) {
         io.err('error: give at least one of --title, --text, --group, --tag, --untag, --rank');
         process.exitCode = 2;
         return;
@@ -2046,8 +2057,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           // The values read here are the ones the write compares with: a change made between the read and the write is refused, never overwritten (web-edit.md 5).
           const have = editableOfProject(p);
           const expect = { ...(set.title !== undefined ? { title: have.title } : {}), ...(set.text !== undefined ? { text: have.text } : {}), ...(set.group !== undefined ? { group: have.group } : {}), ...(set.rank !== undefined ? { rank: have.rank } : {}) };
-          const r = await b.ledger.editProject({ commandId: newCommandId('pset'), id, actor: 'user', expect, set });
-          emit(io, o.json, r, () => (r.ok ? io.out(r.changed.length === 0 ? `project ${id}: unchanged` : `project ${id}: changed ${r.changed.join(', ')}`) : io.err(`refused: ${r.reason}`)));
+          const r = o.executor === undefined
+            ? await b.ledger.editProject({ commandId: newCommandId('pset'), id, actor: 'user', expect, set })
+            : await b.ledger.putProject({ commandId: newCommandId('pset'), id, title: p.title, status: p.status, goal: p.goal, settings: { ...p.settings, executor: o.executor as 'kim' | 'external' } });
+          emit(io, o.json, r, () => (r.ok ? io.out(o.executor === undefined ? (((r as unknown as { ok: true; changed: string[] }).changed.length === 0) ? `project ${id}: unchanged` : `project ${id}: changed ${(r as unknown as { ok: true; changed: string[] }).changed.join(', ')}`) : `project ${id}: changed executor`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },

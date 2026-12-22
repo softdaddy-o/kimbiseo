@@ -623,6 +623,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     kind?: string;
     milestone?: string | null;
     spec?: Spec | null;
+    executor?: 'kim' | 'external' | null;
     /** Judgment `create` only: start `ready` when the gate passes (INTAKE_START); when a strict gate refuses, create `backlog` and write the `intake.gate-refused` line instead of refusing. */
     startIfGate?: boolean;
   }
@@ -678,10 +679,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       } else if (g.refuse) return { ok: false, reason: g.refuse };
       else specEvents.push(...g.events);
     }
+    const explicitAssignees = req.executor ? assigneesOfExecutor(req.executor) : null;
     const id = (await tx.insert('tasks', {
       state,
       executor: null,
-      assignees: null,
+      assignees: explicitAssignees,
       wakeAt: null,
       wakeEverySec: null,
       wakeNote: null,
@@ -1064,6 +1066,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             spec = claimBasis(parsedSpec.data, null, false);
           }
           const milestone = a.milestone as string | null;
+          const requestedExecutor = a.executor as 'kim' | 'external' | null | undefined;
+          if (requestedExecutor !== undefined && requestedExecutor !== null && requestedExecutor !== 'kim' && requestedExecutor !== 'external') return { reason: 'create-executor-invalid' };
           const tier = await tierOfTask(tx, { id: null, milestone, spec });
           const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
@@ -1105,6 +1109,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             kind: a.kind as string,
             milestone,
             spec,
+            executor: requestedExecutor ?? null,
             startIfGate: true,
           });
           if (!made.ok) return { reason: made.reason };

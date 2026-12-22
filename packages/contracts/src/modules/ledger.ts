@@ -401,6 +401,7 @@ export const CreateReq = z.object({
   kind: z.string().min(1).default('default'),
   milestone: z.string().nullable().default(null),
   spec: Spec.nullable().default(null),
+  executor: Executor.nullable().default(null),
 });
 export const CreateRes = z.union([
   z.object({ ok: z.literal(true), id: z.string(), state: TaskState, rev: z.number().int() }),
