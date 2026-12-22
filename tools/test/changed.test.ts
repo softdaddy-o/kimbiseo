@@ -150,6 +150,11 @@ describe('test selection regressions on this repository', () => {
   const root = resolve(import.meta.dirname, '../..');
   const ws = readWorkspace(root);
 
+  it('a change in a path-read source package reaches the reader test', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/core/dispatcher/src/audit.ts'] });
+    expect(sel.files).toContain('packages/core/ledger/test/question-writers.test.ts');
+  });
+
   it('a change to the sdk testing entry reaches the plugin and contract tests that import it without declaring it', () => {
     const sel = selectTests({ packages: ws, changed: ['packages/sdk/src/testing.ts'] });
     expect(sel.files).toContain('packages/plugins/storage/memory/test/storage.test.ts');

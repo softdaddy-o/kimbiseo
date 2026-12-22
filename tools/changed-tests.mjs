@@ -33,6 +33,17 @@ export const DOCUMENT_FILES = [/^docs\//, /^[^/]+\.md$/, /^LICENSE[^/]*$/, /^\.g
 /** The pseudo package that owns tools/ (its tests load every package, so it depends on all of them). */
 export const TOOLS = 'tools';
 
+/** Test files that inspect source outside their owning package. Keep this map as the
+ * single declaration for path-based test dependencies that package imports cannot express. */
+export const TEST_SOURCE_PATHS = {
+  'packages/core/ledger/test/question-writers.test.ts': [
+    'packages/core/dispatcher/src/',
+    'packages/core/sessions/src/',
+  ],
+  'apps/server/test/report-logic.test.ts': ['packages/core/reports/src/'],
+  'apps/kim-tools/test/judgment-batch.test.ts': ['packages/core/dispatcher/persona/kimbiseo/sites/'],
+};
+
 // Code and the configuration formats that name plugins (the shipped plugin list is JSON). Reading more only over-selects.
 const SOURCE_FILE = /\.(ts|mts|cts|js|mjs|cjs|json|jsonc|yml|yaml|toml|ini|cfg)$/;
 
@@ -165,6 +176,14 @@ export function selectTests({ packages, changed }) {
     while (queue.length) {
       const n = queue.pop();
       for (const d of dependents.get(n) ?? []) add(d);
+    }
+    // A test may read source by path instead of importing its package. Select that
+    // test whenever one of its declared source roots changes.
+    for (const [test, roots] of Object.entries(TEST_SOURCE_PATHS)) {
+      if (changed.some((file) => roots.some((root) => file.startsWith(root)))) {
+        const owner = ownerOf(test, packages);
+        if (owner) add(owner);
+      }
     }
   }
   const files = [...hit].flatMap((n) => packages[n].tests).sort();
