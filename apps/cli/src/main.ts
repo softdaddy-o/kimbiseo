@@ -316,6 +316,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   openImpl = deps.openBackend ?? openBackend;
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
+  // An option named on a command and on its subcommand (kim roadmap and goal set: --group, --json) belongs to the one it is written after. Set before the commands are made: they inherit it.
+  program.enablePositionalOptions();
   program.configureOutput({ writeOut: (s) => process.stdout.write(s), writeErr: (s) => process.stderr.write(s) });
 
   program
@@ -1167,7 +1169,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   decisionCmd
     .command('file')
     .requiredOption('--task <taskId>', 'the task the decision belongs to (123 or #123)')
-    .requiredOption('--from <file>', 'a JSON file with question, context, options (label, pros, cons, effect), recommend, recommendWhy, reversible, whyNow, waitCost, undo (when reversible) and evidence [{label, ref}] or noEvidence (- reads standard input)')
+    .requiredOption('--from <file>', 'a JSON file with question, context, options (label, pros, cons, effect), recommend, recommendWhy, reversible, whyNow, waitCost, undo (when reversible) and evidence [{label, ref, images}] with a report link, plus noImages when no evidence has comparison images (- reads standard input)')
     .option('--json', 'print one JSON document')
     .description('file a decision for the owner; prints its id and the link to give the owner. Nothing is stored when refused')
     .action(async (o: { task: string; from: string; json?: boolean }) => {

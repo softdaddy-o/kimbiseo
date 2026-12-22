@@ -51,6 +51,8 @@ Wording rules: `whyNow` and `waitCost` are one short sentence in the owner's lan
 
 `missing` is a row of the card itself (the first row when not empty, `Missing: whyNow, undo`), so a weak card is visible at a glance, in the CLI and the web alike.
 
+A filing also needs a report link in `evidence` (`report:...` or a `#/doc/` address; missing name `report`) and pictures to compare (`images: true` on an evidence entry) or `noImages` with the reason (missing name `images`): the owner dismissed decisions that had neither.
+
 Limits: `whyNow` 200, `waitCost` 200, `undo` 200, `effect` 160, `evidence[].label` 80, at most 6 evidence entries, `context` 600 characters.
 
 ## 3. Where the fields are stored (no new table)

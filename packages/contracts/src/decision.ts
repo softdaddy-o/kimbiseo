@@ -18,7 +18,7 @@ export const MAX_DECISION_BYTES = 16384;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** One evidence link of the owner card (owner-card.md 2): a short label and where it is (a report ref, a link, a change list). */
-export const DecisionEvidence = z.object({ label: text(80), ref: text(300) }).strict();
+export const DecisionEvidence = z.object({ label: text(80), ref: text(300), images: z.boolean().optional() }).strict();
 export type DecisionEvidence = z.infer<typeof DecisionEvidence>;
 /** The most evidence entries one decision carries. */
 export const MAX_DECISION_EVIDENCE = 6;
@@ -31,6 +31,7 @@ const cardFields = {
   undo: text(200).nullable().default(null),
   evidence: z.array(DecisionEvidence).max(MAX_DECISION_EVIDENCE).default([]),
   noEvidence: text(200).nullable().default(null),
+  noImages: text(200).nullable().default(null),
 };
 
 /** What a session files: the options carry no id (the ledger assigns the letters). */
@@ -96,7 +97,7 @@ export function newDecisionMeta(input: DecisionInput, by: string): DecisionMeta 
     waitCost: input.waitCost,
     undo: input.undo,
     evidence: input.evidence,
-    noEvidence: input.noEvidence,
+    noEvidence: input.noEvidence, noImages: input.noImages,
     chosen: null,
     note: null,
     decidedBy: null,
@@ -124,7 +125,7 @@ export const isDecisionOwner = (caller: string): boolean => caller === 'user';
  * The owner-card fields a filing lacks (owner-card.md O1), by name; empty when the card is complete. Required: why now, the cost of waiting, what each option does, at least one evidence
  * link or a stated reason for none, and the undo steps when the decision is reversible. Filing is refused with `decision-field-missing:<names>`; old rows are never checked.
  */
-export function decisionFieldsMissing(d: Pick<DecisionInput, 'whyNow' | 'waitCost' | 'undo' | 'evidence' | 'noEvidence' | 'reversible'> & { options: { effect: string | null }[] }): string[] {
+export function decisionFieldsMissing(d: Pick<DecisionInput, 'whyNow' | 'waitCost' | 'undo' | 'evidence' | 'noEvidence' | 'noImages' | 'reversible'> & { options: { effect: string | null }[] }): string[] {
   const out: string[] = [];
   if (d.whyNow === null) out.push('whyNow');
   if (d.waitCost === null) out.push('waitCost');
@@ -132,6 +133,9 @@ export function decisionFieldsMissing(d: Pick<DecisionInput, 'whyNow' | 'waitCos
     if (o.effect === null) out.push(`effect:${DECISION_OPTION_IDS[i]}`);
   });
   if (d.evidence.length === 0 && d.noEvidence === null) out.push('evidence');
+  // The owner judges from a report and from pictures: a link to an attached report, and pictures to compare in it or the reason why none apply.
+  if (!d.evidence.some((e) => /^report:|#\/doc\//.test(e.ref))) out.push('report');
+  if (!d.evidence.some((e) => e.images === true) && d.noImages === null) out.push('images');
   if (d.reversible && d.undo === null) out.push('undo');
   return out;
 }

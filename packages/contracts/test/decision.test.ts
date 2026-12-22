@@ -56,7 +56,7 @@ describe('DecisionMeta', () => {
 import { decisionFieldsMissing, ownerCardOfDecision } from '../src/index.js';
 
 const full = (over: Record<string, unknown> = {}) =>
-  DecisionInput.parse(input({ whyNow: 'Blocks the build.', waitCost: 'The build idles.', undo: 'Change it back.', evidence: [{ label: 'report', ref: 'report:1' }], options: [{ ...opt('Keep'), effect: 'Keeps it.' }, { ...opt('Change'), effect: 'Rebakes it.' }], ...over }));
+  DecisionInput.parse(input({ whyNow: 'Blocks the build.', waitCost: 'The build idles.', undo: 'Change it back.', evidence: [{ label: 'report', ref: 'report:1' }], noImages: 'nothing to compare', options: [{ ...opt('Keep'), effect: 'Keeps it.' }, { ...opt('Change'), effect: 'Rebakes it.' }], ...over }));
 
 describe('decisionFieldsMissing (O1)', () => {
   it('is empty for a complete card', () => {
@@ -66,15 +66,17 @@ describe('decisionFieldsMissing (O1)', () => {
     expect(decisionFieldsMissing(full({ whyNow: null }))).toEqual(['whyNow']);
     expect(decisionFieldsMissing(full({ waitCost: null }))).toEqual(['waitCost']);
     expect(decisionFieldsMissing(full({ undo: null }))).toEqual(['undo']);
-    expect(decisionFieldsMissing(full({ evidence: [] }))).toEqual(['evidence']);
+    expect(decisionFieldsMissing(full({ evidence: [] }))).toEqual(['evidence', 'report']);
+    expect(decisionFieldsMissing(full({ noImages: null }))).toEqual(['images']);
+    expect(decisionFieldsMissing(full({ noImages: null, evidence: [{ label: 'shots', ref: 'report:1', images: true }] }))).toEqual([]);
     expect(decisionFieldsMissing(full({ options: [{ ...opt('Keep'), effect: 'x' }, opt('Change')] }))).toEqual(['effect:B']);
   });
   it('accepts no evidence with a reason, and no undo when irreversible', () => {
-    expect(decisionFieldsMissing(full({ evidence: [], noEvidence: 'a matter of taste' }))).toEqual([]);
+    expect(decisionFieldsMissing(full({ evidence: [], noEvidence: 'a matter of taste' }))).toEqual(['report']);
     expect(decisionFieldsMissing(full({ undo: null, reversible: false }))).toEqual([]);
   });
   it('names every missing field of a bare filing', () => {
-    expect(decisionFieldsMissing(DecisionInput.parse(input()))).toEqual(['whyNow', 'waitCost', 'effect:A', 'effect:B', 'effect:C', 'evidence', 'undo']);
+    expect(decisionFieldsMissing(DecisionInput.parse(input()))).toEqual(['whyNow', 'waitCost', 'effect:A', 'effect:B', 'effect:C', 'evidence', 'report', 'images', 'undo']);
   });
   it('bounds the new texts and the evidence list', () => {
     for (const bad of [{ whyNow: 'w'.repeat(201) }, { waitCost: 'w'.repeat(201) }, { undo: 'w'.repeat(201) }, { evidence: Array.from({ length: 7 }, () => ({ label: 'l', ref: 'r' })) }, { evidence: [{ label: 'l'.repeat(81), ref: 'r' }] }])
@@ -91,7 +93,7 @@ describe('ownerCardOfDecision', () => {
   });
   it('a row filed before the fields still parses, and its card says what is missing first', () => {
     const old = { ...newDecisionMeta(DecisionInput.parse(input()), 'user') } as Record<string, unknown>;
-    for (const k of ['whyNow', 'waitCost', 'undo', 'evidence', 'noEvidence']) delete old[k];
+    for (const k of ['whyNow', 'waitCost', 'undo', 'evidence', 'noEvidence', 'noImages']) delete old[k];
     old.options = (old.options as Record<string, unknown>[]).map(({ effect: _e, ...o }) => o);
     const meta = DecisionMeta.parse(old);
     const card = ownerCardOfDecision('D0', meta);

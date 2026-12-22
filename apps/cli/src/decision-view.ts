@@ -22,7 +22,7 @@ export const DECISION_HINTS: Readonly<Record<string, string>> = {
   'invalid-choice': 'the option is one of the letters kim decision show lists',
 };
 
-const FIELD_HINT = 'add the named fields to the file: whyNow, waitCost, undo (when reversible), evidence [{label, ref}] or noEvidence, and effect on each option (docs/architecture/owner-card.md)';
+const FIELD_HINT = 'add the named fields to the file: whyNow, waitCost, undo (when reversible), a report link in evidence [{label, ref: report:... or a #/doc/ address}] (report), images: true on the evidence with comparison pictures or noImages with the reason (images), noEvidence, and effect on each option (docs/architecture/owner-card.md)';
 export const decisionRefusedText = (reason: string): string => {
   const hint = reason.startsWith('decision-field-missing:') ? FIELD_HINT : DECISION_HINTS[reason];
   return `refused: ${reason}${hint ? ` (${hint})` : ''}`;

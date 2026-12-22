@@ -28,7 +28,7 @@ describe('decision text forms', () => {
 
   it('renders an open decision as its owner card: the rows, then how to decide it, then the link', () => {
     const out = renderDecision(row(meta), 'http://host:1');
-    expect(out).toContain('Missing: whyNow, waitCost, effect:A, effect:B, evidence');
+    expect(out).toContain('Missing: whyNow, waitCost, effect:A, effect:B, evidence, report, images');
     expect(out).toContain('To decide: Which?');
     expect(out).toContain('  - B. Change | cons: c');
     expect(out).toContain('Recommended: B: ' + (meta as { recommendWhy: string }).recommendWhy);

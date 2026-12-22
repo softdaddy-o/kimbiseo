@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const f of folders.splice(0)) await removeDirPatiently(f);
 });
 
-const body = { question: 'Which settings?', context: 'The bake looks soft.', options: [{ label: 'Keep', pros: ['fast'], cons: ['soft'], effect: 'Keeps it.' }, { label: 'Change', pros: ['sharp'], cons: ['slow'], effect: 'Rebakes it.' }], recommend: 'B', recommendWhy: 'Sharper', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }] };
+const body = { question: 'Which settings?', context: 'The bake looks soft.', options: [{ label: 'Keep', pros: ['fast'], cons: ['soft'], effect: 'Keeps it.' }, { label: 'Change', pros: ['sharp'], cons: ['slow'], effect: 'Rebakes it.' }], recommend: 'B', recommendWhy: 'Sharper', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], noImages: 'nothing to compare' };
 
 describe('kim decision', () => {
   it('files, lists, shows, decides and withdraws; a refusal names its next step; the open decision is a todo item', async () => {

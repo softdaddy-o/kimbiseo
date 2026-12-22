@@ -59,6 +59,24 @@ describe('edit commands', () => {
   });
 });
 
+describe('options that kim roadmap and its subcommands share', () => {
+  it('go to the subcommand they are written after (--group, --json)', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-grp-'));
+    folders.push(dir);
+    const file = join(dir, 'roadmap.json');
+    writeFileSync(file, JSON.stringify(fixture));
+    expect((await kim(home, ['import', 'roadmap', file])).code).toBe(0);
+    const id = await seedTask(home, 'group it');
+    const set = await kim(home, ['roadmap', 'goal', 'set', 'alpha', '--task', id, '--group', 'Infra', '--json']);
+    expect(set.code, set.stderr).toBe(0);
+    expect(() => JSON.parse(set.stdout)).not.toThrow();
+    const list = JSON.parse((await kim(home, ['roadmap', '--group', 'Infra', '--json'])).stdout) as { groups: Array<{ rows: Array<{ id: string }> }> };
+    expect(list.groups.flatMap((g) => g.rows).map((r) => r.id)).toEqual(['alpha']);
+  });
+});
+
 describe('kim task promote and demote', () => {
   it('moves a task between backlog and ready, needs a reason, and prints a refusal', async () => {
     const home = makeHome();

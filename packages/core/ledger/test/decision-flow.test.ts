@@ -15,7 +15,7 @@ const coordinator: Principal = { kind: 'coordinator', id: G1, credentialId: 'c2'
 const unknown: Principal = { kind: 'unknown', id: null, credentialId: null };
 
 const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'], effect: 'Does it.' });
-const decision = (over: Record<string, unknown> = {}) => ({ question: 'Which settings?', context: 'The bake looks soft.', options: [opt('Keep'), opt('Change'), opt('Both')], recommend: 'B', recommendWhy: 'It is the cheapest.', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], ...over });
+const decision = (over: Record<string, unknown> = {}) => ({ question: 'Which settings?', context: 'The bake looks soft.', options: [opt('Keep'), opt('Change'), opt('Both')], recommend: 'B', recommendWhy: 'It is the cheapest.', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], noImages: 'nothing to compare', ...over });
 const file = (h: H, p: Principal | null, taskId: string, over: Record<string, unknown> = {}, by = 'user') => (p === null ? h.c : h.as(p)).fileDecision({ commandId: h.cid(), taskId, by, decision: decision(over) } as never);
 const decide = (h: H, p: Principal | null, id: string, over: Record<string, unknown> = {}, by = 'user') => (p === null ? h.c : h.as(p)).decideDecision({ commandId: h.cid(), id, by, choice: 'B', ...over } as never);
 const withdraw = (h: H, p: Principal | null, id: string, by = 'user') => (p === null ? h.c : h.as(p)).withdrawDecision({ commandId: h.cid(), id, by } as never);
@@ -92,7 +92,7 @@ describe('D1: the owner card fields (2214)', () => {
     const h = await boot();
     const t = await mk(h);
     const bare = { question: 'Q?', context: 'c', options: [{ label: 'A1', pros: [], cons: [] }, { label: 'B1', pros: [], cons: [] }], recommend: null, recommendWhy: null, reversible: true };
-    expect(await h.c.fileDecision({ commandId: 'dcf-bare', taskId: t.id, by: 'user', decision: bare })).toMatchObject({ ok: false, reason: 'decision-field-missing:whyNow,waitCost,effect:A,effect:B,evidence,undo' });
+    expect(await h.c.fileDecision({ commandId: 'dcf-bare', taskId: t.id, by: 'user', decision: bare })).toMatchObject({ ok: false, reason: 'decision-field-missing:whyNow,waitCost,effect:A,effect:B,evidence,report,images,undo' });
     expect(await h.c.fileDecision({ commandId: 'dcf-ok', taskId: t.id, by: 'user', decision: decision() })).toMatchObject({ ok: true });
   });
 });

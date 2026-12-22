@@ -9,7 +9,7 @@ import type { H } from './helpers.js';
 const G1 = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const session: Principal = { kind: 'session', id: G1, credentialId: 'c1' };
 const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'], effect: 'Does it.' });
-const decision = (over: Record<string, unknown> = {}) => ({ question: 'Which settings?', context: 'ctx', options: [opt('Keep'), opt('Change')], recommend: 'B', recommendWhy: 'cheap', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], ...over });
+const decision = (over: Record<string, unknown> = {}) => ({ question: 'Which settings?', context: 'ctx', options: [opt('Keep'), opt('Change')], recommend: 'B', recommendWhy: 'cheap', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], noImages: 'nothing to compare', ...over });
 const filed = async (h: H, taskId: string, over: Record<string, unknown> = {}) => ((await h.as(session).fileDecision({ commandId: h.cid(), taskId, by: 'user', decision: decision(over) } as never)) as { ok: true; id: string }).id;
 const answer = (h: H, p: Principal | null, itemId: string, over: Record<string, unknown> = {}) => (p === null ? h.c : h.as(p)).answerTodo({ commandId: h.cid(), itemId, actor: 'user', ...over } as never);
 
