@@ -102,7 +102,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-card { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0; }
 .kw-card-row { line-height: 1.5; overflow-wrap: anywhere; }
 .kw-card-row.bad { color: var(--bad); }
-.kw-card-label { margin-right: var(--sp-2); color: var(--muted); font-weight: 600; }
+.kw-card-label { margin-right: var(--sp-2); color: var(--muted); font-weight: var(--fw-strong); }
 .kw-card-list { margin: var(--sp-1) 0 0; padding-left: 1.2em; }
 .kw-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: var(--sp-2); }
 .kw-rmgroups { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
