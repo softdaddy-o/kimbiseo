@@ -90,6 +90,16 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     };
   }
 
+  /**
+   * The card of an item (owner-card.md): the rows exactly as the server built them, never reshaped, so the page shows what kim todo show prints. The answer
+   * commands are shown without the button words of the CLI line (the page has the buttons). Null when the server gave no card for the item.
+   */
+  function cardOf(cards, itemId) {
+    var c = cards && cards[itemId];
+    if (!c || !Array.isArray(c.rows)) return null;
+    return { kind: c.kind, rows: c.rows, missing: c.missing || [], commands: (c.answerWith || []).map(function (l) { return String(l).replace(/\s+\[button: .*\]$/, ''); }) };
+  }
+
   /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, ack. The command id is made from the item, so a double tap is one answer. */
   function answerRequest(item, input) {
     var req = { commandId: 'todo-answer:' + item.id, itemId: item.id };
@@ -180,6 +190,6 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

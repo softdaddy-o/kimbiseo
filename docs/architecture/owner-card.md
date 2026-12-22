@@ -98,6 +98,10 @@ Limits: `whyNow` 200, `waitCost` 200, `undo` 200, `effect` 160, `evidence[].labe
 | `kim show <task>` | the snapshot it already reads | the card of each open owner question in place of the derived lines |
 | `kim report away` | `readOwnerCards` after the base read | the card under each item of decide, act and review; `owner.*.rows[].card` in the JSON |
 
+| Web `#/todo`, `#/todo/<item>`, `#/decision/<id>` (open) | `server.ownerCards`: the same `readOwnerCards`, for the owner's own items | `card.rows` as they come (label, then text or list; the `Missing` row marked), then the commands that answer it without the button words; the buttons, the words box, hand over and dismiss stay as they were |
+
+The web has no field of its own for an item that has a card: `KimTodo.cardOf` returns the rows unchanged, and the page draws them. An item without a card (a server that could not read the sources, the list of everyone's items) keeps its one-line text. The loss test (`chat-page-dom.test.ts`, "the list draws the rows of every card as given") draws cards built from the shapes of the real items (a decision with missing fields, a review with and without a conclusion heading, a specification gap with and without proposed values), reads the rows back from the DOM and compares them with the card, row by row, in both directions.
+
 A source that cannot be read adds a note (`ledger.asks`, `ledger.attention`, `sessions.get`) and the card shows `Missing: result`; the report is not partial because of it. `readOwnerCards` (reports) is the one reader; `ownerCardOfItem` (contracts) is the one place that picks the card by origin and kind.
 
 ## 7. Order

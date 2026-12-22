@@ -28,6 +28,22 @@ const ReportAt = z.string().min(1).max(40).optional();
 export const ReportDocument = z.object({ schema: z.string(), at: z.string(), partial: z.boolean(), warnings: z.array(z.object({ source: z.string(), message: z.string() })) }).catchall(z.unknown());
 export type ReportDocument = z.infer<typeof ReportDocument>;
 
+/** The owner cards of the open items of the owner (docs/architecture/owner-card.md 6b): one card per item id, derived on read by the code of the CLI (`readOwnerCards`), so the web draws the rows that `kim todo show` prints and nothing else. */
+export const OwnerCardsDocument = z.object({
+  cards: z.record(
+    z.string(),
+    z.object({
+      kind: z.enum(['decide', 'review', 'submit', 'act', 'spec']),
+      rows: z.array(z.object({ key: z.string(), label: z.string(), text: z.string().optional(), list: z.array(z.string()).optional() })),
+      answerWith: z.array(z.string()),
+      missing: z.array(z.string()),
+    }),
+  ),
+  /** Sources that could not be read; a card whose source is missing says so in its `Missing` row. */
+  notes: z.array(z.object({ source: z.string(), message: z.string() })),
+});
+export type OwnerCardsDocument = z.infer<typeof OwnerCardsDocument>;
+
 /** What may be attached as a report (docs/architecture/reports.md, section 7): the formats and the size limit. */
 export const REPORT_FORMATS = ['md', 'txt', 'html'] as const;
 /** Below the 1 MiB body of the http entrance even when every line break and quote of a text is escaped, so one limit holds on every entrance. */
@@ -93,6 +109,8 @@ export const serverContract = defineContract({
     reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
     reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /** The owner cards of the open items of the owner, by item id (owner-card.md 6b); read-only, built on read. */
+    ownerCards: { req: z.object({}).default({}), res: OwnerCardsDocument },
     /**
      * The text of one report of a task (section 7 of reports.md). The server opens the file only when it lies inside `reports/<task>/` of its home and is a plain file;
      * `hashOk` is false when the file changed after it was attached.

@@ -37,6 +37,23 @@ describe('the report queries of the server module', () => {
     expect(b).toMatchObject({ schema: 'kim.report.away/1', at: '2029-06-10T13:00:00.000Z', since: { at: '2029-06-10T08:00:00.000Z', basis: 'option' } });
   });
 
+  it('ownerCards answers the card of each open item of the owner by item id, and a source that fails is a note, not a failure', async () => {
+    const item = { id: 'ask:rv1', kind: 'review', actors: ['person:owner'], taskId: '7', title: 'Task seven', targets: [], input: { type: 'none' }, since: '2029-06-09T00:00:00.000Z', priority: 1, origin: { source: 'ask', askId: 'rv1', askKind: 'result_review', ownerKind: null, ownerId: null, question: 'A run finished', options: ['approve', 'changes', 'continue'] }, dueAt: null, onDue: null, defaultOption: null, reversible: true, projectId: null };
+    const ask = { id: 'rv1', taskId: '7', kind: 'result_review', subject: 'result-review:run1', question: 'A run finished', options: ['approve', 'changes', 'continue'], recommend: 'approve', createdAt: '2029-06-09T00:00:00.000Z', items: null };
+    const src = { ...empty, ledger: { ...empty.ledger, todo: async () => [item], asks: async () => [ask], attention: async () => { throw new Error('boom'); } }, sessions: { active: async () => [], get: async () => ({ result: { text: '## Conclusion\nDone.\n\n## Evidence\n- report 1' } }) } } as never;
+    const r = (await reportHandlers(() => src, () => NOW).ownerCards({}, ctx)) as { cards: Record<string, { kind: string; rows: Array<{ key: string; text?: string }>; answerWith: string[]; missing: string[] }>; notes: Array<{ source: string }> };
+    expect(Object.keys(r.cards)).toEqual(['ask:rv1']);
+    expect(r.cards['ask:rv1']!.kind).toBe('review');
+    expect(r.cards['ask:rv1']!.rows.find((x) => x.key === 'conclusion')?.text).toBe('Done.');
+    expect(r.cards['ask:rv1']!.answerWith[0]).toContain('kim todo answer ask:rv1 approve');
+    expect(r.notes.map((n) => n.source)).toEqual(['ledger.attention']);
+    // an empty list is an empty document
+    expect(await reportHandlers(() => empty, () => NOW).ownerCards({}, ctx)).toEqual({ cards: {}, notes: [] });
+    // the list itself failing is a note and no cards, never a failed query
+    const broken = { ...empty, ledger: { ...empty.ledger, todo: async () => { throw new Error('no list'); } } } as never;
+    expect(await reportHandlers(() => broken, () => NOW).ownerCards({}, ctx)).toEqual({ cards: {}, notes: [{ source: 'ledger.todo', message: 'no list' }] });
+  });
+
   it('refuse a time that is no time and a window that is in the future', async () => {
     await expect(h.reportProgress({ at: 'tomorrow-ish' }, ctx)).rejects.toBeInstanceOf(ContractError);
     await expect(h.reportAway({ since: '2030-01-01T00:00:00Z' }, ctx)).rejects.toThrow(/future/);

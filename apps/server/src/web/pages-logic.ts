@@ -216,6 +216,8 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var reports = {};
       await Promise.all(tdata.items.map(function (item) { var key = item.taskId || item.projectId; if (!key) return null; var req = item.taskId ? { taskId: item.taskId, kind: 'report', limit: 1000 } : { projectId: item.projectId, kind: 'report', limit: 1000 }; return call('ledger', 'artifactsList', req).then(function (a) { reports[key] = a; }); }));
       tdata.reports = reports;
+      // The owner cards (owner-card.md 6b) of the owner's own items: the rows kim todo --full prints, built by the server with the code of the command. A server that cannot answer shows the items without cards.
+      if (todoActor === 'me') { var oc = await soft(call('server', 'ownerCards', {})); tdata.cards = oc && oc.cards ? oc.cards : null; tdata.cardNotes = oc && oc.notes ? oc.notes : []; }
       return tdata;
     }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };

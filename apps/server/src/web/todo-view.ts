@@ -89,12 +89,30 @@ export const TODO_VIEW_SCRIPT = `
     if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: o.op, target: o.target, by: o.by });
     return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
   }
+  /**
+   * The owner card (owner-card.md): every row the server built, drawn as it came (label, then text or list), the missing-fields row marked, then the commands that
+   * answer it. Nothing is added and nothing is left out, so the page shows what kim todo show prints.
+   */
+  function drawCard(card) {
+    var box = el('div', 'kw-card');
+    card.rows.forEach(function (r) {
+      var row = el('div', 'kw-card-row' + (r.key === 'missing' ? ' bad' : ''));
+      row.appendChild(el('strong', 'kw-card-label', T(r.label)));
+      if (r.list) { var ul = el('ul', 'kw-card-list'); r.list.forEach(function (l) { ul.appendChild(el('li', '', l)); }); row.appendChild(ul); }
+      else row.appendChild(el('span', 'kw-card-text', ' ' + (r.text || '')));
+      box.appendChild(row);
+    });
+    if (card.commands.length > 0) box.appendChild(UI.cliLine(T('Answer with:'), card.commands));
+    return box;
+  }
+  function todoCard(item) { return todoData ? TD.cardOf(todoData.cards, item.id) : null; }
   function todoRow(item) {
     var card = el('li', 'card');
     card.appendChild(el('p', 'meta', (item.taskId ? ref(item.taskId) + ' - ' : '') + when(item.since) + (item.reversible === false ? ' - ' + T('cannot be taken back') : '')));
     var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); card.appendChild(link);
     var o = item.origin;
-    card.appendChild(el('p', '', originText(o)));
+    var oc = todoCard(item);
+    if (oc) card.appendChild(drawCard(oc)); else card.appendChild(el('p', '', originText(o)));
     if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); line.appendChild(timeCell(modified)); line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
     var d = todoDue(item); if (d) card.appendChild(d);
     card.appendChild(todoButtons(item));
@@ -107,6 +125,13 @@ export const TODO_VIEW_SCRIPT = `
     if (!v) { box.appendChild(el('p', 'meta', T('This decision is not there or cannot be read:') + ' ' + id)); return; }
     box.appendChild(el('h3', '', v.question));
     box.appendChild(el('p', 'meta', v.state + ' - ' + v.by + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
+    var dc = item && v.state === 'open' ? todoCard(item) : null;
+    if (dc) {
+      box.appendChild(drawCard(dc));
+      if (v.taskId) { var t0 = el('a', '', ref(v.taskId)); t0.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t0]])); }
+      box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item)); var r0 = todoRefusal(item); if (r0) box.appendChild(r0);
+      return;
+    }
     box.appendChild(el('p', '', v.context));
     var ul = el('ul', 'kw-todo-options');
     v.options.forEach(function (o) {
@@ -138,7 +163,8 @@ export const TODO_VIEW_SCRIPT = `
     if (!item) { box.appendChild(el('p', 'meta', T('This item is not open any more.') + ' ' + id)); return; }
     box.appendChild(el('h3', '', item.title));
     var o = item.origin;
-    box.appendChild(el('p', '', originText(o)));
+    var oc = todoCard(item);
+    if (oc) box.appendChild(drawCard(oc)); else box.appendChild(el('p', '', originText(o)));
     var pairs = [[T('Kind'), item.kind], [T('Since'), when(item.since)], [T('For'), item.actors.join(', ')]];
     if (item.reversible === false) pairs.push([T('Answer'), T('cannot be taken back: tap twice')]);
     if (item.taskId) { var t = el('a', '', ref(item.taskId)); t.href = '#/item/' + encodeURIComponent(item.taskId); pairs.push([T('Task'), t]); }
@@ -204,7 +230,7 @@ export const TODO_VIEW_SCRIPT = `
   function renderTodo(data, arg) {
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
     if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision, reports: todoData.reports }; drawTodoNow(); return; }
-    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports };
+    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports, cards: data.cards || null };
     todoEvent({ type: 'response' });
     drawTodoNow();
   }

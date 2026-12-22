@@ -1,5 +1,7 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DecisionMeta, ownerCardOfDecision, ownerCardOfReview, ownerCardOfSpecGap, renderOwnerCard } from '@kimbiseo/contracts';
+import type { OwnerCard } from '@kimbiseo/contracts';
 import { chatPageHtml } from '../src/chat-page.js';
 
 // The page run in a DOM with a fake server: routing, the stale-answer guard, question drafts kept across a refresh, answering and sending.
@@ -18,6 +20,8 @@ interface Fake {
   docs?: Record<string, any>; // by artifact id: the answer of server.reportDocument
   todoItems?: any[]; // the answer of ledger.todo (else one item per ask)
   answerTodoRes?: any; // the answer of ledger.answerTodo
+  decisionRow?: unknown; // the answer of ledger.artifactsGet
+  ownerCards?: { cards: Record<string, unknown>; notes: unknown[] } | 'fail'; // the answer of server.ownerCards
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -52,6 +56,11 @@ function boot(fake: Fake, hash = '') {
         if (op === 'asks') res = req.taskId ? fake.asks.filter((a) => a.taskId === req.taskId) : fake.asks;
         else if (op === 'answerTodo') res = fake.answerTodoRes ?? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: 'answered' };
         else if (op === 'todo') res = fake.todoItems ?? fake.asks.filter((a) => a.taskId).map((a) => ({ taskId: a.taskId, kind: a.kind === 'result_review' ? 'review' : 'decide' }));
+        else if (op === 'artifactsGet') res = fake.decisionRow ?? null;
+        else if (op === 'ownerCards') {
+          if (fake.ownerCards === undefined || fake.ownerCards === 'fail') return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'no cards' } }) };
+          res = fake.ownerCards;
+        }
         else if (op === 'find') res = req.states.includes('done') ? [] : Object.values(fake.tasks);
         else if (op === 'get') {
           if (fake.delay[req.id]) await fake.delay[req.id];
@@ -627,6 +636,87 @@ describe('the todo page in a DOM', () => {
     dom.window.location.hash = '#/todo/ask%3Agone';
     await tick(80);
     expect(d.getElementById('page')!.textContent).toContain('not open any more');
+  });
+
+  // The loss test of the owner card (owner-card.md 6b): the page draws the rows of the card exactly as the server gave them, and the commands that answer it. The
+  // cards are built with the contract functions from the shapes of the real items of 2026-12-22 (the open decision of #2212, the reviews of #2206 and #2180, a specification gap).
+  const rowsOf = (d: Document, itemSel: string) => [...d.querySelectorAll(`${itemSel} .kw-card-row`)].map((r) => ({ label: r.querySelector('.kw-card-label')!.textContent, text: r.querySelector('.kw-card-text')?.textContent?.trim() ?? null, list: [...r.querySelectorAll('li')].map((l) => l.textContent) }));
+  const expectedRows = (card: OwnerCard) => card.rows.map((r) => ({ label: r.label, text: r.text ?? null, list: r.list ?? [] }));
+  const optionTexts = [{ id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.' }, { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.' }, { id: 'continue', label: 'Accept and continue', consequence: 'The task becomes ready to run.' }];
+  const reviewAsk = { id: 'rv1', kind: 'result_review', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes', 'continue'], recommend: 'approve', createdAt: '2026-12-21T14:26:08.870Z' };
+  const decisionMeta = { v: 1, by: 'coordinator:x', state: 'open', question: 'How should the engine-build download be opened?', context: 'The manager cannot take https and a password.', options: [{ id: 'A', label: 'Funnel for 7 days', pros: ['can start today'], cons: ['depends on one PC'] }, { id: 'B', label: 'Relay agent', pros: ['no relay PC'], cons: ['policy risk'] }], recommend: 'A', recommendWhy: 'the only option that starts today', reversible: true, chosen: null, note: null, decidedBy: null, decidedAt: null, closedAt: null };
+  const cardsFixture = () => ({
+    'ask:rv1': ownerCardOfReview({ id: 'ask:rv1', taskId: 't1', title: 'Code work for planners', since: '2026-12-21T14:26:08.870Z' }, reviewAsk, '# R\n\n## Conclusion\nCode is built locally.\n\n## Evidence\n- independent review: PASS-WITH-NOTES', undefined, optionTexts),
+    'ask:rv2': ownerCardOfReview({ id: 'ask:rv2', taskId: 't2', title: 'English learning app design', since: '2026-12-21T16:28:00.000Z' }, { ...reviewAsk, id: 'rv2' }, '# Round 4 final report\n\n## Work done\n- contracts', undefined, optionTexts),
+    'ask:sg1': ownerCardOfSpecGap({ id: 'ask:sg1', title: 'Market research', since: '2026-12-21T00:31:00.000Z' }, { id: 'sg1', kind: 'spec_gap', question: 'q', options: ['accept-recommended'], recommend: 'accept-recommended', createdAt: '2026-12-21T00:31:00.000Z', items: [{ path: 'budget', reason: 'risk', recommend: { maxTurns: 40 } }, { path: 'goal', reason: 'missing' }] }),
+    'decision:d1': ownerCardOfDecision('d1', DecisionMeta.parse(decisionMeta)),
+  });
+  const cardItems = () => [
+    item('ask:rv1', { kind: 'review', title: 'Code work for planners', taskId: 't1', origin: { source: 'ask', askId: 'rv1', askKind: 'result_review', ownerKind: null, ownerId: null, question: 'A run finished', options: ['approve', 'changes', 'continue'] } }),
+    item('ask:rv2', { kind: 'review', title: 'English learning app design', taskId: 't2', origin: { source: 'ask', askId: 'rv2', askKind: 'result_review', ownerKind: null, ownerId: null, question: 'A run finished', options: ['approve', 'changes', 'continue'] } }),
+    item('ask:sg1', { kind: 'answer', title: 'Market research', taskId: null, input: { type: 'value' }, origin: { source: 'ask', askId: 'sg1', askKind: 'spec_gap', ownerKind: 'milestone', ownerId: 'P-1/M1', question: 'q', options: ['accept-recommended'] } }),
+    item('decision:d1', { kind: 'decide', title: 'Engine build download', taskId: 't1', origin: { source: 'decision', decisionId: 'd1', by: 'coordinator:x', question: 'How should the engine-build download be opened?', options: [{ id: 'A', label: 'A. Funnel for 7 days' }, { id: 'B', label: 'B. Relay agent' }], recommend: 'A' } }),
+  ];
+
+  it('the list draws the rows of every card as given and the commands that answer it: nothing lost, nothing added', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    fake.ownerCards = { cards: cardsFixture(), notes: [] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    const cards = [...d.querySelectorAll('#page li.card')];
+    expect(cards).toHaveLength(4);
+    const fixture = cardsFixture() as Record<string, OwnerCard>;
+    const idOf = (href: string): string => (href.startsWith('#/decision/') ? 'decision:' : '') + decodeURIComponent(href.replace(/^#\/(todo|decision)\//, ''));
+    for (const c of cards) {
+      const id = idOf(c.querySelector('a.q')!.getAttribute('href')!);
+      const card = fixture[id]!;
+      expect(card, id).toBeDefined();
+      const drawn = [...c.querySelectorAll('.kw-card-row')].map((r) => ({ label: r.querySelector('.kw-card-label')!.textContent, text: r.querySelector('.kw-card-text')?.textContent?.trim() ?? null, list: [...r.querySelectorAll('li')].map((l) => l.textContent) }));
+      expect(drawn, id).toEqual(expectedRows(card));
+      const block = c.textContent ?? '';
+      for (const line of card.answerWith) expect(block, id).toContain(line.replace(/\s+\[button: .*\]$/, ''));
+    }
+    // the review without a conclusion heading shows its Missing row first, as the CLI does
+    expect(fixture['ask:rv2']!.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });
+    expect(cards.find((c) => c.querySelector('a.q')!.getAttribute('href')!.includes('rv2'))!.querySelector('.kw-card-row.bad')!.textContent).toContain('conclusion, evidence');
+    // what the CLI printer prints for a card is in the page text, line for line
+    const pageText = d.getElementById('page')!.textContent!;
+    for (const card of Object.values(fixture)) for (const r of card.rows) { expect(pageText).toContain(r.label); for (const l of r.list ?? []) expect(pageText).toContain(l); if (r.text) expect(pageText).toContain(r.text); }
+    expect(renderOwnerCard(fixture['ask:rv1']!).length).toBeGreaterThan(5);
+  });
+
+  it('an item with no card keeps its one-line text, and a server that cannot give cards shows every item as before', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    fake.ownerCards = { cards: { 'ask:rv1': (cardsFixture() as Record<string, unknown>)['ask:rv1'] }, notes: [] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.querySelectorAll('#page .kw-card')).toHaveLength(1);
+    expect(d.getElementById('page')!.textContent).toContain('A run finished'); // the other review: its origin text
+    const fail = fresh();
+    fail.todoItems = cardItems();
+    fail.ownerCards = 'fail';
+    const dom2 = boot(fail, '#/todo');
+    await signIn(dom2);
+    expect(dom2.window.document.querySelectorAll('#page .kw-card')).toHaveLength(0);
+    expect(dom2.window.document.getElementById('page')!.textContent).toContain('4 open');
+  });
+
+  it('an open decision page draws its card, the buttons and the dismiss form; the answer is still one answerTodo call', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    fake.ownerCards = { cards: cardsFixture(), notes: [] };
+    fake.decisionRow = { id: 'd1', taskId: 't1', kind: 'decision', meta: decisionMeta };
+    const dom = boot(fake, '#/decision/d1');
+    await signIn(dom);
+    await tick(60);
+    const d = dom.window.document;
+    const drawn = rowsOf(d, '#page');
+    expect(drawn).toEqual(expectedRows((cardsFixture() as Record<string, OwnerCard>)['decision:d1']!));
+    expect(d.getElementById('page')!.textContent).toContain('Dismiss');
   });
 
   it('a failed todo read shows no list and no buttons, and the status says the refresh failed', async () => {

@@ -99,6 +99,11 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-todo-actions, .kw-todo-dismiss { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 .kw-todo-actions input, .kw-todo-dismiss input { min-height: 44px; font-size: var(--fs-md); flex: 1 1 12em; }
 .kw-todo-actions .kw-btn, .kw-todo-dismiss .kw-btn { min-height: 44px; }
+.kw-card { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0; }
+.kw-card-row { line-height: 1.5; overflow-wrap: anywhere; }
+.kw-card-row.bad { color: var(--bad); }
+.kw-card-label { margin-right: var(--sp-2); color: var(--muted); font-weight: 600; }
+.kw-card-list { margin: var(--sp-1) 0 0; padding-left: 1.2em; }
 .kw-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: var(--sp-2); }
 .kw-rmgroups { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
 .kw-rmgroup { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); min-width: 0; }

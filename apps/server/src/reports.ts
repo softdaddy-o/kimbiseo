@@ -1,6 +1,7 @@
-import { ContractError } from '@kimbiseo/contracts';
+import { ContractError, DEFAULT_OWNERS } from '@kimbiseo/contracts';
 import type { Handlers, serverContract } from '@kimbiseo/contracts';
-import { awayDocument, parseReportSince, parseSince, progressDocument } from '@kimbiseo/reports';
+import { awayDocument, parseReportSince, parseSince, progressDocument, readOwnerCards } from '@kimbiseo/reports';
+import type { RunReader } from '@kimbiseo/reports';
 import type { ReportSource } from '@kimbiseo/reports';
 
 /**
@@ -31,13 +32,27 @@ export function guardSource(src: ReportSource, log: (what: string, cause: unknow
   return out as unknown as ReportSource;
 }
 
-export function reportHandlers(source: () => ReportSource, now: () => Date = () => new Date()): Pick<Handlers<typeof serverContract>, 'reportProgress' | 'reportAway'> {
+export function reportHandlers(source: () => ReportSource, now: () => Date = () => new Date()): Pick<Handlers<typeof serverContract>, 'reportProgress' | 'reportAway' | 'ownerCards'> {
   const when = (at: string | undefined): { at: string; date: Date } => {
     const iso = at === undefined ? now().toISOString() : parseSince(at);
     if (iso === null) throw new ContractError('at is not an ISO time with a zone');
     return { at: iso, date: new Date(iso) };
   };
   return {
+    async ownerCards() {
+      // The cards of the owner's own items: the same read as `kim todo --full` (readOwnerCards), so the web has no field of its own.
+      const src = source();
+      const notes: Array<{ source: string; message: string }> = [];
+      let items: Awaited<ReturnType<typeof src.ledger.todo>> = [];
+      try {
+        items = await src.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, limit: 1000 });
+      } catch (e) {
+        // The list itself could not be read: no cards, and the page says so (a note), as for every other source.
+        notes.push({ source: 'ledger.todo', message: e instanceof Error ? e.message : String(e) });
+      }
+      const cards = await readOwnerCards(src.ledger, items, (s, message) => notes.push({ source: s, message }), src.sessions as unknown as Partial<RunReader>);
+      return { cards: Object.fromEntries(cards), notes } as never;
+    },
     async reportProgress(req) {
       const { at } = when(req.at);
       return (await progressDocument(source(), { at, ...(req.limit !== undefined ? { limit: req.limit } : {}), ...(req.projects !== undefined ? { projects: req.projects } : {}) })) as never;

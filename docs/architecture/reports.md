@@ -126,6 +126,7 @@ The reports are built by one package, `@kimbiseo/reports` (`packages/core/report
 
 - `server.reportProgress({ at?, limit?, projects? })` answers the document of `kim report progress --json`.
 - `server.reportAway({ at?, since?, limit? })` answers the document of `kim report away --json`. `since` is the text of `--since`; the server resolves it the same way.
+- `server.ownerCards({})` answers `{ cards, notes }`: the owner card (owner-card.md) of each open item of the owner, by item id, built by the code of `kim todo --full`. The web todo page draws its rows; nothing is stored.
 - `at` is the time of the report (default: now). It exists so that a caller can ask for the same report twice; the document is derived at that time and nothing is stored.
 - The server reads its own host (ledger, resources, dispatcher) and measures health itself, so the health part is present when the document comes from a server.
 - The web page `#/report` (progress) and `#/report/away` (while away, with a `since` field) draw the fields of that document and print the command line of the tab ("Same in the CLI"). The text rendering is the command's and is not used by the page.
