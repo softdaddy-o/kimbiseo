@@ -285,6 +285,20 @@ describe('submit', () => {
     }
   });
 
+  it('O2: a result with no conclusion line or evidence is accepted with a warning line in the thread; a complete one adds none', async () => {
+    const h = await boot();
+    const weak = await h.mk();
+    await h.claim(S1, weak);
+    expect(await h.submit(S1, weak, { text: 'done it' })).toMatchObject({ ok: true, state: 'done' });
+    const lines = (await h.l.thread({ taskId: weak, limit: 50 })).filter((e) => e.kind === 'system' && e.text.startsWith('The result lacks'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.text).toContain('conclusion, evidence');
+    const full = await h.mk();
+    await h.claim(S1, full);
+    expect(await h.submit(S1, full, { text: '# Report\n\n## Conclusion\nIt works.\n\n## Evidence\n- https://example.invalid/report' })).toMatchObject({ ok: true, state: 'done' });
+    expect((await h.l.thread({ taskId: full, limit: 50 })).filter((e) => e.text.startsWith('The result lacks'))).toHaveLength(0);
+  });
+
   it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (a judgment wait)', async () => {
     const h = await boot();
     const a = await h.mk();

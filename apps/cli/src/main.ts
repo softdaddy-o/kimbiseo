@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ownerCardOfItem, renderOwnerCard, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -34,7 +34,7 @@ import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
-import { awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import { readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
@@ -164,7 +164,11 @@ function renderTask(s: Snapshot, io: Io): void {
   for (const it of s.attention) {
     if (it.need === 'none') continue;
     io.out(`  ${it.need === 'decide' ? 'your decision' : it.need === 'read' ? 'for you to read' : 'to do'}${it.askId ? ` (question ${it.askId})` : ''}:`);
-    for (const l of it.lines) io.out(`    ${l}`);
+    // The owner card (owner-card.md): the same rows as `kim todo show` and the web; the derived lines stay for a question that has no card.
+    const ask = s.openAsks.find((a) => a.id === it.askId);
+    const card = ask && it.need !== 'read' ? ownerCardOfItem({ id: `ask:${ask.id}`, taskId: task.id, title: task.title, since: ask.createdAt, origin: { source: 'ask', askId: ask.id, askKind: ask.kind, question: ask.question, options: ask.options } }, { optionTexts: it.options.map((x) => ({ id: x.id, label: x.label, consequence: x.consequence })), ask: { id: ask.id, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, createdAt: ask.createdAt, items: ask.items }, resultText: ((): string | null => { const run = runs.find((r) => ask.subject === `result-review:${r.id}`); return run?.result && 'text' in run.result && typeof run.result.text === 'string' ? run.result.text : null; })() }) : null;
+    if (card) for (const l of renderOwnerCard(card, '    ')) io.out(l);
+    else for (const l of it.lines) io.out(`    ${l}`);
   }
   for (const a of s.openAsks) if (!s.attention.some((it) => it.askId === a.id)) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
   for (const r of runs) {
@@ -1773,9 +1777,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--task <n>', 'only the items of one task')
     .option('--overdue', 'only the items whose due time has passed')
     .option('--first', 'only the first item')
+    .option('--full', 'print the owner card of every item under its line (what it is, why now, the options and what each does, the commands to answer)')
     .option('--json', 'print ActionItem[] as JSON and nothing else')
     .description('list the open items of an actor')
-    .action(async (o: { actor: string; project?: string; kind?: string; task?: string; overdue?: boolean; first?: boolean; json?: boolean }) => {
+    .action(async (o: { actor: string; project?: string; kind?: string; task?: string; overdue?: boolean; first?: boolean; full?: boolean; json?: boolean }) => {
       const actor = todoActor(o.actor);
       const kinds = o.kind === undefined ? undefined : o.kind.split(',').map((x) => x.trim()).filter(Boolean);
       const badKind = kinds?.find((k) => !(ACTION_KIND_NAMES as readonly string[]).includes(k));
@@ -1791,8 +1796,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const now = Date.now();
           let items = (await todoItems(b, actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (o.project === undefined || i.projectId === o.project) && (!o.overdue || isOverdue(i, now)));
           if (o.first) items = items.slice(0, 1);
+          const cards = o.full && !o.json ? await readOwnerCards(b.ledger, items, undefined, b.sessions) : undefined;
           emit(io, o.json, items, () => {
-            for (const line of renderTodo(items, actor, now)) io.out(line);
+            for (const line of renderTodo(items, actor, now, cards)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false },
@@ -1820,8 +1826,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
+          // The owner card reads its sources fail-open: a source that cannot be read leaves the card with a `Missing` row, and the item still prints.
+          const card = o.json ? null : (await readOwnerCards(b.ledger, [item], undefined, b.sessions)).get(item.id) ?? null;
           emit(io, o.json, item, () => {
-            for (const line of renderItem(item, Date.now())) io.out(line);
+            for (const line of renderItem(item, Date.now(), card)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false },

@@ -1,5 +1,5 @@
-import { ACTION_KINDS, ACTION_KIND_NAMES } from '@kimbiseo/contracts';
-import type { ActionItem, ActionKind } from '@kimbiseo/contracts';
+import { ACTION_KINDS, ACTION_KIND_NAMES, renderOwnerCard } from '@kimbiseo/contracts';
+import type { ActionItem, ActionKind, OwnerCard } from '@kimbiseo/contracts';
 
 /** `kim todo` (action-items.md 5.1): the text forms of the items. Pure; the command in main.ts reads the ledger and prints these. */
 
@@ -19,7 +19,7 @@ export function itemLine(i: ActionItem, nowMs: number): string {
 }
 
 /** The list grouped by kind in the order of the `ACTION_KINDS` table, overdue first inside a kind (the order of `todoOf` otherwise). */
-export function renderTodo(items: readonly ActionItem[], actor: string, nowMs: number): string[] {
+export function renderTodo(items: readonly ActionItem[], actor: string, nowMs: number, cards?: ReadonlyMap<string, OwnerCard>): string[] {
   const overdue = items.filter((i) => isOverdue(i, nowMs)).length;
   const out = [`${actor} - ${items.length} open${overdue > 0 ? `, ${overdue} overdue` : ''}`];
   if (items.length === 0) return out;
@@ -27,21 +27,22 @@ export function renderTodo(items: readonly ActionItem[], actor: string, nowMs: n
     const rows = items.filter((i) => i.kind === kind);
     if (rows.length === 0) continue;
     rows.sort((a, b) => Number(isOverdue(b, nowMs)) - Number(isOverdue(a, nowMs)));
-    out.push('', `${kind} (${rows.length})  ${ACTION_KINDS[kind].label}`, ...rows.map((i) => itemLine(i, nowMs)));
+    out.push('', `${kind} (${rows.length})  ${ACTION_KINDS[kind].label}`, ...rows.flatMap((i) => [itemLine(i, nowMs), ...(cards?.has(i.id) ? renderOwnerCard(cards.get(i.id) as OwnerCard, '      ') : [])]));
   }
   return out;
 }
 
-/** The detail of one item. */
-export function renderItem(i: ActionItem, nowMs: number): string[] {
+/** The detail of one item. With its owner card the card rows replace the lines of the origin and the options (the card holds them), so `kim todo show` and the web show the same rows. */
+export function renderItem(i: ActionItem, nowMs: number, card?: OwnerCard | null): string[] {
   const out = [`${i.id}  ${i.kind}  ${i.title}`, `for: ${i.actors.join(', ')}`, `since: ${i.since}`];
-  if (i.origin.source === 'ask') out.push(`question: ${i.origin.question}`);
+  if (card) out.push(...renderOwnerCard(card));
+  else if (i.origin.source === 'ask') out.push(`question: ${i.origin.question}`);
   else if (i.origin.source === 'task') out.push(`task: ${i.origin.state}, waits for work by ${i.actors.join(', ')}`);
   else if (i.origin.source === 'request') out.push(`request: ${i.origin.op} ${i.origin.target}, asked by ${i.origin.by} (kim request show ${i.origin.requestId})`);
   else if (i.origin.source === 'decision') out.push(`decision: ${i.origin.question} (asked by ${i.origin.by}; kim decision show ${i.origin.decisionId})`);
   else out.push(`change: ${i.origin.ref}  ${i.origin.description}`);
-  if (i.input.type === 'choice') out.push(`options: ${optionText(i)}`);
-  if (i.input.type === 'value') out.push('input: values (answer with --value <path>=<value> or --accept-recommended)');
+  if (!card && i.input.type === 'choice') out.push(`options: ${optionText(i)}`);
+  if (!card && i.input.type === 'value') out.push('input: values (answer with --value <path>=<value> or --accept-recommended)');
   if (i.targets.length > 0) out.push(`targets: ${i.targets.map((t) => `${t.type}:${t.ref}`).join(' ')}`);
   if (i.dueAt !== null) out.push(`due: ${i.dueAt}${isOverdue(i, nowMs) ? ' (overdue)' : ''}  then: ${i.onDue ?? 'nothing'}${i.defaultOption ? ` ${i.defaultOption}` : ''}`);
   return out;

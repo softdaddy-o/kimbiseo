@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, CAPABILITY_PROTOCOL, abilitiesMissing, abilitiesOf, narrowestCovering, profileAbilities, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, CAPABILITY_PROTOCOL, resultReportFlaws, abilitiesMissing, abilitiesOf, narrowestCovering, profileAbilities, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Ability } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
@@ -2191,6 +2191,17 @@ ${history.text}` : basePrompt;
       const after = (await ledger.get({ id: task.id })) as TaskView;
       const applied = didApply || (await wasApplied(task.id, run.id));
       const grants = applied ? await claimGrants(task.id, run, !req.keepGrants) : undefined;
+      // O2 (owner-card.md 4): a result without a conclusion line or evidence is accepted and gets a warning line in the thread (fail-open: the task must not stall at the end of a long run).
+      if (applied && req.outcome === 'result' && !reviewing && req.resultKind !== 'progress') {
+        const flaws = resultReportFlaws(text);
+        if (flaws.length > 0) {
+          try {
+            await ledger.addThread({ commandId: `weak:${run.id}`, taskId: task.id, by: ACTOR, kind: 'system', text: stepText('result-report-weak', { subject: flaws.join(', ') }) });
+          } catch {
+            // The warning is a convenience; the owner card still shows what is missing.
+          }
+        }
+      }
       return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev, ...(grants ? { grants } : {}) };
     },
 

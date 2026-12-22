@@ -44,7 +44,17 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     expect(JSON.parse(all.stdout)).toHaveLength(1); // the owner may read every actor's items
     expect((await kim(h, ['todo', '--project', 'no-such-project', '--json'])).stdout.trim()).toBe('[]'); // this item belongs to no project
     expect((await kim(h, ['todo', '--kind', 'nonsense'])).code).toBe(2);
-    expect((await kim(h, ['todo', 'show', `ask:${askId}`])).stdout).toContain('options: [a] [b*]');
+    // The owner card (owner-card.md): `show` prints its rows and the commands, and `--full` prints the same card under each line of the list.
+    const shown = (await kim(h, ['todo', 'show', `ask:${askId}`])).stdout;
+    expect(shown).toContain('To decide: Which way?');
+    expect(shown).toMatch(/Options:\n\s+- a {2}then: The task becomes ready to run\.\n\s+- b {2}then:/);
+    expect(shown).toContain('Recommended: b');
+    expect(shown).toContain(`b  kim todo answer ask:${askId} b   [button: b]`);
+    const full = (await kim(h, ['todo', '--full'])).stdout;
+    expect(full).toContain(`ask:${askId}`);
+    expect(full).toContain('      To decide: Which way?');
+    expect(full).toContain('      Answer with:');
+    expect((await kim(h, ['todo'])).stdout).not.toContain('Answer with:');
     const bad = await kim(h, ['todo', 'answer', `ask:${askId}`, 'z']);
     expect(bad.code).toBe(2);
     expect(bad.stderr).toMatch(/invalid-choice/);

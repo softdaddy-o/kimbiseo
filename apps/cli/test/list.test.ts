@@ -66,9 +66,12 @@ describe('kim list', () => {
     const newest = JSON.parse((await kim(h, ['ls', '--json', '--limit', '1'])).stdout);
     expect(newest.tasks.map((x: { id: string }) => x.id)).toEqual([b]);
     expect(shown.stdout).toMatch(/your decision \(question \w+\):/);
-    expect(shown.stdout).toContain('Do you accept this result?');
-    expect(shown.stdout).toMatch(/approve: Finish as is\. The task becomes done\. \(recommended\)/);
-    expect(shown.stdout).toMatch(/changes: Give feedback\. The task becomes ready to run\./);
+    // The owner card (owner-card.md): the words of each option come from the workflow, the card adds the result rows and the commands.
+    expect(shown.stdout).toMatch(/Missing: (result|conclusion)/); // the seeded run has no report text
+    expect(shown.stdout).toMatch(/approve\. Finish as is {2}then: The task becomes done\./);
+    expect(shown.stdout).toMatch(/changes\. Give feedback {2}then: The task becomes ready to run\./);
+    expect(shown.stdout).toContain('Recommended: approve');
+    expect(shown.stdout).toMatch(/approve {2}kim todo answer ask:\w+ approve {3}\[button: Finish as is\]/);
   });
 });
 

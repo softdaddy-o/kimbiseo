@@ -56,7 +56,7 @@ Limits: `whyNow` 200, `waitCost` 200, `undo` 200, `effect` 160, `evidence[].labe
 ## 3. Where the fields are stored (no new table)
 
 - Decision: `DecisionMeta` gains `whyNow`, `waitCost`, `undo`, `evidence`, `noEvidence`, `options[].effect`, all with default `null` or empty so that old rows parse (`z.object` with defaults; the row hash is unchanged for old rows).
-- Review: the card reads the result report that the run submitted (`result` artifact). Nothing new is stored. `kim submit` warns when the result text has no conclusion line (`## Conclusion`, or the Korean heading of the same meaning), no evidence link, or longer than the limit; the warning is written to the task thread.
+- Review: the card reads the result text of the run that the question names (the ask `subject` is `result-review:<runId>`; `sessions.get` gives the text). Nothing new is stored. The words of each option (label, what it does) come from the workflow through `ledger.attention`, the one source of those words; the card holds no sentence of its own for them. `kim submit` warns when the result text has no conclusion line (`## Conclusion`, or the Korean heading of the same meaning), no evidence link, or longer than the limit; the warning is written to the task thread.
 - Review card (`kind = review`), exactly four statements: the result conclusion in one line (the first line under the `## Conclusion` heading of the result report), what `approve` does (the task is closed as done), what `changes` does (the task goes back to work with your text), and where the evidence is (report ref and artifacts). A result with no conclusion line shows `Missing: conclusion`.
 - Spec gap card (`kind = spec`): one block per open specification item with its question, its options and the recommended answer; `answerWith` gives one command per item.
 - Ask kinds `user_action`, `spec_gap`, `notice`: fields come from the ask row and the specification items; `spec_gap` lists its open items (a missing list is a defect of the card, not of the ask).
@@ -87,6 +87,18 @@ Limits: `whyNow` 200, `waitCost` 200, `undo` 200, `effect` 160, `evidence[].labe
 - `kim submit` warns on a result without a conclusion line or evidence; a test asserts the task is still submitted (fail-open) and the thread has the warning.
 
 - Each printer (`away`, `todo`, `decision show`, `show`) is tested against real items: the open #2212 decision (01MACQH5P50WYXMN1Z9WRYEG8B) and the reviews of #2180 and #2206 (their asks are copied into fixtures with the ids kept), and the test asserts the rows and the `missing` row for each.
+
+## 6b. Where the card is read (unit 2, done)
+
+| Surface | Reads | Prints |
+|---|---|---|
+| `kim decision show <id>` | the decision meta | the card rows, then how it ended or the link |
+| `kim todo show <item>` | `readOwnerCards` (decision meta, open asks, `ledger.attention`, the run result) | the card rows in place of the origin lines |
+| `kim todo --full` | the same | each item line with its card under it; without `--full` the list stays one line per item |
+| `kim show <task>` | the snapshot it already reads | the card of each open owner question in place of the derived lines |
+| `kim report away` | `readOwnerCards` after the base read | the card under each item of decide, act and review; `owner.*.rows[].card` in the JSON |
+
+A source that cannot be read adds a note (`ledger.asks`, `ledger.attention`, `sessions.get`) and the card shows `Missing: result`; the report is not partial because of it. `readOwnerCards` (reports) is the one reader; `ownerCardOfItem` (contracts) is the one place that picks the card by origin and kind.
 
 ## 7. Order
 

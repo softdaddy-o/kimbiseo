@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DecisionMeta } from '@kimbiseo/contracts';
+import { DecisionMeta, ownerCardOfDecision, renderOwnerCard } from '@kimbiseo/contracts';
 
 /** `kim decision ...` (decision-requests.md 6): the text forms of a decision and the next step of each refusal. Pure; the commands in main.ts read the ledger and print these. */
 
@@ -55,20 +55,15 @@ export function decisionLine(r: Row): string {
   return `  ${r.id}  ${v.state}${v.chosen ? ` ${v.chosen}` : ''}  ${v.question}  by ${v.by}  task #${r.taskId}  ${when(r.registeredAt)}`;
 }
 
-/** The detail of one decision: the question, the context, every option with its pros and cons, the recommendation and how it ended. */
+/** The detail of one decision: the owner card (its rows are the ones the web draws), then how it ended or how to answer it. A closed decision has no answer lines. */
 export function renderDecision(r: Row, base?: string): string[] {
   const m = DecisionMeta.safeParse(r.meta);
   if (!m.success) return [`${r.id}  (unreadable decision)`];
   const v = m.data;
-  const out = [`${r.id}  ${v.state}  ${v.question}`, `by: ${v.by}`, `task: #${r.taskId}`, `filed: ${r.registeredAt}`, `reversible: ${v.reversible ? 'yes' : 'no'}`, `context: ${v.context}`, 'options:'];
-  for (const o of v.options) {
-    out.push(`  ${o.id}${o.id === v.recommend ? '*' : ' '} ${o.label}`);
-    for (const p of o.pros) out.push(`      + ${p}`);
-    for (const c of o.cons) out.push(`      - ${c}`);
-  }
-  if (v.recommend !== null) out.push(`recommended: ${v.recommend} - ${v.recommendWhy}`);
+  const card = ownerCardOfDecision(r.id, v);
+  const out = [`${r.id}  ${v.state}  ${v.question}`, `by: ${v.by}`, `task: #${r.taskId}`, `filed: ${r.registeredAt}`, ...renderOwnerCard(v.state === 'open' ? card : { ...card, answerWith: [] })];
   if (v.state === 'decided') out.push(`decided: ${v.chosen} by ${v.decidedBy} at ${v.decidedAt}${v.note ? `: ${v.note}` : ''}`);
   if (v.state === 'withdrawn') out.push(`${v.closedBy !== null && v.closedBy !== v.by ? 'dismissed' : 'withdrawn'} at ${v.closedAt}${v.closedBy ? ' by ' + v.closedBy : ''}${v.closeReason ? ': ' + v.closeReason : ''}`);
-  if (v.state === 'open') out.push(`link: ${decisionLink(r.id, base)}`, `decide: kim decision decide ${r.id} <option>   (or --accept-recommended)`);
+  if (v.state === 'open') out.push(`link: ${decisionLink(r.id, base)}`);
   return out;
 }

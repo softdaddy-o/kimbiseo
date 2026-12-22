@@ -1,9 +1,13 @@
-import { DEFAULT_OWNERS, actionKindOfAsk, leaseDueAt, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf, actorOfRun } from '@kimbiseo/contracts';
-import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, renderOwnerCard, actionKindOfAsk, leaseDueAt, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf, actorOfRun } from '@kimbiseo/contracts';
+import type { ActionItem, OwnerCard, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import { occupancyOf } from './occupancy.js';
+import { readOwnerCards } from './cards.js';
+import type { RunReader } from './cards.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
+export { readOwnerCards } from './cards.js';
+export type { CardReader, RunReader } from './cards.js';
 export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
 export type { AttachReq, AttachResult, ReadResult, ReportFormat } from './attached.js';
 import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
@@ -25,7 +29,7 @@ import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, Healt
 type LedgerClient = ContractClient<typeof ledgerContract>;
 
 export interface ReportSource {
-  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'todo' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
+  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'todo' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts' | 'attention'>;
   sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
   dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'changeLink' | 'placement'>;
@@ -111,6 +115,8 @@ export interface SubmitRow {
   title: string;
   registeredAt: string;
   new?: boolean;
+  /** The owner card of the change list (absent when the sources could not be read). */
+  card?: OwnerCard;
 }
 export interface AskRow {
   askId: string;
@@ -123,6 +129,8 @@ export interface AskRow {
   options: string[];
   createdAt: string;
   new?: boolean;
+  /** The owner card of the item (owner-card.md): the rows the owner needs to act; absent when the sources could not be read. */
+  card?: OwnerCard;
 }
 /** Each category is absent when its source could not be read. */
 export interface OwnerTurn {
@@ -229,6 +237,8 @@ interface BaseData {
   machines?: MachineView[];
   /** The signals of module `machines` of the health report (the measured disks); absent when no report could be read. */
   disks?: HealthScoreSignal[];
+  /** The owner card of each item of `todo`, by item id (read for the away report; absent when not read). */
+  cards?: Map<string, OwnerCard>;
 }
 export interface ProgressData extends BaseData, OverviewData {
   /** Thread entries of the last 24 hours. */
@@ -425,6 +435,8 @@ export async function collectAway(src: ReportSource, opts: { at: string; since?:
   if (doneCutAt !== null && ms(doneCutAt) >= sinceMs) failures.push({ source: 'ledger.tasks', message: `${PAGE} or more tasks are done and the oldest one read is inside the window; some finished work may be missing` });
 
   const dispatcher = await attempt(failures, 'dispatcher', () => src.dispatcher.status({}));
+  // The owner cards are an addition to the lists: a source of them that cannot be read is a note, and the card says what is missing.
+  const cards = base.todo ? await readOwnerCards(src.ledger, base.todo, (source, message) => notes.push({ source, message }), src.sessions as unknown as Partial<RunReader>) : undefined;
   let health: HealthReport | null | undefined = null;
   if (src.health) health = await attempt(failures, 'health', () => src.health!.report({}));
   else notes.push({ source: 'health', message: 'the health report needs a server (kim server start, or --http <url>); the problems section is not available' });
@@ -440,7 +452,7 @@ export async function collectAway(src: ReportSource, opts: { at: string; since?:
       return m;
     });
   }
-  return { ...base, failures, notes, ...(health ? { disks: health.modules.machines?.signals ?? [] } : {}), lastInput, optionSince, ...(thread ? { thread } : {}), ...(dispatcher ? { dispatcher } : {}), ...(health !== undefined ? { health } : {}), ...(details ? { details } : {}) };
+  return { ...base, ...(cards ? { cards } : {}), failures, notes, ...(health ? { disks: health.modules.machines?.signals ?? [] } : {}), lastInput, optionSince, ...(thread ? { thread } : {}), ...(dispatcher ? { dispatcher } : {}), ...(health !== undefined ? { health } : {}), ...(details ? { details } : {}) };
 }
 
 // ---- builders --------------------------------------------------------------------------------------------------------------
@@ -482,13 +494,16 @@ export function buildOwner(data: BaseData, limit: number, isNew: ((time: string)
   const askRows = (list_: ActionItem[]): AskRow[] =>
     list_.flatMap((i): AskRow[] => {
       const o = i.origin;
-      if (o.source === 'ask') return [mark<AskRow>({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }, i.since)];
-      if (o.source === 'decision') return [mark<AskRow>({ askId: o.decisionId, taskId: i.taskId, ownerKind: null, ownerId: null, title: i.title, kind: 'decision', question: o.question, options: o.options.map((x) => x.label), createdAt: i.since }, i.since)];
+      const card = data.cards?.get(i.id);
+      const withCard = (r: AskRow): AskRow => (card ? { ...r, card } : r);
+      if (o.source === 'ask') return [mark<AskRow>(withCard({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }), i.since)];
+      if (o.source === 'decision') return [mark<AskRow>(withCard({ askId: o.decisionId, taskId: i.taskId, ownerKind: null, ownerId: null, title: i.title, kind: 'decision', question: o.question, options: o.options.map((x) => x.label), createdAt: i.since }), i.since)];
       return [];
     });
   out.submit = list(buckets.submit.map((i) => {
     const o = i.origin as Extract<ActionItem['origin'], { source: 'change' }>;
-    return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt }, o.registeredAt);
+    const card = data.cards?.get(i.id);
+    return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt, ...(card ? { card } : {}) }, o.registeredAt);
   }), limit);
   out.decide = list(askRows(buckets.decide), limit);
   out.act = list(askRows(buckets.act), limit);
@@ -886,13 +901,19 @@ const head = (doc: DocCommon, title: string): string[] => {
 const askLine = (a: AskRow): string => `${a.new ? '[new] ' : ''}${a.askId} ${a.kind} - ${oneLine(a.title, 50)}: ${oneLine(a.question, 90)}${a.options.length ? ` [${a.options.map((o) => oneLine(o, 20)).join(' | ')}]` : ''}`;
 const submitLine = (s: SubmitRow): string => `${s.new ? '[new] ' : ''}${s.ref} (${formatTaskId(s.taskId)}) ${oneLine(s.description, 90)}`;
 
+/** The line of a change list and, under it, its card. */
+const submitBlock = (s: SubmitRow): string => (s.card ? [submitLine(s), ...renderOwnerCard(s.card, '    ')].join('\n  ') : submitLine(s));
+
+/** The line of a question and, under it, its owner card: the rows the owner needs to act (the web draws the same rows). */
+const askBlock = (a: AskRow): string => (a.card ? [askLine(a), ...renderOwnerCard(a.card, '    ')].join('\n  ') : askLine(a));
+
 function ownerLines(o: OwnerTurn): string[] {
   return [
     'Waits on the owner',
-    ...listLines('change lists to submit', o.submit, submitLine, '  '),
-    ...listLines('to decide', o.decide, askLine, '  '),
-    ...listLines('to do', o.act, askLine, '  '),
-    ...listLines('to review', o.review, askLine, '  '),
+    ...listLines('change lists to submit', o.submit, submitBlock, '  '),
+    ...listLines('to decide', o.decide, askBlock, '  '),
+    ...listLines('to do', o.act, askBlock, '  '),
+    ...listLines('to review', o.review, askBlock, '  '),
   ];
 }
 
