@@ -106,6 +106,8 @@ interface World {
   unitOwnersError?: boolean;
   /** `reserveRun` takes the task's units away (and, with `'error'`, makes the ledger unreadable): the task gave a unit up while the run was being recorded. */
   unitsChangeOnReserve?: 'drop' | 'error';
+  /** Every transition request that reached the scripted ledger, in order. */
+  transitions?: Array<{ event: string; evidence: Record<string, unknown> }>;
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -167,6 +169,7 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {
       log(`transition ${req.event} ${req.commandId}`);
+      (w.transitions ??= []).push({ event: req.event, evidence: (req as { evidence?: Record<string, unknown> }).evidence ?? {} });
       if (w.refuseEvent && w.refuseEvent.event === req.event) return { ok: false, reason: w.refuseEvent.reason, state: null, rev: null };
       if (w.failNextTransition) {
         w.failNextTransition = false;
@@ -1620,5 +1623,70 @@ describe('wake: V27 is retired (held-and-waiting.md)', () => {
     const d = await build(w);
     await d.tick();
     expect(w.calls.filter((c) => c.startsWith('transition wake'))).toEqual([]);
+  });
+});
+
+// Abilities (abilities.md): the profile is chosen by what the task needs, and a run that lacks a tool never becomes a result for review.
+describe('abilities: the start gate and the capability claim', () => {
+  const READ = ['Read', 'Grep', 'Glob'];
+  const small = { model: 'm', timeoutSec: 5, prefer: ['fake'], context: { tools: READ } };
+  const smallShell = { model: 'm', timeoutSec: 5, prefer: ['fake'], context: { tools: [...READ, 'Bash'] } };
+  const fakeProvider = [{ id: 'fake', capabilities: { structuredOutput: 'none', context: ['tools'] } }];
+  const needing = (abilities: string[], over: Partial<TaskView> = {}) => task({ body: { prompt: 'job', abilities }, ...over });
+
+  it('starts a task that needs the shell on the narrowest profile of its tier that has it, not on the tier profile', async () => {
+    const w = world({ tasks: [needing(['shell', 'kim'])], runs: [] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-shell': smallShell } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small-shell' });
+  });
+
+  it('a task that needs nothing keeps the profile of its tier even when a wider profile exists', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-shell': smallShell } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small' });
+  });
+
+  it('does not start a task whose need no profile of its tier gives; the round says why, the thread says it once, and the queue row is the alert', async () => {
+    const w = world({ tasks: [needing(['shell'])], runs: [] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small } });
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/no-capable-profile: shell/);
+    await d.tick();
+    expect(w.calls.filter((c) => c.startsWith('thread nocap:')).length).toBe(1);
+  });
+
+  it('a profile that the task is pinned to is never swapped: a pin that lacks the need does not start the task', async () => {
+    const w = world({ tasks: [needing(['shell'], { assignees: ['kimbiseo:worker-small'] } as never)], runs: [] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-shell': smallShell } });
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/profile-lacks-abilities: shell/);
+  });
+
+  it('a run whose profile lacked what it names ends as a hand-back to the covering profile, in one step with the assignee pin', async () => {
+    const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [ended({ result: { summary: 'no shell', text: 'no shell here', artifact: null, ack: 'auto', kind: 'done', abilities: ['shell'] } as never })] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-shell': smallShell } });
+    await d.tick();
+    const t = (w.transitions ?? []).find((x) => x.event.startsWith('run-end'));
+    expect(t).toMatchObject({ event: 'run-end:next', evidence: { assignTo: { assignees: ['kimbiseo:worker-small-shell'] } } });
+  });
+
+  it('with no covering profile the run fails without a retry (a judgment wait), never as a result for review', async () => {
+    const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [ended({ result: { summary: 'x', text: 'no shell', artifact: null, ack: 'auto', kind: 'done', abilities: ['shell'] } as never })] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small } });
+    await d.tick();
+    const t = (w.transitions ?? []).find((x) => x.event.startsWith('run-end'));
+    expect(t).toMatchObject({ event: 'run-end:fail', evidence: { retryable: false, reason: 'tool' } });
+  });
+
+  it('a claim that the run profile cannot explain (it had the shell) is an ordinary result, so a task never loops between profiles', async () => {
+    const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [ended({ profile: 'worker-small-shell', result: { summary: 'x', text: 'x', artifact: null, ack: 'auto', kind: 'done', abilities: ['shell'] } as never })] });
+    const d = await build(w, 3, { providers: () => fakeProvider, profiles: { 'worker-small': small, 'worker-small-shell': smallShell } });
+    await d.tick();
+    const t = (w.transitions ?? []).find((x) => x.event.startsWith('run-end'));
+    expect(t?.event).toBe('run-end:result');
   });
 });

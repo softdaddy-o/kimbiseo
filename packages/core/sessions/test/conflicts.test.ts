@@ -219,6 +219,16 @@ describe('a run that claims a conflict', () => {
     expect((done.result as { detail: string }).detail).toContain('conflict-unconfirmed');
   });
 
+  it('a capability claim ends as a result that carries the missing abilities, for the dispatcher to read; a claim that does not fit is invalid and retried', async () => {
+    const run = await reserve('[nocap] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    const done = await until(run.id, finished);
+    expect(done).toMatchObject({ outcome: 'result', result: { abilities: ['shell', 'jk'], summary: 'cannot run jk' } });
+    const bad = await reserve('[nocap=bad] hi');
+    await sessions.start({ commandId: 's2', runId: bad.id });
+    expect(await until(bad.id, finished)).toMatchObject({ outcome: 'invalid', result: { retryable: true } });
+  });
+
   it('a plugin without inspect cannot confirm: the claim is unconfirmed', async () => {
     behaviour.withInspect = false;
     const run = await reserve('[claim] hi');

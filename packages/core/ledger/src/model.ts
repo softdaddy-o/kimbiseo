@@ -3,7 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
+import { ABILITIES, AbilitySchema, StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
 import { actorMatches, actorOfCaller, Assignees, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent, WorkflowActorClass } from '@kimbiseo/contracts';
@@ -631,7 +631,9 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   wake: z.object({ wakeAt: iso }).passthrough(),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
   'set-title': z.object({ title: z.string().trim().min(1).max(200).regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/), reason: z.string().trim().max(500).default(''), expect: z.string().optional() }),
-  'set-body': z.object({ description: z.string().max(20000).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]*$/), expect: z.string().optional(), reason: z.string().trim().max(500).default('') }),
+  'set-body': z
+    .object({ description: z.string().max(20000).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]*$/).optional(), abilities: z.array(AbilitySchema).max(ABILITIES.length).optional(), expect: z.string().optional(), reason: z.string().trim().max(500).default('') })
+    .refine((e) => e.description !== undefined || e.abilities !== undefined, { message: 'set-body needs a description or abilities' }),
 };
 
 /** The options of an escalated-wait question (09 5.2 `escalate_user`). */

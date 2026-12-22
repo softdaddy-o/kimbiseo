@@ -1474,7 +1474,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     setTitle: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-title', rev: 0, actor: req.actor, evidence: { title: req.title, ...(req.reason !== undefined ? { reason: req.reason } : {}), ...(req.expect !== undefined ? { expect: req.expect } : {}) } }) as never,
 
-    setBody: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-body', rev: 0, actor: req.actor, evidence: { description: req.description, ...(req.expect !== undefined ? { expect: req.expect } : {}), ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
+    setBody: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-body', rev: 0, actor: req.actor, evidence: { ...(req.description !== undefined ? { description: req.description } : {}), ...(req.abilities !== undefined ? { abilities: req.abilities } : {}), ...(req.expect !== undefined ? { expect: req.expect } : {}), ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
 
     setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
 

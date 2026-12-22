@@ -54,7 +54,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
  * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
  * text of the key. A text the person or a run supplied is not one of these and is stored as given.
  */
-export type StepKey = 'task-unplaced' | 'result-accepted-continue' | 'body-changed' | 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'assignees-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'unit-not-registered' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded' | 'repair-held-for-owner' | 'audit-finding';
+export type StepKey = 'abilities-changed' | 'task-no-capable-profile' | 'capability-handed-back' | 'task-unplaced' | 'result-accepted-continue' | 'body-changed' | 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'assignees-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'unit-not-registered' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded' | 'repair-held-for-owner' | 'audit-finding';
 export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
   const why = facts.reason ? `: ${facts.reason}` : '';
   switch (key) {
@@ -104,6 +104,12 @@ export function stepText(key: StepKey, facts: { subject?: string; answer?: strin
       return `priority ${facts.from} -> ${facts.to}: ${facts.reason ?? ''}`;
     case 'title-changed':
       return `title "${facts.from}" -> "${facts.to}"${why}`;
+    case 'abilities-changed':
+      return `abilities ${facts.from ?? 'none'} -> ${facts.to ?? 'none'}${why}`;
+    case 'task-no-capable-profile':
+      return `No profile of the tier ${facts.ref ?? ''} gives the abilities this task needs (${facts.subject ?? ''}): add a profile that does (a file in config/profiles with the tools, and the guards you want), or change what the task needs.`;
+    case 'capability-handed-back':
+      return `The run had no tool for this task (${facts.subject ?? ''}). The task goes back to ready for the profile ${facts.ref ?? ''}${facts.note ? `: ${facts.note}` : ''}.`;
     case 'body-changed':
       return `description changed (${String(facts.from ?? '').length} -> ${String(facts.to ?? '').length} characters)${why}`;
     case 'assignees-changed':

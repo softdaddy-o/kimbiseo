@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, CAPABILITY_PROTOCOL, abilitiesMissing, abilitiesOf, narrowestCovering, profileAbilities, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import type { Ability } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
@@ -384,7 +385,21 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
     let event: 'run-end:conflict' | 'run-end:result' | 'run-end:wait' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
     let evidence: Record<string, unknown>;
-    if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
+    // A run that said it lacked a tool (abilities.md) is not a result for review. When its profile really lacked what it names, the task goes back to ready for the narrowest profile of its tier
+    // that covers it (the assignee pin names it, in the same step); when no profile does, the run fails without a retry and the task goes to a judgment wait. A claim that the profile can explain nothing about is an ordinary result.
+    const claimed: Ability[] = run.status === 'ended' && run.outcome === 'result' && run.result && 'abilities' in run.result && Array.isArray(run.result.abilities) ? (run.result.abilities as Ability[]) : [];
+    const lacked = claimed.length > 0 ? abilitiesMissing(profilesProviding(run.profile), claimed) : [];
+    if (lacked.length > 0) {
+      const cover = coveringProfile(task, [...new Set([...abilitiesOf(task.body), ...claimed])] as Ability[]);
+      const said = run.result && 'text' in run.result ? run.result.text : '';
+      if (cover) {
+        event = 'run-end:next';
+        evidence = { ...evidenceBase, next: { text: stepText('capability-handed-back', { subject: lacked.join(', '), ref: cover, ...(said ? { note: said.slice(0, 300) } : {}) }) }, assignTo: { assignees: [`kimbiseo:${cover}`] } };
+      } else {
+        event = 'run-end:fail';
+        evidence = { ...evidenceBase, retryable: false, reason: 'tool', detail: `no profile of the tier ${task.tier} gives ${lacked.join(', ')}: ${said.slice(0, 300)}` };
+      }
+    } else if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
       // The ledger wants the result as an artifact (09 5.3 V5/V6). The first slice records the run's summary as one.
       const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary, kind: 'kind' in run.result ? run.result.kind : 'done' } });
@@ -627,6 +642,22 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
+  /** The profile family of a task: the profile of its tier, and the `<profile>-<variant>` and `<profile>@<project>` files beside it (abilities.md). */
+  const entryProfileOf = (task: TaskView): string | undefined => (task.project && opts.placement ? workspaceEntryFor(opts.placement.machines.machines[opts.placement.machineId]?.workspaces ?? {}, task.project)?.profile : undefined);
+  const profilesProviding = (name: string): Ability[] => (opts.profiles[name] ? profileAbilities(opts.profiles[name]!) : []);
+  /** The narrowest profile of the family of the task that covers `need` (a project-specific one first); null when none does. */
+  function coveringProfile(task: TaskView, need: readonly Ability[]): string | null {
+    const tierProfile = tierProfiles[task.tier] ?? 'worker-small';
+    const entry = entryProfileOf(task);
+    const family = (name: string): boolean => {
+      const base = name.split('@')[0]!;
+      const suffix = name.includes('@') ? name.slice(name.indexOf('@') + 1) : null;
+      return (base === tierProfile || base.startsWith(`${tierProfile}-`)) && (suffix === null || suffix === (task.project ?? null) || suffix === (entry ?? null));
+    };
+    const cands = Object.keys(opts.profiles).filter(family).map((name) => ({ name, abilities: profilesProviding(name) }));
+    return (narrowestCovering(cands.filter((c) => c.name.includes('@')), need) ?? narrowestCovering(cands, need))?.name ?? null;
+  }
+
   /** How long a task has been `ready`, from the time of its last ledger change. */
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
@@ -724,7 +755,36 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // A pin (`kimbiseo:<profile>`) names the profile outright; `kimbiseo:auto` keeps the choice above (assignee-model.md decision 5).
       const pinned = autonomousOf(task, task.project ? projects.get(task.project) : null);
       const pinName = pinned !== null && pinned !== 'kimbiseo:auto' ? pinned.slice('kimbiseo:'.length) : null;
-      const profileName = pinName ?? autoProfile;
+      // What the task needs decides the profile, not the tier alone (abilities.md): the profile of the tier is kept when it covers the need, else the narrowest profile of the same tier that does;
+      // when none does, the task does not start and the owner's side sees why in the same round (health `dispatcher.unplaced`, the thread note).
+      const need = abilitiesOf(task.body);
+      let profileName = pinName ?? autoProfile;
+      if (need.length > 0) {
+        const lacks = abilitiesMissing(profilesProviding(profileName), need);
+        if (lacks.length > 0) {
+          const pick = pinName !== null ? null : coveringProfile(task, need);
+          if (pick) {
+            await trace({ kind: 'decision', name: 'dispatcher.profile.chosen_by_need', taskId: task.id, reason: 'profile-lacks-abilities', inputs: { from: profileName, to: pick, need, lacks }, outcome: 'switched' });
+            profileName = pick;
+          } else {
+            const reason = pinName !== null ? 'profile-lacks-abilities' : 'no-capable-profile';
+            countSkip(reason);
+            stalled = `${reason}: ${lacks.join(', ')} for profile ${profileName}`;
+            const key = `${task.id}|${reason}|${profileName}|${lacks.join(',')}|${Object.keys(opts.profiles).sort().join(',')}`;
+            if (!noted.has(key)) {
+              noted.add(key);
+              await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason, inputs: { profile: profileName, need, lacks, waitedMs: readyMs(task) }, outcome: 'skipped' });
+              try {
+                await ledger.addThread({ commandId: `nocap:${key}`.slice(0, 200), taskId: task.id, by: ACTOR, kind: 'system', text: stepText('task-no-capable-profile', { subject: lacks.join(', '), ref: task.tier }) });
+              } catch {
+                // The note is a convenience; the health signal and the queue still report it.
+              }
+            }
+            passOver(task.id, reason, stalled);
+            continue;
+          }
+        }
+      }
       const profile = opts.profiles[profileName];
       if (!profile) {
         countSkip('no-profile');
@@ -881,9 +941,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
       // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
       const history = await taskHistory(task.id, profile.startBudget);
-      const prompt = history.text ? `${basePrompt}
+      const promptBase = history.text ? `${basePrompt}
 
 ${history.text}` : basePrompt;
+      // Every worker run ends with the way to say a tool is missing (abilities.md): the claim is read by code, so a gap never becomes a result for review.
+      const prompt = profile.role === 'judgment' ? promptBase : `${promptBase}\n\n${CAPABILITY_PROTOCOL}`;
       // The units the task owns on this machine and project go with the run, for a plugin that honours them (vcs-conflicts.md 5): `prepare` opens the run inside them, and a conflict is attributed to this run.
       if (workspace && opts.workspaces?.conflictsOf?.(workspace.plugin)?.adopt === true) {
         const units = await ownedUnitsOf(task.id, machine, workspace.project);

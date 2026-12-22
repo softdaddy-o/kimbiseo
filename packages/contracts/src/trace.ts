@@ -11,6 +11,7 @@ export const TRACE_NAMES = [
   'ledger.transition.applied',
   'ledger.transition.rejected',
   'ledger.judgment_action.rejected',
+  'dispatcher.profile.chosen_by_need',
   'dispatcher.candidate.selected',
   'dispatcher.candidate.skipped',
   'dispatcher.run.start_failed',

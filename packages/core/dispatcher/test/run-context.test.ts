@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
-import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { CAPABILITY_PROTOCOL, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage } from '@kimbiseo/sdk/testing';
 import { buildTaskContext, contextCap, createDispatcher } from '@kimbiseo/dispatcher';
 
@@ -78,6 +78,9 @@ describe('buildTaskContext', () => {
     expect(r.meta.bytes).toBeLessThanOrEqual(r.meta.cap);
   });
 });
+
+// Every worker run ends with the way to say a tool is missing (abilities.md); these tests are about the task text and its history, so the line is taken off.
+const bare = (prompt: string | undefined): string => (prompt ?? '').replace(`\n\n${CAPABILITY_PROTOCOL}`, '');
 
 describe('dispatcher run prompt', () => {
   let storage: Storage;
@@ -160,7 +163,7 @@ describe('dispatcher run prompt', () => {
 
   it('gives a task with no thread and no file the same prompt as before, with no context record', async () => {
     const { spec } = await start({ thread: [], files: [] });
-    expect(spec?.prompt).toBe('continue the export fix');
+    expect(bare(spec?.prompt)).toBe('continue the export fix');
     expect(spec?.taskContext).toBeUndefined();
   });
 
@@ -170,7 +173,7 @@ describe('dispatcher run prompt', () => {
     const tc = spec?.taskContext as { bytes: number; cap: number };
     expect(tc.bytes).toBeLessThanOrEqual(tc.cap);
     expect(tc.cap).toBeLessThanOrEqual(800);
-    expect(Buffer.byteLength(spec?.prompt ?? '') - Buffer.byteLength('continue the export fix\n\n')).toBe(tc.bytes);
+    expect(Buffer.byteLength(bare(spec?.prompt)) - Buffer.byteLength('continue the export fix\n\n')).toBe(tc.bytes);
   });
 
   it('uses the project profile `<tier profile>@<project>` only when that profile exists', async () => {
@@ -182,11 +185,11 @@ describe('dispatcher run prompt', () => {
 
   it('starts the run with the prompt alone when the history cannot be read', async () => {
     const { spec } = await start({ thread: [entry(0)], files: [], ledgerThrows: true });
-    expect(spec?.prompt).toBe('continue the export fix');
+    expect(bare(spec?.prompt)).toBe('continue the export fix');
   });
 
   it('turns the block off with contextEntries 0', async () => {
     const { spec } = await start({ thread: [entry(0)], files: [], extra: { contextEntries: 0 } });
-    expect(spec?.prompt).toBe('continue the export fix');
+    expect(bare(spec?.prompt)).toBe('continue the export fix');
   });
 });

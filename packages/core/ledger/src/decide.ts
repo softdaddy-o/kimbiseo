@@ -1,8 +1,10 @@
 // Decides one task transition from the table in model.ts. It reads the ledger's own rows through the
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
+// abilities (abilities.md)
+import type { Ability } from '@kimbiseo/contracts';
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -619,17 +621,30 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
     }
 
     case 'set-body': {
-      // V37: an absolute set like V24 of `body.description`; the other keys of the body stay. A tracker owns the request text of a linked task, and a run was started from the text it holds.
-      if (task.origin !== 'local') return reject('tracker-owned');
+      // V37: an absolute set like V24 of `body.description` and/or `body.abilities`; the other keys of the body stay. A tracker owns the request text of a linked task, and a run was started from the text it holds.
+      // The abilities are our own data (abilities.md): they may be set on a task of any origin; the description only on a local one.
+      if (ev.description !== undefined && task.origin !== 'local') return reject('tracker-owned');
       if (task.state === 'running' || task.runId !== null) return reject('running-task');
-      const to = ev.description as string;
       const body = (isObj(task.body) ? task.body : {}) as Rec;
-      const from = typeof body.description === 'string' ? body.description : '';
-      if (typeof ev.expect === 'string' && ev.expect !== from) return reject('stale');
-      if (from === to) return plan('V37', 'V37:same', task.state, {}, { bump: false });
       const reason = (ev.reason as string) ?? '';
-      const p = plan('V37', 'V37', task.state, { body: { ...body, description: to } }, { bump: false, events: [{ type: 'task.body.changed', payload: { from, to, reason } }] });
-      p.thread.push({ by: actor, kind: 'note', text: stepText('body-changed', { from, to, reason: reason || undefined }) });
+      const from = typeof body.description === 'string' ? body.description : '';
+      const to = typeof ev.description === 'string' ? ev.description : from;
+      if (typeof ev.expect === 'string' && ev.expect !== from) return reject('stale');
+      const haveAbilities = abilitiesOf(body);
+      const wantAbilities = ev.abilities === undefined ? haveAbilities : abilitiesUnion([], ev.abilities as Ability[]);
+      const sameAbilities = haveAbilities.join(',') === wantAbilities.join(',');
+      if (from === to && sameAbilities) return plan('V37', 'V37:same', task.state, {}, { bump: false });
+      const nextBody: Rec = { ...body, description: to };
+      if (!sameAbilities) {
+        if (wantAbilities.length === 0) delete nextBody.abilities;
+        else nextBody.abilities = wantAbilities;
+      }
+      const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+      if (from !== to) events.push({ type: 'task.body.changed', payload: { from, to, reason } });
+      if (!sameAbilities) events.push({ type: 'task.abilities.changed', payload: { from: haveAbilities, to: wantAbilities, reason } });
+      const p = plan('V37', 'V37', task.state, { body: nextBody }, { bump: false, events });
+      if (from !== to) p.thread.push({ by: actor, kind: 'note', text: stepText('body-changed', { from, to, reason: reason || undefined }) });
+      if (!sameAbilities) p.thread.push({ by: actor, kind: 'note', text: stepText('abilities-changed', { from: haveAbilities.join(', ') || null, to: wantAbilities.join(', ') || null, reason: reason || undefined }) });
       return p;
     }
 

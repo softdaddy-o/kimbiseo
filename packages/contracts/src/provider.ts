@@ -6,6 +6,7 @@ import { PolicyManifestSchema } from './policy.js';
 import { CONTEXT_ITEMS } from './profile.js';
 import { WorkspaceManifestSchema } from './workspace.js';
 import { RunConflictResultSchema } from './vcs-conflicts.js';
+import { AbilitySchema } from './abilities.js';
 import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
@@ -240,6 +241,8 @@ export const RunResultSchema = z.object({
   ack: z.enum(['user', 'auto']).default('auto'),
   /** What the run concludes, as a normalized kind (workflow-config.md 5.4); the owner's message is rendered from it. */
   kind: z.enum(['done', 'progress', 'blocked']).default('done'),
+  /** The abilities the run said it lacked (abilities.md); the dispatcher turns a claim that its profile cannot explain back into an ordinary result. */
+  abilities: z.array(AbilitySchema).optional(),
   /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
   wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
   /** A hand-back that also names the next assignees (A5): the set is applied in the same ledger step that ends the run, so no other claim can come between the two. `null` inherits the project's set. */

@@ -13,6 +13,8 @@
 //   [claim]         answer with a conflict claim (the run says the VCS refused it)
 //   [claim=prose]   answer with a sentence that quotes a claim (an ordinary result)
 //   [claim=bad]     answer with a claim that does not fit (no paths or units)
+//   [nocap]         answer with a capability claim (the run says a tool is missing)
+//   [nocap=bad]     answer with a capability claim that does not fit (nothing missing)
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -77,7 +79,7 @@ emit({
   type: 'result',
   subtype: 'success',
   is_error: false,
-  result: prompt.includes('[claim=prose]') ? 'The format is {"outcome":"conflict","conflict":{"paths":["//depot/a.cpp"]}} as in the design.' : prompt.includes('[claim=bad]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: [], units: [] } }) : prompt.includes('[claim]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: ['//depot/a.cpp'], units: [], note: 'held' } }) : 'hello',
+  result: prompt.includes('[nocap=bad]') ? JSON.stringify({ outcome: 'capability', capability: { missing: [] } }) : prompt.includes('[nocap]') ? JSON.stringify({ outcome: 'capability', capability: { missing: ['shell', 'jk'], note: 'cannot run jk' } }) : prompt.includes('[claim=prose]') ? 'The format is {"outcome":"conflict","conflict":{"paths":["//depot/a.cpp"]}} as in the design.' : prompt.includes('[claim=bad]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: [], units: [] } }) : prompt.includes('[claim]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: ['//depot/a.cpp'], units: [], note: 'held' } }) : 'hello',
   session_id: 'fake-session-1',
   total_cost_usd: 0.0012,
   usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },

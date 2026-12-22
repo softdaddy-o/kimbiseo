@@ -100,7 +100,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     now,
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.taskId, since: t.since })) : null,
-    unplaced: queue ? queue.rows.filter((r) => r.status === 'skipped' && r.reason === 'workspace-unmapped').map((r) => ({ taskId: r.taskId, project: r.project, why: `no workspace is mapped for project ${r.project ?? '(none)'} (machines.json)` })) : null,
+    unplaced: queue ? queue.rows.filter((r) => r.status === 'skipped' && (r.reason === 'workspace-unmapped' || r.reason === 'no-capable-profile' || r.reason === 'profile-lacks-abilities')).map((r) => ({ taskId: r.taskId, project: r.project, why: r.reason === 'workspace-unmapped' ? `no workspace is mapped for project ${r.project ?? '(none)'} (machines.json)` : `no profile gives what the task needs: ${r.detail ?? r.reason}` })) : null,
     milestoneIdle: milestones && allTasks ? (() => {
       const open = new Map<string, number>();
       for (const t of allTasks) if (t.milestone && t.state !== 'done') open.set(t.milestone, (open.get(t.milestone) ?? 0) + 1);

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, stepText, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, stepText, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim, readCapabilityClaim } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -662,6 +662,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const answered = parsed !== null && !parseError && !parsed.error && exit.code === 0 && !exit.timedOut;
     const claimRead = answered && parsed ? readConflictClaim(parsed.text, parsed.structured) : ({ kind: 'none' } as const);
     const claim = claimRead.kind === 'claim' ? claimRead.claim : null;
+    // A run that lacks a tool says so in a form code can read (abilities.md); only the dispatcher decides what the claim means for the task.
+    const capRead = answered && parsed ? readCapabilityClaim(parsed.text, parsed.structured) : ({ kind: 'none' } as const);
 
     // A provider whose structured output is only validated here gets one re-request when the answer does not match the schema.
     let structured: unknown;
@@ -721,6 +723,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (schemaProblems) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };
+    } else if (capRead.kind === 'malformed') {
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: `the capability claim is not valid: ${capRead.problem}` };
     } else if (claimRead.kind === 'malformed') {
       // The run meant "blocked" but the claim does not fit: it is not an answer, and it must not complete the task as a result.
       outcome = 'invalid';
@@ -742,7 +747,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       result = { reason: 'tool', retryable: false, detail: `the worker answered with a tool call instead of an answer (${firstLine(parsed.text, 80)}); the profile probably lacks a tool the task needs` };
     } else {
       outcome = 'result';
-      result = { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
+      result = capRead.kind === 'claim'
+        ? { summary: firstLine(capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`, 300), text: (capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`).slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto', abilities: capRead.claim.missing }
+        : { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
     }
 
     const last = parsed?.usage ?? null;

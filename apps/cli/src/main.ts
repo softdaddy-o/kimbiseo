@@ -6,9 +6,9 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
-import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
+import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
@@ -758,6 +758,49 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .action(async (taskId: string, o: WaitOpts & { at?: string }) => runWait(taskId, { ...o, until: o.at }, 'wake'));
 
   // `kim task after` (held-and-waiting.md): blockedBy (V21) and the task wait (V34) in one transition; --clear drops the precedence (V35u, or V21).
+  // V37 (abilities): what a task needs from the profile of its runs. The dispatcher starts it only on a profile that gives these (abilities.md).
+  taskCmd
+    .command('abilities')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('[list]', `what the task needs, comma separated: ${ABILITIES.join(', ')}; \`none\` clears it; without a list the current need is shown`)
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
+    .option('--json', 'print one JSON document')
+    .description('show or set what a task needs from its profile (owner or coordinator): read, edit, shell, or a program that runs through the shell (kim, jk, p4). A task that needs a program the profiles of its tier cannot give does not start, and the health signal dispatcher.unplaced names it.')
+    .action(async (taskId: string, list: string | undefined, o: { reason?: string; json?: boolean }) => {
+      taskId = await resolveTaskId(null, taskId);
+      let want: Ability[] | undefined;
+      if (list !== undefined) {
+        const parts = list.trim() === 'none' ? [] : list.split(',').map((x) => x.trim()).filter(Boolean);
+        const bad = parts.filter((x) => !AbilitySchema.safeParse(x).success);
+        if (bad.length > 0) {
+          io.err(`error: unknown ability ${bad.join(', ')}; one of ${ABILITIES.join(', ')}`);
+          process.exitCode = 2;
+          return;
+        }
+        want = parts as Ability[];
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const t = await b.ledger.get({ id: taskId });
+          if (!t) {
+            io.err(`refused: no task ${taskId}`);
+            process.exitCode = 2;
+            return;
+          }
+          const have = abilitiesOf(t.body);
+          if (want === undefined) {
+            emit(io, o.json, { taskId, abilities: have }, () => io.out(`${formatTaskId(taskId)} needs: ${have.length > 0 ? have.join(', ') : 'nothing special (the profile of its tier)'}`));
+            return;
+          }
+          const r = await b.ledger.setBody({ commandId: newCommandId('abilities'), taskId, actor: 'user', abilities: want, ...(o.reason?.trim() ? { reason: o.reason.trim() } : {}) });
+          emit(io, o.json, r, () => (r.ok ? io.out(`${formatTaskId(taskId)} needs: ${want!.length > 0 ? want!.join(', ') : 'nothing special'}`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
   // V37: the owner (or a coordinator) sets the description of a local task. The text is read here as the value the write compares with (`expect`).
   taskCmd
     .command('body')

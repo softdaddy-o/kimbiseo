@@ -5,6 +5,7 @@ import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
 import { RequestOp } from '../request.js';
+import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -541,7 +542,10 @@ export const SetBodyReq = z.object({
   commandId: z.string(),
   taskId: z.string(),
   actor: z.string(),
-  description: z.string(),
+  /** The request text. Omit it to change only the abilities. */
+  description: z.string().optional(),
+  /** What the task needs from the profile of its runs (abilities.md); an empty list clears it. Omit it to leave it as it is. */
+  abilities: z.array(AbilitySchema).max(ABILITIES.length).optional(),
   expect: z.string().optional(),
   reason: z.string().optional(),
 });

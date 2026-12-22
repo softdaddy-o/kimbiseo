@@ -81,3 +81,42 @@ describe('V37 set-body', () => {
     expect(await h.as(USER).setTitle({ commandId: h.cid(), taskId: id, actor: 'user', title: 'Mine', expect: 'T' })).toMatchObject({ ok: true });
   });
 });
+
+describe('V37 abilities: what a task needs from the profile of its runs', () => {
+  const setAbilities = (h: Awaited<ReturnType<typeof boot>>, p: Principal, taskId: string, abilities: string[]) => h.as(p).setBody({ commandId: h.cid(), taskId, actor: 'user', abilities: abilities as never });
+
+  it('the owner sets the need in vocabulary order without a duplicate; the description and other keys stay; one note and one event; no rev change', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const before = (await h.host.get({ id }))!;
+    expect(await setAbilities(h, USER, id, ['kim', 'shell', 'kim'])).toMatchObject({ ok: true, rev: before.rev });
+    expect(await h.host.get({ id })).toMatchObject({ body: { description: 'Old text', keep: 1, abilities: ['shell', 'kim'] }, rev: before.rev });
+    expect((await h.host.thread({ taskId: id })).map((e) => e.text)).toEqual(['abilities none -> shell, kim']);
+    const ev = (await h.host.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.abilities.changed');
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.payload).toMatchObject({ from: [], to: ['shell', 'kim'] });
+  });
+
+  it('the same need again writes nothing; an empty list clears the key; an unknown name and a session are refused', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await setAbilities(h, USER, id, ['shell']);
+    const n = (await h.host.thread({ taskId: id })).length;
+    expect(await setAbilities(h, USER, id, ['shell'])).toMatchObject({ ok: true });
+    expect((await h.host.thread({ taskId: id })).length).toBe(n);
+    expect(await setAbilities(h, USER, id, [])).toMatchObject({ ok: true });
+    expect((await h.host.get({ id }))!.body).not.toHaveProperty('abilities');
+    await expect(setAbilities(h, USER, id, ['telepathy'])).rejects.toThrow();
+    expect(await setAbilities(h, session, id, ['shell'])).toMatchObject({ ok: false, reason: 'not-owner' });
+  });
+
+  it('is allowed on a tracker-owned task (the need is our data, not the tracker text) and refused while a run holds the task', async () => {
+    const h = await boot();
+    const linked = await h.mk('tracker:jira');
+    expect(await setAbilities(h, USER, linked, ['shell'])).toMatchObject({ ok: true });
+    expect(await h.set(USER, linked, 'Mine')).toMatchObject({ ok: false, reason: 'tracker-owned' });
+    const id = await h.mk();
+    await h.host.transition({ commandId: h.cid(), taskId: id, event: 'run-start', rev: (await h.host.get({ id }))!.rev, actor: 'dispatcher', evidence: { runId: 'run-1' } });
+    expect(await setAbilities(h, USER, id, ['shell'])).toMatchObject({ ok: false, reason: 'running-task' });
+  });
+});
