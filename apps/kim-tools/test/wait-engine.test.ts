@@ -290,12 +290,12 @@ describe('J3: the judgment wait site', () => {
     expect(after.until).toBe(after.escalateAfter);
     await w.round();
     expect(calls).toHaveLength(1);
-    // At escalateAfter the code asks the user with no judgment run (V13e).
+    // At escalateAfter the owner is not asked: the wait goes on with a new limit and the thread tells the coordinator.
     w.clock.advance(Date.parse(after.escalateAfter) - w.clock.now().getTime());
     await w.round();
-    expect(calls).toHaveLength(1);
-    expect((await w.get(t.id)).state).toBe('running');
-    expect(await w.c.asks({ taskId: t.id, status: 'open' })).toHaveLength(1);
+    expect((await w.get(t.id)).state).toBe('waiting');
+    expect(await w.c.asks({ taskId: t.id, status: 'open' })).toHaveLength(0);
+    expect(Date.parse((await w.wait(t.id)).escalateAfter)).toBeGreaterThan(Date.parse(after.escalateAfter));
   });
 
   it('escalate asks the user; a reply naming another wait is refused and counts as a failed attempt', async () => {

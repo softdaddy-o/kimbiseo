@@ -1148,6 +1148,18 @@ function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Pla
   });
 }
 
+/** What an internal wait is still waiting for, for the coordinator's note: the open predecessors with their state, or the question of a judgment wait. */
+async function waitingOn(env: Env, task: TaskView, wait: WaitView): Promise<string> {
+  const open: string[] = [];
+  for (const id of task.blockedBy) {
+    const t = await env.tx.get('tasks', id);
+    if (t && t.state !== 'done') open.push(`#${id} ${String(t.state)}`);
+  }
+  if (open.length > 0) return open.join(', ');
+  const q = (wait.on as Rec).question;
+  return typeof q === 'string' ? q.slice(0, 300) : wait.kind;
+}
+
 async function waitExpired(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
   const { tx, now } = env;
   // A held task has no deadline processing (09 5.1).
@@ -1161,7 +1173,18 @@ async function waitExpired(env: Env, task: TaskView, ev: Rec): Promise<Plan | Re
   if (wait.onExpire === 'fail') {
     return plan('V13f', 'V13f', 'ready', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'expired' } }] });
   }
-  if (wait.onExpire === 'escalate_user' || Date.parse(wait.until) >= Date.parse(wait.escalateAfter)) return escalate(env, task, wait, 'V13e');
+  // Only a real choice goes to the owner. A wait on other tasks, or for a judgment, has no choice the owner can make: it goes on by itself, and at its limit the thread tells the coordinator why.
+  const comp = wait.on as { parts?: Array<{ kind: string }> };
+  const internal = wait.kind === 'task' || wait.kind === 'judgment' || (wait.kind === 'composite' && (comp.parts ?? []).some((x) => x.kind === 'task'));
+  const over = Date.parse(wait.until) >= Date.parse(wait.escalateAfter);
+  if (wait.onExpire === 'escalate_user' || (over && !internal)) return escalate(env, task, wait, 'V13e');
+  if (internal && over) {
+    const limit = now + Math.max(3 * wait.span * 1000, env.cfg.waits.escalateMinMs);
+    const again = plan('V13r', 'V13r', 'waiting', {}, { bump: true, waitUpdates: [{ id: wait.id, patch: { until: iso(now + wait.span * 1000), escalateAfter: iso(limit), extendCount: wait.extendCount + 1 } }] });
+    again.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('wait-still-open', { subject: wait.kind, reason: await waitingOn(env, task, wait) }) });
+    if (wait.onExpire === 'judgment') again.events.push({ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } });
+    return again;
+  }
   const until = Math.min(Date.parse(wait.until) + wait.span * 1000, Date.parse(wait.escalateAfter));
   const p = plan('V13r', 'V13r', 'waiting', {}, { bump: true, waitUpdates: [{ id: wait.id, patch: { until: iso(until), extendCount: wait.extendCount + 1 } }] });
   if (wait.onExpire === 'judgment') p.events.push({ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } });
@@ -1178,11 +1201,13 @@ async function resolveJudgment(env: Env, task: TaskView, ev: Rec): Promise<Plan 
   if (verdict === 'met') {
     return readyOrBlocked(env, task, 'V12', 'V12:judgment', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
   }
-  const escalateAt = Date.parse(wait.escalateAfter);
-  if (verdict === 'escalate' || Date.parse(wait.until) >= escalateAt) return escalate(env, task, wait, 'V13e:judgment');
+  if (verdict === 'escalate') return escalate(env, task, wait, 'V13e:judgment');
+  // At the limit the limit moves: asking the owner is a choice the judgment makes with `escalate`, never a timeout.
+  const reached = Date.parse(wait.until) >= Date.parse(wait.escalateAfter);
+  const escalateAt = reached ? now + Math.max(3 * wait.span * 1000, env.cfg.waits.escalateMinMs) : Date.parse(wait.escalateAfter);
   const asked = typeof ev.until === 'string' ? Date.parse(ev.until) : NaN;
   const until = Math.min(Number.isFinite(asked) && asked > now ? asked : now + wait.span * 1000, escalateAt);
-  return plan('V13r', 'V13r:judgment', 'waiting', {}, { waitUpdates: [{ id: wait.id, patch: { until: iso(until), extendCount: wait.extendCount + 1 } }] });
+  return plan('V13r', 'V13r:judgment', 'waiting', {}, { waitUpdates: [{ id: wait.id, patch: { until: iso(until), ...(reached ? { escalateAfter: iso(escalateAt) } : {}), extendCount: wait.extendCount + 1 } }] });
 }
 
 // ---------------------------------------------------------------------------------------------

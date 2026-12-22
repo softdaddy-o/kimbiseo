@@ -837,7 +837,7 @@ describe('each row refuses what its conditions forbid', () => {
     expect(events.filter((e) => e.type === 'wait.judgment-queued')).toHaveLength(1);
   });
 
-  it('resolve-judgment: extend is cut at escalateAfter, and past it goes to the user', async () => {
+  it('resolve-judgment: extend is cut at escalateAfter, and past it moves the limit', async () => {
     const h = await boot();
     const t = await mk(h);
     const runId = await start(h, t.id);
@@ -846,9 +846,9 @@ describe('each row refuses what its conditions forbid', () => {
     await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: w.id, verdict: 'extend', until: h.iso(1000 * HOUR) }));
     const cut = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
     expect(cut.until).toBe(w.escalateAfter);
-    // already at the limit: a further extend becomes an escalation
+    // already at the limit: a further extend moves the limit; only an explicit `escalate` asks the owner
     const r = await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: w.id, verdict: 'extend' }));
-    expect(r.state).toBe('running');
+    expect(r.state).toBe('waiting');
   });
 
   it('V14 needs the open question, the current rev and a valid choice', async () => {

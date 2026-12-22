@@ -75,11 +75,13 @@ if (prompt.includes('[fail]') || prompt.includes('[rate]')) {
   process.exit(1);
 }
 
+// A prompt that asks for the verdict line gets it, as a real worker would.
+const verdict = prompt.includes('KIM-OUTCOME:') ? '\nKIM-OUTCOME: done' : '';
 emit({
   type: 'result',
   subtype: 'success',
   is_error: false,
-  result: prompt.includes('[nocap=bad]') ? JSON.stringify({ outcome: 'capability', capability: { missing: [] } }) : prompt.includes('[nocap]') ? JSON.stringify({ outcome: 'capability', capability: { missing: ['shell', 'jk'], note: 'cannot run jk' } }) : prompt.includes('[claim=prose]') ? 'The format is {"outcome":"conflict","conflict":{"paths":["//depot/a.cpp"]}} as in the design.' : prompt.includes('[claim=bad]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: [], units: [] } }) : prompt.includes('[claim]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: ['//depot/a.cpp'], units: [], note: 'held' } }) : 'hello',
+  result: prompt.includes('[nocap=bad]') ? JSON.stringify({ outcome: 'capability', capability: { missing: [] } }) : prompt.includes('[nocap]') ? JSON.stringify({ outcome: 'capability', capability: { missing: ['shell', 'jk'], note: 'cannot run jk' } }) : prompt.includes('[claim=prose]') ? 'The format is {"outcome":"conflict","conflict":{"paths":["//depot/a.cpp"]}} as in the design.' + verdict : prompt.includes('[claim=bad]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: [], units: [] } }) : prompt.includes('[claim]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: ['//depot/a.cpp'], units: [], note: 'held' } }) : 'hello' + verdict,
   session_id: 'fake-session-1',
   total_cost_usd: 0.0012,
   usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },

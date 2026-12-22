@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, stepText, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim, readCapabilityClaim } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, stepText, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim, readCapabilityClaim, readOutcome, OUTCOME_MARK } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -692,6 +692,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (checked === HOLD) return null;
     const workspaceBad = checked.bad;
 
+    // The verdict line (abilities.md): asked for by the prompt of a worker run, read by code. A claim is its own answer.
+    const verdict = answered && parsed && !spec.schema && capRead.kind === 'none' && claimRead.kind === 'none' && spec.prompt.includes(OUTCOME_MARK) ? readOutcome(parsed.text) : null;
+    if (verdict && parsed) parsed.text = verdict.text;
+
     let outcome: RunView['outcome'];
     let result: Rec;
     if (workspaceBad) {
@@ -747,6 +751,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // It ends as a tool failure that is not retried: the same profile would lack the tool again, and the task goes to a judgment wait.
       outcome = 'fail';
       result = { reason: 'tool', retryable: false, detail: `the worker answered with a tool call instead of an answer (${firstLine(parsed.text, 80)}); the profile probably lacks a tool the task needs` };
+    } else if (verdict?.verdict === 'not-done') {
+      // The run says it did not do the work: never a result (nothing to accept, nothing to finish), and the same run would say it again.
+      outcome = 'fail';
+      result = { reason: 'other', retryable: false, detail: `not done: ${firstLine(parsed.text, 300)}` };
+    } else if (verdict?.verdict === 'missing') {
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: `the answer has no "${OUTCOME_MARK}" line` };
     } else {
       outcome = 'result';
       result = capRead.kind === 'claim'

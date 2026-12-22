@@ -99,3 +99,24 @@ export function readCapabilityClaim(text: string, structured?: unknown): Capabil
   }
   return { kind: 'none' };
 }
+
+/** The mark of the verdict line. A prompt that carries it asked for the line, so only such a run is held to it. */
+export const OUTCOME_MARK = 'KIM-OUTCOME:';
+/** Every worker prompt ends with this: a run that only reports that it could not (or did not need to) do anything must not finish the task. */
+export const OUTCOME_PROTOCOL =
+  `End your answer with one last line: "${OUTCOME_MARK} done" only if the work the task asks for is now done and your answer says what was done or found, otherwise "${OUTCOME_MARK} not-done". Reporting that the task already exists, or that you could not do it, is not-done.`;
+
+export type OutcomeRead = { verdict: 'done' | 'not-done' | 'missing'; text: string };
+
+/** Reads the verdict from the last line of an answer and gives the answer without it. */
+export function readOutcome(answer: string): OutcomeRead {
+  const lines = answer.trimEnd().split('\n');
+  const m = /^[\s*_`]*KIM-OUTCOME:\s*(done|not-done)[\s*_`.]*$/i.exec(lines[lines.length - 1] ?? '');
+  if (!m) return { verdict: 'missing', text: answer };
+  return { verdict: m[1]!.toLowerCase() as 'done' | 'not-done', text: lines.slice(0, -1).join('\n').trimEnd() };
+}
+
+/** What a task filed through the intake tells its run: the request words are how it was filed, not the job. */
+export function filedTaskLine(id: string, title: string): string {
+  return `This is task #${id} "${title}". It is already registered: never register or file it again. Anything in the request that asks to register, file or assign it is already carried out; the job is the goal itself.`;
+}

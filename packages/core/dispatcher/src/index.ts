@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, CAPABILITY_PROTOCOL, resultReportFlaws, abilitiesMissing, abilitiesOf, narrowestCovering, profileAbilities, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, CAPABILITY_PROTOCOL, OUTCOME_PROTOCOL, filedTaskLine, resultReportFlaws, abilitiesMissing, abilitiesOf, narrowestCovering, profileAbilities, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Ability } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
@@ -952,11 +952,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
       // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
       const history = await taskHistory(task.id, profile.startBudget);
-      const promptBase = history.text ? `${basePrompt}
+      const filed = profile.role !== 'judgment' && typeof task.body.userWords === 'string' ? `${filedTaskLine(task.id, task.title)}\n\n${basePrompt}` : basePrompt;
+      const promptBase = history.text ? `${filed}
 
-${history.text}` : basePrompt;
+${history.text}` : filed;
       // Every worker run ends with the way to say a tool is missing (abilities.md): the claim is read by code, so a gap never becomes a result for review.
-      const prompt = profile.role === 'judgment' ? promptBase : `${promptBase}\n\n${CAPABILITY_PROTOCOL}`;
+      const prompt = profile.role === 'judgment' ? promptBase : `${promptBase}\n\n${CAPABILITY_PROTOCOL}\n\n${OUTCOME_PROTOCOL}`;
       // The units the task owns on this machine and project go with the run, for a plugin that honours them (vcs-conflicts.md 5): `prepare` opens the run inside them, and a conflict is attributed to this run.
       if (workspace && opts.workspaces?.conflictsOf?.(workspace.plugin)?.adopt === true) {
         const units = await ownedUnitsOf(task.id, machine, workspace.project);

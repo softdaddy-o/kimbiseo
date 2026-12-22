@@ -740,6 +740,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // -------------------------------------------------------------------------------------------
   // The transition engine
 
+  /** An owner's words on a finished task would reach nobody (no run, no list shows a done task), so they reopen it with those words as the next step (V18). */
+  async function reopenForOwner(tx: Tx, env: Env, taskId: string, text: string, commandId: string): Promise<void> {
+    const task = (await tx.get('tasks', taskId)) as unknown as TaskView | undefined;
+    if (!task || task.state !== 'done') return;
+    const p: Plan = { ok: true, rule: 'V18', branch: 'V18:user', to: 'ready', patch: { state: 'ready', runId: null, nextStep: { kind: 'work', text: text.slice(0, 4000), by: 'user', at: stamp(env) } }, bump: true, waitUpdates: [], askUpdates: [], thread: [], events: [], extra: {} };
+    await applyPlan(tx, env, task, p, { event: 'reopen', actor: 'user', evidence: { text: text.slice(0, 4000) }, commandId: `${commandId}:reopen` });
+  }
+
   async function applyPlan(tx: Tx, env: Env, task: TaskView, p: Plan, req: { event: EventName; actor: string; evidence: Rec; commandId: string }): Promise<Applied> {
     const at = stamp(env);
     const ext = externalFieldViolations(p.patch, p.rule);
@@ -1066,7 +1074,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             spec = claimBasis(parsedSpec.data, null, false);
           }
           const milestone = a.milestone as string | null;
-          const requestedExecutor = a.executor as 'kim' | 'external' | null | undefined;
+          // "executor external" in the request words is a plain token of the filer: it wins over what the classification left out.
+          const requestedExecutor = (/\bexecutor[\s:=(]*external\b/i.test(post.text as string) ? 'external' : a.executor) as 'kim' | 'external' | null | undefined;
           if (requestedExecutor !== undefined && requestedExecutor !== null && requestedExecutor !== 'kim' && requestedExecutor !== 'external') return { reason: 'create-executor-invalid' };
           const tier = await tierOfTask(tx, { id: null, milestone, spec });
           const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
@@ -1619,6 +1628,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const at = stamp(env);
         // A post never changes the task (09 5.3): no rev bump, no transition.
         const seq = await tx.append('thread', { v: ROW_V, taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
+        if (req.by === 'user' && req.kind === 'comment') await reopenForOwner(tx, env, req.taskId, req.text, req.commandId);
         const result = { ok: true as const, seq };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -2102,7 +2112,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: caller, payload: { artifactId: req.id }, at });
         await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: req.id }), runId: null, ref: null });
         // The owner's note on the choice is their own words: the task thread carries it as a comment, so the task page shows it (the system line above stays id-only).
-        if (req.note !== undefined && req.note.trim() !== '') await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: req.note.trim(), runId: null, ref: null });
+        if (req.note !== undefined && req.note.trim() !== '') {
+          await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: req.note.trim(), runId: null, ref: null });
+          if (caller === 'user') await reopenForOwner(tx, mkEnv(tx), taskId, req.note.trim(), req.commandId);
+        }
         const result = { ok: true as const, id: req.id, chosen };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -2132,6 +2145,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
         await tx.append('events', { v: ROW_V, type: 'decision.withdrawn', taskId: row.taskId as string, actor: caller, payload: { artifactId: req.id, ...(req.reason !== undefined ? { reason: req.reason } : {}) }, at });
         // The owner dismissing a request someone else filed is told to the task: the filer reads it in the thread (D3).
+        if (caller === 'user' && caller !== stored.by && req.reason !== undefined) await reopenForOwner(tx, mkEnv(tx), row.taskId as string, req.reason, req.commandId);
         if (caller !== stored.by) await tx.append('thread', { v: ROW_V, taskId: row.taskId as string, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.dismissed', decisionId: req.id, by: caller, ...(req.reason !== undefined ? { reason: req.reason } : {}) }), runId: null, ref: null });
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, at);
