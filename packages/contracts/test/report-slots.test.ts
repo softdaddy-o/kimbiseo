@@ -11,7 +11,7 @@ describe('reportSlots: one current report per name', () => {
       rep('3', 'final.md', 'Deep dive', '2026-01-03T00:00:00Z', 'cccccccc'),
       rep('4', 'other.md', 'Other', '2026-01-01T00:00:00Z'),
     ]);
-    expect(slots.map((s) => [s.current.id, s.earlier.map((e) => e.id)])).toEqual([['3', []], ['2', ['1']], ['4', []]]);
+    expect(slots.map((s) => [s.current.id, s.earlier.map((e) => e.id)])).toEqual([['3', ['2', '1']], ['4', []]]);
     expect(slots.flatMap((s) => [s.current, ...s.earlier])).toHaveLength(4);
   });
   it('joins the suffixed file to its base name', () => {
