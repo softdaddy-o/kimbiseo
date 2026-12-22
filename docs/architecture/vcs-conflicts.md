@@ -433,3 +433,15 @@ Status: design with the decisions of 13.8, no code yet. It builds on section 5 (
 - Deviation to confirm: decision 2 of 13.8 ("the author set does not change for a registration of the owner or a coordinator without a run") is not applied to authorship yet: such a registration still makes its registrant an author, as before, and `--author` replaces the set. Changing it would alter the existing ledger tests of the author rule.
 - Order of the rules (decision of the coordinator after review): the older rules run first, so a self-review stays `change-self-review` in every mode (13.8 decision 1). In `warn` the authorship flaws of a request that the older rules refused are still recorded as `change.would-refuse` (the payload names `refusedFor`), so the count the switch waits on does not miss it.
 - One session has two spellings, the principal `declared:<id>` and the actor reference `session:<id>`: the self-review check treats them as the same author, so requiring an actor reference for `--reviewed-by` does not open a way around it.
+
+## 15. As built: a shared client (run-end integrity)
+
+Other sessions work in the same p4 client while a run runs, so the client's state alone does not say what the run did. The check attributes each difference:
+
+- A change list that carries the run's own session mark (`Identity: session-<provider>-<first 8 of the session id>-<n>`) is the run's: files opened in it pass, and it is reported with the run's units.
+- A difference in a change list that carries another mark, or belongs to another run, is a note, unless the run's record names that change list or file in a command or an editing tool call.
+- The default change list and unmarked change lists are still the run's to answer for when something new is opened there.
+- Another session's submission, revert or move is a note. A run whose own commands submit, revert, reopen or move that work still ends `policy`.
+- Without a record of the run (no `activity`), every difference is counted against the run, as before.
+
+Limit: a script that calls p4 on its own leaves no command to read, so work it does in another session's marked change list is not attributed to the run.

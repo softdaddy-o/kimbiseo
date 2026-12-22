@@ -12,7 +12,7 @@ if (st.fail && a[0] !== 'info') { console.error('server unreachable'); process.e
 if (a[0] === 'info') process.stdout.write(tag([{ userName: 'u1', clientName: 'c1', clientRoot: st.root, ...(st.serverID ? { serverID: st.serverID } : {}) }]));
 else if (a[0] === 'change' && a[1] === '-o' && a[2]) {
   if (!st.changes[a[2]]) { console.error(`Change ${a[2]} unknown.`); process.exit(1); }
-  process.stdout.write(tag([{ Change: a[2], Status: st.changes[a[2]], User: (st.changeInfo ?? {})[a[2]]?.User ?? 'u1', Client: (st.changeInfo ?? {})[a[2]]?.Client ?? 'c1', ...((st.descriptions ?? {})[a[2]] ? { Description: descriptionOf(String(st.descriptions[a[2]])) } : {}) }]));
+  process.stdout.write(tag([{ Change: a[2], Status: st.changes[a[2]], ...((st.changeInfo ?? {})[a[2]]?.Identity ? { Identity: st.changeInfo[a[2]].Identity } : {}), User: (st.changeInfo ?? {})[a[2]]?.User ?? 'u1', Client: (st.changeInfo ?? {})[a[2]]?.Client ?? 'c1', ...((st.descriptions ?? {})[a[2]] ? { Description: descriptionOf(String(st.descriptions[a[2]])) } : {}) }]));
 }
 else if (a[0] === 'change' && a[1] === '-d' && a[2]) { if (!st.changes[a[2]]) { console.error(`Change ${a[2]} unknown.`); process.exit(1); } delete st.changes[a[2]]; st.discarded = [...(st.discarded ?? []), a[2]]; save(); process.stdout.write(`Change ${a[2]} deleted.\n`); }
 else if (a[0] === 'change' && a[1] === '-o') process.stdout.write('Change:\tnew\n\nClient:\tc1\n\nUser:\tu1\n\nStatus:\tnew\n\nDescription:\n\t<enter description here>\n\nFiles:\n\t//depot/x#1\n');
@@ -34,7 +34,7 @@ else if (a[0] === 'fstat') {
   const ch = a[a.indexOf('-e') + 1];
   const hit = a.includes('-Rs') ? (st.shelvedIn ?? []).includes(ch) : (st.unresolvedIn ?? []).includes(ch);
   process.stdout.write(hit ? tag([{ depotFile: '//depot/a.cpp' }]) : '');
-} else if (a[0] === 'changes') process.stdout.write(st.submitted.length ? tag([{ change: st.submitted.at(-1) }]) : '');
+} else if (a[0] === 'changes') process.stdout.write(st.submitted.length ? tag([...st.submitted].reverse().slice(0, a.includes('-m') ? Number(a[a.indexOf('-m') + 1]) : undefined).map((c) => ({ change: c }))) : '');
 else if (a[0] === 'opened') process.stdout.write(st.opened.length ? tag(st.opened) : '');
 else { console.error('unsupported ' + a.join(' ')); process.exit(1); }
 

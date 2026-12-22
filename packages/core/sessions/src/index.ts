@@ -41,6 +41,7 @@ import {
   withoutNames,
 } from '@kimbiseo/contracts';
 import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import { runActivity } from './activity.js';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
@@ -543,7 +544,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       if (!inst && row.machine) return { ...clean, bad: `workspace integrity: the machine ${String(row.machine)} has no usable link or remote workspace plugin to check the run with` };
       // `inspect` is `verify` plus the confirmation of the claim (vcs-conflicts.md 3.1); a plugin without it keeps `verify`, and a claim then stays unconfirmed.
       if (inst?.inspect) {
-        const r = await inst.inspect(rec.ref, claim ? { paths: claim.paths, units: claim.units } : null);
+        const r = await inst.inspect(rec.ref, claim ? { paths: claim.paths, units: claim.units } : null, runActivity(row.runDir as string));
         return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes, caps: conflictCaps(rec.plugin, inst), units: r.violations.length ? [] : (r.units ?? []) };
       }
       if (!inst?.verify) return clean;

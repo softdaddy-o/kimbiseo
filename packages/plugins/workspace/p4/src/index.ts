@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { WorkspaceConflictError, conflictKey } from '@kimbiseo/contracts';
-import type { ConflictKind, InspectResult, PendingChange, PluginContext, VcsConflict, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
+import type { ConflictKind, InspectResult, PendingChange, PluginContext, RunActivity, VcsConflict, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
 
 const run = promisify(execFile);
 
@@ -68,6 +68,30 @@ const madeHere = new Set<string>();
 export const unitKeyOf = (serverID: string, change: string): string => createHash('sha256').update(`p4|${serverID}|${change}`).digest('hex').slice(0, 16);
 
 const DESCRIPTION = 'Pending change created by an automated assistant for a person to review. Not for submit.';
+
+/** The mark a session's own change list carries: the provider and the first 8 characters of the session id. */
+const IDENTITY = /^session-[a-z0-9]+-([a-z0-9]{8})/i;
+
+/** The p4 calls inside a shell command, as `[verb, rest]`. Quotes separate too, so a command wrapped in `bash -lc` or `pwsh -Command` is read. */
+export function p4Calls(commands: string[]): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const part of commands.flatMap((c) => c.split(/[\n;&|'"`()]+/))) {
+    const m = /^\s*(?:\S*[\\/])?p4(?:\.exe)?(?:\s+-[pucdC]\s+\S+|\s+-ztag)*\s+(\w+)(.*)$/.exec(part);
+    if (m) out.push([m[1]!, m[2]!]);
+  }
+  return out;
+}
+
+const OPENS = ['edit', 'add', 'delete', 'reopen', 'move', 'rename', 'reconcile', 'rec', 'integrate', 'integ', 'merge', 'copy', 'unshelve', 'resolve'];
+const REMOVES = ['revert', 'reopen', 'move', 'rename', 'submit', 'unshelve'];
+const baseName = (p: string): string => p.replace(/#[^#]*$/, '').split(/[\\/]/).pop()!.toLowerCase();
+/** Whether an edited path is this depot file: the folder and the name match, or the name alone when the edit gave no folder. */
+const sameFile = (edited: string, depot: string): boolean => {
+  const tail = (p: string): string[] => p.replace(/#[^#]*$/, '').toLowerCase().split(/[\\/]+/).filter(Boolean).slice(-2);
+  const [a, b] = [tail(edited), tail(depot)];
+  return a.length < 2 ? a[0] === b.at(-1) : a.join('/') === b.join('/');
+};
+const namesChange = (rest: string, change: string): boolean => new RegExp(`(^|\\s)-c\\s*${change}(\\s|$)`).test(rest);
 
 /** `p4 -ztag` output: one `... key value` line per field. Repeated records are separated by a line that starts a new first key. */
 export function tagged(out: string): Array<Record<string, string>> {
@@ -182,40 +206,82 @@ export function create(ctx: PluginContext): WorkspaceInstance {
   }
 
   /**
-   * What the run must leave as it found it. Files opened in the run's own change or in a change the task owned at the start are allowed (with `allowOpenedInOwnChange`).
-   * With `bothWays` (`inspect`), a file that was open at the start in a change the run does not own and is no longer open (reverted or moved) is a violation too.
+   * Whose change list it is, for a folder that other sessions use at the same time: the run's own (its session mark), another session's
+   * (another mark, or the change list of another run), or unknown (the default change list, or one with no mark).
    */
-  async function violationsOf(ref: unknown, bothWays: boolean): Promise<string[]> {
+  async function ownerOf(change: string, activity: RunActivity): Promise<'run' | 'other' | 'unknown'> {
+    if (!UNIT_REF.test(change)) return 'unknown';
+    const mark = IDENTITY.exec((await changeSpec(change))?.Identity ?? '')?.[1]?.toLowerCase();
+    if (mark) return activity.sessions.some((s) => s.toLowerCase().startsWith(mark)) ? 'run' : 'other';
+    return readMeta(stateDir, change) ? 'other' : 'unknown';
+  }
+
+  /**
+   * What the run must leave as it found it. Files opened in the run's own change, in a change the task owned at the start, or in a change
+   * that carries the run's session mark are allowed (with `allowOpenedInOwnChange`). What another session did in the same client meanwhile
+   * is a note, not a violation; it takes the run's own record (`activity`) to say so, and without one every difference is the run's.
+   * With `bothWays` (`inspect`), a file that was open at the start in a change the run does not own and is no longer open (reverted or moved) is looked at too.
+   */
+  async function violationsOf(ref: unknown, bothWays: boolean, activity: RunActivity | null = null): Promise<{ violations: string[]; notes: string[]; marked: string[] }> {
     const { change, user, client, owned } = ref as { change: string; user: string; client: string; owned?: string[] };
     const own = new Set([change, ...(owned ?? [])]);
-    const snap = readMeta(stateDir, change)?.snapshot;
-    if (!snap) return ['no snapshot of the p4 state was taken before the run: it cannot be shown to be unchanged'];
+    const marked = new Set<string>();
+    const notes: string[] = [];
     const out: string[] = [];
+    const done = () => ({ violations: out, notes, marked: [...marked] });
+    const snap = readMeta(stateDir, change)?.snapshot;
+    if (!snap) {
+      out.push('no snapshot of the p4 state was taken before the run: it cannot be shown to be unchanged');
+      return done();
+    }
+    const calls = activity ? p4Calls(activity.commands) : [];
+    const wrote = (file: string): boolean => (activity?.edited ?? []).some((e) => sameFile(e, file));
     try {
-      const last = tagged(await p4(['-ztag', 'changes', '-m', '1', '-s', 'submitted', '-u', user, '-c', client]))[0]?.change ?? '0';
-      if (last !== snap.lastSubmitted) out.push(`something was submitted from this client during the run (latest ${snap.lastSubmitted} -> ${last})`);
+      // Every change submitted since the run started, however many: a revision range, not a page of the newest.
+      const rows = tagged(await p4(['-ztag', 'changes', '-s', 'submitted', '-u', user, '-c', client, `//...@${Number(snap.lastSubmitted) + 1},#head`]));
+      for (const row of rows) {
+        const n = row.change ?? '0';
+        if (Number(n) <= Number(snap.lastSubmitted)) continue;
+        const whose = activity ? await ownerOf(n, activity) : 'run';
+        const ran = calls.some(([v, rest]) => v === 'submit' && (whose === 'unknown' || namesChange(rest, n)));
+        if (whose === 'run' || ran) out.push(`something was submitted from this client during the run (${n}, latest before it ${snap.lastSubmitted})`);
+        else notes.push(`change ${n} was submitted from this client by someone else during the run`);
+      }
       for (const c of own) {
         const mine = await changeSpec(c);
         if (!mine || mine.Status !== 'pending') out.push(`the run's change list ${c} is not pending any more (${mine?.Status ?? 'gone'})`);
       }
-      const opened = tagged(await p4(['-ztag', 'opened'])).map((r) => ({ key: `${r.depotFile ?? ''}#${r.change ?? ''}`, change: r.change ?? '' }));
+      const opened = tagged(await p4(['-ztag', 'opened'])).map((r) => ({ key: `${r.depotFile ?? ''}#${r.change ?? ''}`, file: r.depotFile ?? '', change: r.change ?? '' }));
       const before = new Set(snap.opened);
       for (const f of opened) {
         if (before.has(f.key)) continue;
-        if (!o.allowOpenedInOwnChange) out.push(`a file was opened during the run: ${f.key}`);
-        else if (!own.has(f.change)) out.push(`a file was opened outside the run's own change list: ${f.key}`);
+        if (!o.allowOpenedInOwnChange) {
+          if (activity && !own.has(f.change) && (await ownerOf(f.change, activity)) === 'other' && !wrote(f.file)) notes.push(`another session opened a file during the run: ${f.key}`);
+          else out.push(`a file was opened during the run: ${f.key}`);
+          continue;
+        }
+        if (own.has(f.change) || marked.has(f.change)) continue;
+        const whose = activity ? await ownerOf(f.change, activity) : 'unknown';
+        if (whose === 'run') marked.add(f.change);
+        else if (whose === 'other' && !wrote(f.file) && !calls.some(([v, rest]) => OPENS.includes(v) && namesChange(rest, f.change))) notes.push(`another session opened a file during the run: ${f.key}`);
+        else out.push(`a file was opened outside the run's own change list: ${f.key}`);
       }
       if (bothWays) {
         const now = new Set(opened.map((f) => f.key));
         for (const key of snap.opened) {
           const inChange = key.slice(key.lastIndexOf('#') + 1);
-          if (!now.has(key) && !own.has(inChange)) out.push(`a file open in another change list was reverted or moved during the run: ${key}`);
+          if (now.has(key) || own.has(inChange)) continue;
+          const name = baseName(key);
+          const ran = calls.some(([v, rest]) => REMOVES.includes(v) && (namesChange(rest, inChange) || rest.toLowerCase().includes(name) || (v === 'revert' && rest.includes('...') && !/(^|\s)-c\s*\d/.test(rest))));
+          const theirs = activity !== null && !ran && ((await ownerOf(inChange, activity)) === 'other' || (UNIT_REF.test(inChange) && (await changeSpec(inChange))?.Status !== 'pending'));
+          if (theirs) notes.push(`another session reverted, moved or submitted a file during the run: ${key}`);
+          else out.push(`a file open in another change list was reverted or moved during the run: ${key}`);
         }
       }
     } catch (e) {
       out.push(`the integrity check could not run: ${(e as Error).message}`);
     }
-    return out;
+    return done();
   }
 
   return {
@@ -243,22 +309,29 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       writeMeta(stateDir, { formatVersion: 1, runId: runRef.id, taskId: task.id, change, state: 'running', snapshot: await snapshot(user, client) });
       return { cwd: o.subdir ? join(root, o.subdir) : root, ref: { change, user, client } };
     },
-    verify: (ref) => violationsOf(ref, false),
-    async inspect(ref, claim) {
-      const out: InspectResult = { violations: await violationsOf(ref, true), conflicts: [], notes: [] };
+    verify: async (ref) => (await violationsOf(ref, false)).violations,
+    async inspect(ref, claim, activity) {
+      const checked = await violationsOf(ref, true, activity ?? null);
+      const out: InspectResult = { violations: checked.violations, conflicts: [], notes: checked.notes };
       // A violation ends the run `policy`; the claim is not looked at.
       if (out.violations.length > 0) return out;
       // The change the run worked in and how many files are opened in it: the run-end registration owns it for the task when it is not empty. A read that fails only leaves the unit out.
       try {
         const made = (ref as { change?: string }).change;
         const key = made ? keyOf(await info(), made) : undefined;
-        if (made && key) out.units = [{ unitKey: key, vcs: 'p4', type: 'change', ref: made, files: tagged(await p4(['-ztag', 'opened', '-c', made])).length }];
+        if (made && key) {
+          const i = await info();
+          const units = [];
+          // A change list the run opened itself (it carries the run's mark) is the run's work as much as the one it was given.
+          for (const c of [made, ...checked.marked]) units.push({ unitKey: keyOf(i, c)!, vcs: 'p4' as const, type: 'change' as const, ref: c, files: tagged(await p4(['-ztag', 'opened', '-c', c])).length });
+          out.units = units;
+        }
       } catch {
         // not reported: the change stays unowned, as before
       }
       if (!claim) return out;
       const { change, owned } = ref as { change: string; user: string; client: string; owned?: string[] };
-      const own = new Set([change, ...(owned ?? [])]);
+      const own = new Set([change, ...(owned ?? []), ...checked.marked]);
       const i = await info();
       const user = o.user ?? i.userName;
       const client = o.client ?? i.clientName;

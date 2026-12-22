@@ -56,6 +56,19 @@ export interface PendingChange {
   link: string | null;
 }
 
+/**
+ * What a run is known to have done, read from its own record. A folder shared by several sessions cannot be judged by its state alone:
+ * a plugin uses this to tell the run's work from another session's.
+ */
+export interface RunActivity {
+  /** The run's session ids, as its provider reported them. */
+  sessions: string[];
+  /** The shell commands the run started. */
+  commands: string[];
+  /** The files the run wrote with an editing tool. */
+  edited: string[];
+}
+
 export interface WorkspaceInstance {
   /**
    * Before a run: prepare a folder (a worktree, a change list) and return where the run starts. `ref` is kept as it is for `finalize`.
@@ -73,7 +86,7 @@ export interface WorkspaceInstance {
    */
   verify?(ref: unknown): Promise<string[]>;
   /** After a run, for a plugin that declares `conflicts`: `verify` plus the confirmation of the run's `conflict` claim (vcs-conflicts.md 3.1). */
-  inspect?(ref: unknown, claim: { paths: string[]; units: string[] } | null): Promise<InspectResult>;
+  inspect?(ref: unknown, claim: { paths: string[]; units: string[] } | null, activity?: RunActivity | null): Promise<InspectResult>;
   /** Outside any run: is each conflict still held? Reads only; never opens, locks, reverts or deletes. */
   recheck?(conflicts: VcsConflict[]): Promise<Array<{ key: string; state: 'held' | 'cleared' | 'unknown' }>>;
   /** Outside any run: the facts of a unit, to validate a claim or an adoption. `submitted` also covers a change renumbered on submit. */

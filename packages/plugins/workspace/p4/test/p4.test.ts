@@ -58,6 +58,66 @@ describe('workspace-p4', () => {
     expect((await ws.verify!(ref)).join(' ')).toMatch(/outside the run's own change list/);
   });
 
+  describe('a client that other sessions use at the same time', () => {
+    const me = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const activity = (commands: string[] = [], edited: string[] = []) => ({ sessions: [me], commands, edited });
+    const setup = async () => {
+      patch((s) => {
+        s.serverID = 'srv';
+        s.changes = { 200: 'pending' };
+        s.changeInfo = { 200: { Identity: 'session-claude-bbbbbbbb-1' } };
+        s.opened = [{ depotFile: '//depot/theirs.cpp', change: '200' }];
+      });
+      const ws = open({ allowOpenedInOwnChange: true });
+      const { ref } = await ws.prepare({ id: 't', project: 'p' }, { id: 'r' });
+      return { ws, ref };
+    };
+
+    it("does not blame the run for another session's opened, reverted and submitted work", async () => {
+      const { ws, ref } = await setup();
+      patch((s) => {
+        s.changes[300] = 'submitted';
+        s.changeInfo[300] = { Identity: 'session-codex-cccccccc-2' };
+        s.submitted.push('300');
+        s.changes[201] = 'pending';
+        s.changeInfo[201] = { Identity: 'session-claude-bbbbbbbb-2' };
+        delete s.changes[200];
+        s.opened = [{ depotFile: '//depot/new.cpp', change: '201' }];
+      });
+      const r = await ws.inspect!(ref, null, activity(['p4 opened -c 101'], ['ws/mine.cpp']));
+      expect(r.violations).toEqual([]);
+      expect(r.notes).toHaveLength(3);
+      // Without the run's own record nothing can be told apart.
+      expect((await ws.inspect!(ref, null)).violations.length).toBeGreaterThan(0);
+    });
+
+    it("takes a change list with the run's own mark as the run's work and reports it", async () => {
+      const { ws, ref } = await setup();
+      patch((s) => {
+        s.changes[202] = 'pending';
+        s.changeInfo[202] = { Identity: 'session-claude-aaaaaaaa-1' };
+        s.opened.push({ depotFile: '//depot/mine.cpp', change: '202' });
+        s.openedIn = { 202: [{ depotFile: '//depot/mine.cpp' }] };
+      });
+      const r = await ws.inspect!(ref, null, activity(['p4 edit -c 202 mine.cpp']));
+      expect(r.violations).toEqual([]);
+      expect(r.units?.map((u) => [u.ref, u.files])).toEqual([['101', 0], ['202', 1]]);
+    });
+
+    it('still fails a run that opens files in a foreign or the default change list, or reverts them', async () => {
+      const { ws, ref } = await setup();
+      patch((s) => { s.opened.push({ depotFile: '//depot/b.cpp', change: '200' }); });
+      expect((await ws.inspect!(ref, null, activity(['p4 -c c1 edit -c 200 b.cpp']))).violations.join()).toMatch(/outside the run's own/);
+      expect((await ws.inspect!(ref, null, activity([], ['depot\\b.cpp']))).violations.join()).toMatch(/outside the run's own/);
+      // A file of the same name in another folder is another file.
+      expect((await ws.inspect!(ref, null, activity([], ['other/b.cpp']))).violations).toEqual([]);
+      patch((s) => { s.opened = [{ depotFile: '//depot/d.cpp', change: 'default' }]; });
+      const msg = (await ws.inspect!(ref, null, activity(['bash -lc "p4 revert -c 200 theirs.cpp"']))).violations.join();
+      expect(msg).toMatch(/outside the run's own change list: \/\/depot\/d.cpp#default/);
+      expect(msg).toMatch(/reverted or moved/);
+    });
+  });
+
   it('counts an unreadable p4 as a violation and a missing snapshot as a violation', async () => {
     const ws = open();
     const { ref } = await ws.prepare({ id: 't', project: 'p' }, { id: 'r' });
