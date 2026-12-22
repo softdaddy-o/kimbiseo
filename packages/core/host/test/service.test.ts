@@ -173,8 +173,26 @@ describe('upgrade steps (a row per outcome)', () => {
   it('a backup that fails stops before the program is replaced', async () => {
     const log: string[] = [];
     const r = await upgradeService(steps(log, { backup: async () => Promise.reject(new Error('disk full')) }), '1.1.0');
-    expect(r.failed?.step).toBe('backup');
-    expect(log).not.toContain('install');
+    expect(r.failed).toEqual({ step: 'backup', reason: 'disk full' });
+    expect(log).toEqual(['drain', 'stop', 'start']);
+    expect(r.rollback).toContain('started again');
+  });
+
+  it('a database held for a moment by another command is waited for, not a failed upgrade', async () => {
+    const log: string[] = [];
+    let held = 2;
+    const r = await upgradeService(
+      steps(log, {
+        backup: async () => {
+          if (held-- > 0) throw Object.assign(new Error('the database lock changed hands'), { name: 'StorageLockedError' });
+          return '/b/1';
+        },
+        sleep: async () => void log.push('wait'),
+      }),
+      '1.1.0',
+    );
+    expect(r.ok).toBe(true);
+    expect(log).toEqual(['drain', 'stop', 'wait', 'wait', 'install', 'start']);
   });
 });
 

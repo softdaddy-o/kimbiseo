@@ -231,8 +231,10 @@ export interface UpgradeSteps {
   runningVersion(): Promise<string | null>;
   drain(): Promise<void>;
   stop(): Promise<void>;
-  /** Returns where the backup was written. The database lock is free once the server has stopped. */
+  /** Returns where the backup was written. A short `kim` command may hold the database for a moment after the server has stopped. */
   backup(): Promise<string>;
+  /** Wait between two tries of the backup while the database is held (tests pass their own). */
+  sleep?(ms: number): Promise<void>;
   /** Replaces the program (the user's own install command). */
   install(): Promise<void>;
   start(): Promise<void>;
@@ -273,7 +275,29 @@ export async function upgradeService(s: UpgradeSteps, expectVersion: string | ((
     if (!(await run('drain', () => s.drain()))) return out;
     if (!(await run('stop', () => s.stop()))) return out;
   }
-  if (!(await run('backup', async () => (out.backup = await s.backup())))) return out;
+  const sleep = s.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const backup = async (): Promise<void> => {
+    for (let tries = 1; ; tries++) {
+      try {
+        out.backup = await s.backup();
+        return;
+      } catch (e) {
+        if ((e as Error).name !== 'StorageLockedError' || tries >= 30) throw e;
+        await sleep(2000);
+      }
+    }
+  };
+  if (!(await run('backup', backup))) {
+    // Nothing was replaced or migrated yet, so the server that ran before comes back.
+    if (out.from !== null) {
+      const failed = out.failed!;
+      out.rollback = (await run('restart-old', () => s.start()))
+        ? 'nothing was replaced; the previous server was started again'
+        : 'nothing was replaced, but the previous server did not start: run kim service start';
+      out.failed = failed;
+    }
+    return out;
+  }
   if (!(await run('install', () => s.install()))) return back();
   if (!(await run('start', () => s.start()))) return back();
   if (!(await run('version-after', async () => (out.to = await s.runningVersion())))) return back();
