@@ -72,12 +72,13 @@ const DESCRIPTION = 'Pending change created by an automated assistant for a pers
 /** The mark a session's own change list carries: the provider and the first 8 characters of the session id. */
 const IDENTITY = /^session-[a-z0-9]+-([a-z0-9]{8})/i;
 
-/** The p4 calls inside a shell command, as `[verb, rest]`. Quotes separate too, so a command wrapped in `bash -lc` or `pwsh -Command` is read. */
+/** The p4 calls inside a shell command, as `[verb, arguments]`. Found also behind a quote, so a command wrapped in `bash -lc` or `pwsh -Command` is read; quotes are taken off the arguments. */
 export function p4Calls(commands: string[]): Array<[string, string]> {
   const out: Array<[string, string]> = [];
-  for (const part of commands.flatMap((c) => c.split(/[\n;&|'"`()]+/))) {
-    const m = /^\s*(?:\S*[\\/])?p4(?:\.exe)?(?:\s+-[pucdC]\s+\S+|\s+-ztag)*\s+(\w+)(.*)$/.exec(part);
-    if (m) out.push([m[1]!, m[2]!]);
+  // Redirections go first: the `&` of `2>&1` would otherwise split a call and leave a path that is none.
+  for (const part of commands.flatMap((c) => c.replace(/\d?>>?(?:&\d|\s*[^\s;&|]+)/g, ' ').split(/[\n;&|()]+/))) {
+    const m = /(?:^|[\s'"`\\/])p4(?:\.exe)?['"]?(?:\s+-[pucdC]\s+\S+|\s+-ztag)*\s+(\w+)(.*)$/.exec(part);
+    if (m) out.push([m[1]!, m[2]!.replace(/['"`]/g, '')]);
   }
   return out;
 }
@@ -92,6 +93,37 @@ const sameFile = (edited: string, depot: string): boolean => {
   return a.length < 2 ? a[0] === b.at(-1) : a.join('/') === b.join('/');
 };
 const namesChange = (rest: string, change: string): boolean => new RegExp(`(^|\\s)-c\\s*${change}(\\s|$)`).test(rest);
+
+const segments = (p: string): string[] => p.replace(/#[^#]*$/, '').split(/[\\/]+/).filter((x) => x !== '' && x !== '.');
+/** Both wildcards in one pass: `...` crosses folders, `*` stays inside one. */
+const pattern = (p: string): RegExp => new RegExp(`(^|/)${p.replace(/\.\.\.|\*|[.+^${}()|[\]\\?]/g, (m) => (m === '...' ? '.*' : m === '*' ? '[^/]*' : `\\${m}`))}$`, 'i');
+
+/**
+ * Whether a path argument (with p4 wildcards) covers this depot file. A depot or relative path must match from a folder boundary. A local
+ * absolute path shares only its tail with the depot path, so at least the folder and the name (or the folder and the wildcard) must match.
+ */
+const covers = (arg: string, depot: string): boolean => {
+  const file = depot.replace(/#[^#]*$/, '');
+  if (arg.startsWith('//')) return pattern(arg.slice(2)).test(file.slice(2));
+  const parts = segments(arg);
+  if (!/^(?:[A-Za-z]:|[\\/])/.test(arg)) return pattern(parts.join('/')).test(file);
+  for (let i = 0; i <= parts.length - 2; i++) if (pattern(parts.slice(i).join('/')).test(file)) return true;
+  return false;
+};
+
+/** Calls whose `-c` names where the files go, not where they are. */
+const MOVES = ['reopen', 'move', 'rename', 'unshelve'];
+
+/** Whether a p4 call of the run acted on this file in this change list: it names the change list, or a path that covers the file. A preview (`-n`) acts on nothing. */
+const actsOn = ([verb, rest]: [string, string], file: string, change: string, removing = false): boolean => {
+  if (/(^|\s)-n(\s|$)/.test(rest)) return false;
+  if (namesChange(rest, change)) return true;
+  // Another change list named by number: the call was about that one.
+  if (/(^|\s)-c\s*\d/.test(rest) && !(removing && MOVES.includes(verb))) return false;
+  const paths = rest.replace(/(^|\s)-[cdm]\s*\S+/g, ' ').split(/\s+/).filter((a) => a !== '' && !a.startsWith('-') && !a.startsWith('$'));
+  if (paths.length === 0) return verb === 'reconcile' || verb === 'rec';
+  return paths.some((a) => covers(a, file));
+};
 
 /** `p4 -ztag` output: one `... key value` line per field. Repeated records are separated by a line that starts a new first key. */
 export function tagged(out: string): Array<Record<string, string>> {
@@ -255,26 +287,26 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       const before = new Set(snap.opened);
       for (const f of opened) {
         if (before.has(f.key)) continue;
-        if (!o.allowOpenedInOwnChange) {
-          if (activity && !own.has(f.change) && (await ownerOf(f.change, activity)) === 'other' && !wrote(f.file)) notes.push(`another session opened a file during the run: ${f.key}`);
-          else out.push(`a file was opened during the run: ${f.key}`);
+        if (o.allowOpenedInOwnChange && (own.has(f.change) || marked.has(f.change))) continue;
+        const said = o.allowOpenedInOwnChange ? `a file was opened outside the run's own change list: ${f.key}` : `a file was opened during the run: ${f.key}`;
+        // Without a record of the run nothing can be told apart, and the difference counts against it.
+        if (!activity) {
+          out.push(said);
           continue;
         }
-        if (own.has(f.change) || marked.has(f.change)) continue;
-        const whose = activity ? await ownerOf(f.change, activity) : 'unknown';
-        if (whose === 'run') marked.add(f.change);
-        else if (whose === 'other' && !wrote(f.file) && !calls.some(([v, rest]) => OPENS.includes(v) && namesChange(rest, f.change))) notes.push(`another session opened a file during the run: ${f.key}`);
-        else out.push(`a file was opened outside the run's own change list: ${f.key}`);
+        const whose = own.has(f.change) ? 'run' : await ownerOf(f.change, activity);
+        if (whose === 'run' && o.allowOpenedInOwnChange) marked.add(f.change);
+        else if (whose === 'run' || wrote(f.file) || calls.some((c) => OPENS.includes(c[0]) && actsOn(c, f.file, f.change))) out.push(said);
+        else if (whose === 'other') notes.push(`another session opened a file during the run: ${f.key}`);
+        else notes.push(`warning: a file was opened during the run and neither a session mark nor the run's record says by whom: ${f.key}`);
       }
       if (bothWays) {
         const now = new Set(opened.map((f) => f.key));
         for (const key of snap.opened) {
           const inChange = key.slice(key.lastIndexOf('#') + 1);
           if (now.has(key) || own.has(inChange)) continue;
-          const name = baseName(key);
-          const ran = calls.some(([v, rest]) => REMOVES.includes(v) && (namesChange(rest, inChange) || rest.toLowerCase().includes(name) || (v === 'revert' && rest.includes('...') && !/(^|\s)-c\s*\d/.test(rest))));
-          const theirs = activity !== null && !ran && ((await ownerOf(inChange, activity)) === 'other' || (UNIT_REF.test(inChange) && (await changeSpec(inChange))?.Status !== 'pending'));
-          if (theirs) notes.push(`another session reverted, moved or submitted a file during the run: ${key}`);
+          const ran = calls.some((c) => REMOVES.includes(c[0]) && actsOn(c, key.slice(0, key.lastIndexOf('#')), inChange, true));
+          if (activity && !ran) notes.push(`a file open in another change list was reverted, moved or submitted during the run, not by a command of the run: ${key}`);
           else out.push(`a file open in another change list was reverted or moved during the run: ${key}`);
         }
       }

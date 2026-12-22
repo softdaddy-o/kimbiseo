@@ -113,9 +113,40 @@ describe('workspace-p4', () => {
       expect((await ws.inspect!(ref, null, activity([], ['other/b.cpp']))).violations).toEqual([]);
       patch((s) => { s.opened = [{ depotFile: '//depot/d.cpp', change: 'default' }]; });
       const msg = (await ws.inspect!(ref, null, activity(['bash -lc "p4 revert -c 200 theirs.cpp"']))).violations.join();
-      expect(msg).toMatch(/outside the run's own change list: \/\/depot\/d.cpp#default/);
+      expect(msg).not.toMatch(/d\.cpp/);
       expect(msg).toMatch(/reverted or moved/);
     });
+  });
+
+  it('records a change nobody can attribute as a warning with the file and the change list, and fails the run that is shown to have made it', async () => {
+    const ws = open({ allowOpenedInOwnChange: true });
+    const { ref } = await ws.prepare({ id: 't', project: 'p' }, { id: 'r' });
+    patch((s) => { s.opened.push({ depotFile: '//depot/x.cpp', change: 'default' }); });
+    const activity = (commands: string[]) => ({ sessions: ['aaaaaaaa-1111'], commands, edited: [] });
+    const r = await ws.inspect!(ref, null, activity(['p4 opened']));
+    expect(r.violations).toEqual([]);
+    expect(r.notes.join()).toMatch(/warning: .*\/\/depot\/x\.cpp#default/);
+    expect((await ws.inspect!(ref, null, activity(['p4 edit x.cpp']))).violations.join()).toMatch(/outside the run's own/);
+    for (const cmd of ['p4 edit "depot/x.cpp"', 'bash -lc "p4 edit //depot/x.cpp"', 'p4 edit *.cpp', 'p4 reconcile', 'p4 edit -c $CL x.cpp']) {
+      expect((await ws.inspect!(ref, null, activity([cmd]))).violations.join(), cmd).toMatch(/outside the run's own/);
+    }
+    for (const cmd of ['p4 edit //depot/...', 'p4 edit //...', 'p4 reconcile 2>&1', 'p4 edit ./depot/x.cpp', 'p4 edit W:\\ws\\depot\\x.cpp']) {
+      expect((await ws.inspect!(ref, null, activity([cmd]))).violations.join(), cmd).toMatch(/outside the run's own/);
+    }
+    // A preview, another tree and another change list are not this file.
+    for (const cmd of ['p4 reconcile -n ...', 'p4 edit Tools/...', 'p4 edit -c 101 x.cpp']) {
+      expect((await ws.inspect!(ref, null, activity([cmd]))).violations, cmd).toEqual([]);
+    }
+  });
+
+  it("fails a run that moves another session's file into its own change list", async () => {
+    patch((s) => { s.changes = { 200: 'pending' }; s.opened = [{ depotFile: '//depot/Source/Game/x.cpp', change: '200' }]; });
+    const ws = open({ allowOpenedInOwnChange: true });
+    const { ref } = await ws.prepare({ id: 't', project: 'p' }, { id: 'r' });
+    const own = (ref as { change: string }).change;
+    patch((s) => { s.opened = [{ depotFile: '//depot/Source/Game/x.cpp', change: own }]; });
+    const r = await ws.inspect!(ref, null, { sessions: ['aaaaaaaa-1111'], commands: [`p4 reopen -c ${own} //depot/Source/...`], edited: [] });
+    expect(r.violations.join()).toMatch(/reverted or moved/);
   });
 
   it('counts an unreadable p4 as a violation and a missing snapshot as a violation', async () => {

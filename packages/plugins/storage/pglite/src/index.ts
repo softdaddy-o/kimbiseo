@@ -544,7 +544,17 @@ export async function create(ctx: PluginContext): Promise<BackupableStorage> {
       loadDataDir = new File([readFileSync(options.restoreFrom)], 'pgdata.tar.gz', { type: 'application/x-gtar' });
     }
     // int8 comes back as a decimal string (never a BigInt, never a lossy number): task ids are strings in code.
-    const db = await PGlite.create(dir ?? 'memory://', { parsers: { [types.INT8]: (v: string) => v }, ...(loadDataDir ? { loadDataDir } : {}) });
+    // The engine's own words are kept: PGlite reports a failed start as one fixed sentence, which says nothing about the cause.
+    const said: string[] = [];
+    const onStderr = (line: unknown): boolean => {
+      said.push(String(line));
+      if (said.length > 20) said.shift();
+      return false;
+    };
+    const db = await PGlite.create(dir ?? 'memory://', { onStderr, parsers: { [types.INT8]: (v: string) => v }, ...(loadDataDir ? { loadDataDir } : {}) } as never).catch((e: Error) => {
+      e.message = `${e.message} (data directory ${dir ?? 'memory'}; engine: ${said.join(' | ').slice(-1500) || 'silent'})`;
+      throw e;
+    });
     return new PgStorage({ db, tables: new Map(), pending: new Map(), defining: Promise.resolve(), strictIndexes: options.strictIndexes === true, release, closed: false }, '');
   } catch (e) {
     release();
