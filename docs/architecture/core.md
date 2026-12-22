@@ -908,7 +908,7 @@ export const ledgerContract = defineContract({
 { "id": "anthropic-api", "package": "@kimbiseo/provider-anthropic-api", "options": {
   "baseUrl": "https://api.anthropic.com",
   "keyEnv": "ANTHROPIC_API_KEY",
-  "defaultModel": "claude-sonnet-5-5",
+  "defaultModel": "claude-sonnet-5-6",
   "maxTokens": 8192
 } }
 ```
