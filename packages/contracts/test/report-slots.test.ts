@@ -19,6 +19,12 @@ describe('reportSlots: one current report per name', () => {
     expect(slots).toHaveLength(1);
     expect(slots[0]!.current.id).toBe('2');
   });
+  it('merges two groups that one report links by name and title', () => {
+    const slots = reportSlots([rep('3', 'a.md', 'T3', '2026-01-03T00:00:00Z'), rep('2', 'b.md', 'T2', '2026-01-02T00:00:00Z'), rep('1', 'a.md', 'T2', '2026-01-01T00:00:00Z')]);
+    expect(slots).toHaveLength(1);
+    expect(slots[0]!.current.id).toBe('3');
+    expect(slots[0]!.earlier).toHaveLength(2);
+  });
   it('runs from its own source text (the web page)', () => {
     const copy = new Function(`${reportSlots.toString()}; return reportSlots;`)() as typeof reportSlots;
     expect(copy([rep('1', 'a.md', 'A', '2026-01-01T00:00:00Z')])).toHaveLength(1);
@@ -26,6 +32,10 @@ describe('reportSlots: one current report per name', () => {
 });
 
 describe('originDescription', () => {
+  it('reads a Korean purpose label from the request words', () => {
+    const userWords = 'x. \uBAA9\uC801: keep it small \uD604\uC0C1: big';
+    expect(originDescription({ title: 't', body: { userWords }, by: 'user', via: 'create', at: '2026-12-22' })).toContain('Purpose: keep it small\n');
+  });
   it('states purpose, origin and related tasks', () => {
     const text = originDescription({ title: 'Fix the land tool', body: { userWords: 'New task. Purpose: child processes end with it. Success: found in #2163' }, by: 'coordinator:x', via: 'inbox:1', at: '2026-12-22T01:00:00.000Z' });
     expect(text).toContain('Purpose: child processes end with it.');

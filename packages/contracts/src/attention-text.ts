@@ -234,7 +234,7 @@ export function attentionText(item: AttentionItem, tr: AttentionTr = identity): 
 export function originDescription(facts: { title: string; body: Record<string, unknown>; goal?: string | undefined; by: string; via: string; at: string }): string {
   const field = (k: string): string => (typeof facts.body[k] === 'string' ? (facts.body[k] as string).trim() : '');
   const words = field('userWords');
-  const said = /(?:^|[\s.])(?:\\uBAA9\\uC801|Purpose)\s*:\s*([^\n]+?)(?=\s+(?:\\uD604\\uC0C1|\\uC6D0\\uC778|\\uC131\\uACF5\\uC758 \\uC815\\uC758|\\uC791\\uC5C5 \\uC0C1\\uC138|Success)\s*:|\n|$)/.exec(words)?.[1]?.trim() ?? '';
+  const said = /(?:^|[\s.])(?:\uBAA9\uC801|Purpose)\s*:\s*([^\n]+?)(?=\s+(?:\uD604\uC0C1|\uC6D0\uC778|\uC131\uACF5\uC758 \uC815\uC758|\uC791\uC5C5 \uC0C1\uC138|Success)\s*:|\n|$)/.exec(words)?.[1]?.trim() ?? '';
   const purpose = field('purpose') || facts.goal?.trim() || said;
   const related = [...new Set([...`${facts.title}\n${words}`.matchAll(/#(\d{1,7})\b/g)].map((m) => `#${m[1]}`))];
   const lines = [`Purpose: ${purpose || 'not stated by the requester'}`];

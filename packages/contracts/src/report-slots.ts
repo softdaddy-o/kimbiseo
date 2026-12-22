@@ -19,11 +19,19 @@ export function reportSlots<T extends ReportLike>(reports: readonly T[]): Array<
       keys.push('n:' + name);
     }
     if (typeof meta.title === 'string' && meta.title.trim() !== '') keys.push('t:' + meta.title.trim().toLowerCase());
-    let slot = keys.map((k) => byKey.get(k)).find((s) => s !== undefined);
-    if (slot) slot.earlier.push(r);
+    const found = [...new Set(keys.map((k) => byKey.get(k)).filter((s): s is { current: T; earlier: T[] } => s !== undefined))];
+    let slot = found[0];
+    if (!slot) slots.push((slot = { current: r, earlier: [] }));
     else {
-      slot = { current: r, earlier: [] };
-      slots.push(slot);
+      // A report that shares a key with two groups makes them one. The groups were opened newest first, so the first keeps its current.
+      found.sort((a, b) => slots.indexOf(a) - slots.indexOf(b));
+      slot = found[0]!;
+      for (const other of found.slice(1)) {
+        slot.earlier.push(other.current, ...other.earlier);
+        slots.splice(slots.indexOf(other), 1);
+        for (const [k, v] of byKey) if (v === other) byKey.set(k, slot);
+      }
+      slot.earlier.push(r);
     }
     for (const k of keys) byKey.set(k, slot);
   }
