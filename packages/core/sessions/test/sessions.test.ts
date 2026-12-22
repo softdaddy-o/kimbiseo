@@ -381,7 +381,8 @@ describe('sessions', () => {
   });
 
   it('adopts a live wrapper whose own start-time estimate is far off, because its command line names the run', async (ctx) => {
-    const run = await reserve('[sleep=20000]');
+    // The run must outlive the OS readings below: on a loaded PC each takes many seconds, and the run is cancelled at the end.
+    const run = await reserve('[sleep=180000]');
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const wrapperPid = started.run.pid as number;
     if ((await findNodeProcessesByCommandLine(run.runDir)) === null) {

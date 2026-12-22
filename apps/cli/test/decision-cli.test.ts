@@ -35,7 +35,8 @@ describe('kim decision', () => {
     expect(text.stderr).toContain('refused: open-decision-exists (one decision is open on this task');
     expect((await kim(home, ['decision', 'list', '--state', 'open'])).stdout).toContain(id);
     const shown = (await kim(home, ['decision', 'show', id])).stdout;
-    expect(shown).toContain('B* Change');
+    expect(shown).toContain('  - B. Change | then: Rebakes it.');
+    expect(shown).toContain('B  kim decision decide ');
     expect(shown).toContain(`link: #/decision/${id}`);
     expect((await kim(home, ['todo'])).stdout).toContain(`decision:${id}`);
 

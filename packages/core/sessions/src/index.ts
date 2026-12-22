@@ -588,8 +588,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
    * start time is never replaced by whatever the pid looks like now or made up. With no evidence it stays null.
    * Returns null when the pid belongs to another process.
    */
-  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string, opts: { force?: boolean; trustOs?: boolean } = {}): Promise<RunRow | null> {
-    const wrapper = await checkIdentity(receipt.wrapperPid, opts.trustOs ? null : validIso(receipt.wrapperBornAt));
+  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string, opts: { force?: boolean; trustOs?: boolean; osBornAtMs?: number | null } = {}): Promise<RunRow | null> {
+    // `osBornAtMs` is the creation time the command-line search already read for this pid: it is used as it is, so the adoption does not depend on a second OS reading that may fail on a loaded machine.
+    const wrapper = opts.trustOs && typeof opts.osBornAtMs === 'number' ? { result: 'unverified' as const, bornAt: iso(new Date(opts.osBornAtMs)) } : await checkIdentity(receipt.wrapperPid, opts.trustOs ? null : validIso(receipt.wrapperBornAt));
     if (wrapper.result === 'mismatch' && !opts.force) return null;
     const child = receipt.childPid ? await checkIdentity(receipt.childPid, validIso(receipt.childBornAt)) : { result: 'unverified' as const, bornAt: null };
     const hb = heartbeatAt(row.runDir as string);
@@ -615,8 +616,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const adopted = await adoptReceipt(row, receipt, 'receipt');
     if (adopted) return { row: adopted, lost: false };
     const found = await findNodeProcessesByCommandLine(row.runDir as string);
-    if (found?.some((p) => p.pid === receipt.wrapperPid)) {
-      const byCommandLine = await adoptReceipt(row, receipt, 'command-line', { trustOs: true });
+    const hit = found?.find((p) => p.pid === receipt.wrapperPid);
+    if (hit) {
+      const byCommandLine = await adoptReceipt(row, receipt, 'command-line', { trustOs: true, osBornAtMs: hit.startedAt });
       if (byCommandLine) return { row: byCommandLine, lost: false };
       return { row: (await getRow(row.id)) as RunRow, lost: false };
     }

@@ -59,7 +59,7 @@ export async function readOwnerCards(src: CardReader, items: readonly ActionItem
         }
       }
       const runId = /^result-review:(.+)$/.exec(String(subjects.get(o.askId) ?? ''))?.[1];
-      if (o.askKind === 'result_review' && runId !== undefined && runs?.get) {
+      if (i.kind === 'review' && runId !== undefined && runs?.get) {
         try {
           const r = (await runs.get({ runId }))?.result as { text?: unknown } | undefined;
           src_.resultText = typeof r?.text === 'string' ? r.text : null;
