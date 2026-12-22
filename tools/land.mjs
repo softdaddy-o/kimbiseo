@@ -9,15 +9,17 @@
 //      held prints who holds it and waits; a lock whose pid is dead is taken over; a lock that cannot be read or written refuses the land.
 //      It is released when this process ends, however it ends.
 //   3. fast-forward  origin/main is fetched and is an ancestor of HEAD, and HEAD is ahead of it (checked after the wait, so it is current)
-//   4. receipt  `tools/receipt.mjs` runs on HEAD
+//   4. receipt  `tools/receipt.mjs` runs on HEAD. `tools/land-reaper.mjs` is started first: however land ends (a kill by pid included), it
+//      ends by pid the processes the run left
 //   5. receipt-file  the receipt file of HEAD's exact commit says ok and clean, and `verifyReceipt` holds it
 //   6. fast-forward again  origin/main did not move during the run
 //   7. push  `git push origin HEAD:main`
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bystanders, listProcesses, ownersOf } from './land-reaper.mjs';
 import { verifyReceipt } from './receipt.mjs';
 
 /** Fixed per-user folder for the machine-wide lock. It never falls back to OS TEMP. */
@@ -151,12 +153,42 @@ export async function land({ git, gitOk, runReceipt, readReceipt, lock = async (
   }
 }
 
+/** Starts the watcher of this land. A failure to start only leaves the cleanup out: it never refuses a land. */
+function startReaper(root, log) {
+  const dir = join(root, '.kimbiseo');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // the watcher then only has no log
+  }
+  const since = Date.now();
+  // Read here, before the receipt: once npm is killed its shell is gone and the chain cannot be followed any more.
+  let owners = [];
+  let spared = [];
+  try {
+    const table = listProcesses();
+    owners = ownersOf(table, process.pid);
+    spared = bystanders(table, root).filter((pid) => pid !== process.pid);
+  } catch (e) {
+    log(`warning: cannot list processes (${e.message}); a kill of npm alone will not end this land`);
+  }
+  const args = [join(root, 'tools', 'land-reaper.mjs'), '--start', String(process.pid), String(since), join(dir, 'land-reaper.log'), owners.join(','), spared.join(',')];
+  const r = spawnSync(process.execPath, args, { stdio: 'ignore', windowsHide: true });
+  if (r.status !== 0) log('warning: cannot start the process cleanup; a killed land may leave processes behind');
+}
+
 function main() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true }).trim();
   const git = (args) => run(args);
   const gitOk = (args) => spawnSync('git', args, { cwd: root, stdio: 'ignore', windowsHide: true }).status === 0;
-  const runReceipt = async () => spawnSync(process.execPath, [join(root, 'tools', 'receipt.mjs')], { cwd: root, stdio: 'inherit', windowsHide: true }).status ?? 1;
+  // Not spawnSync: it blocks the event loop, so a signal to land would wait for the whole receipt run.
+  const runReceipt = () => new Promise((done) => {
+    startReaper(root, log);
+    const child = spawn(process.execPath, [join(root, 'tools', 'receipt.mjs')], { cwd: root, stdio: 'inherit', windowsHide: true });
+    child.on('error', () => done(1));
+    child.on('close', (code) => done(code ?? 1));
+  });
   const readReceipt = (commit) => {
     const file = join(root, '.kimbiseo', 'receipts', `${commit}.json`);
     return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;

@@ -106,6 +106,7 @@
     "tools/test/changed-git.test.ts",
     "tools/test/gate.test.ts",
     "tools/test/install.test.ts",
+    "tools/test/land-reaper.test.ts",
     "tools/test/packs.test.ts",
     "tools/test/resources-e2e.test.ts",
     "tools/test/resources-migrate-v1.test.ts"
