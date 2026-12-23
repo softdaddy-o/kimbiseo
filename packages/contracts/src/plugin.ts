@@ -112,7 +112,6 @@ export type HttpMediaObject =
       ranges: boolean;
       /** `range` is inclusive. */
       open(range?: { start: number; end: number }): Promise<AsyncIterable<Uint8Array>>;
-      /** A store that signs its own addresses: the address to send the caller to. */
     };
 
 export interface HttpMedia {
