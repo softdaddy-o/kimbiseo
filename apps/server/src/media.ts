@@ -93,11 +93,9 @@ export function createServerMedia(host: Host): ServerMedia {
       try {
         const found = await store.stat(at.key);
         if (!found) return { ok: false, reason: 'gone', key: at.key };
-        const signed = store.signedUrl?.bind(store);
         return {
           ok: true, key: at.key, mime: meta.mime, bytes: found.bytes, ranges: store.capabilities.range,
           open: async (range) => (await store.open(at.key, range)).body,
-          ...(signed ? { redirect: (seconds: number) => signed(at.key, seconds) } : {}),
         };
       } catch (e) {
         const gone = e instanceof MediaStoreError && e.code === 'not-found';

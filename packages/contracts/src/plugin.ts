@@ -113,7 +113,6 @@ export type HttpMediaObject =
       /** `range` is inclusive. */
       open(range?: { start: number; end: number }): Promise<AsyncIterable<Uint8Array>>;
       /** A store that signs its own addresses: the address to send the caller to. */
-      redirect?: (seconds: number) => Promise<string>;
     };
 
 export interface HttpMedia {

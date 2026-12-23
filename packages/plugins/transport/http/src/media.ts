@@ -115,11 +115,6 @@ export function mediaRoutes(media: HttpMedia, logger?: Pick<Logger, 'warn'>): Me
       const want = Buffer.from(sign(task, artifact, object.key, expires));
       if (given.length !== want.length || !timingSafeEqual(given, want)) return invalid();
       if (!object.ok) return refuse(res, OBJECT_REFUSAL[object.reason][0], object.reason, OBJECT_REFUSAL[object.reason][1], SEALED);
-      if (object.redirect) {
-        res.writeHead(302, { ...SEALED, location: await object.redirect(Math.max(1, Math.round((expires - Date.now()) / 1000))), 'content-length': '0' });
-        res.end();
-        return;
-      }
       const headers: Record<string, string> = { ...SEALED, 'content-type': object.mime, 'content-disposition': 'inline', ...(object.ranges ? { 'accept-ranges': 'bytes' } : {}) };
       const range = object.ranges ? parseRange(req.headers.range, object.bytes) : null;
       if (range === 'unsatisfiable') {
