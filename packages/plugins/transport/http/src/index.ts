@@ -31,8 +31,8 @@ export const bodyLimit = (module: string, op: string): number => (module === 'se
 /** A frame address works this long: long enough to load the frame and reload it, short enough that a copied address is dead soon. */
 const FRAME_TTL_MS = 10 * 60_000;
 const FRAME_KEY = /^[\x21-\x7e]{1,300}$/;
-/** The policy of a frame document: the report's own style, pictures embedded in it and nothing else; no script, form, popup, frame, base or request; the frame has no origin (sandbox). */
-const FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
+/** The policy of a frame document: the report's own style, pictures and clips embedded in it and nothing else; no script, form, popup, frame, base or request; the frame has no origin (sandbox). */
+const FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
 /** The time a caller has to send an ordinary request. An upload of media is bounded by its own idle time and by the whole-request limit. */
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Longer than the longest upload, and shorter than the hour after which the recovery reaps an unfinished one. */

@@ -344,6 +344,7 @@ describe('an html report in a frame of the page', () => {
     const csp = frame.headers.get('content-security-policy')!;
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain('img-src data:');
+    expect(csp).toContain('media-src data:'); // a clip embedded in the report plays
     expect(csp).toMatch(/(^|; )sandbox$/);
     expect(csp).not.toContain('script-src');
     expect(csp).not.toContain('allow-');
