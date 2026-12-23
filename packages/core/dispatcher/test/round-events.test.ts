@@ -231,6 +231,6 @@ describe('the input schemas', () => {
   it('refuse a window that lacks a step, and accept names that have no schema', () => {
     expect(parseTraceInputs('dispatcher.rounds.window', { windowStart: 'x' }).ok).toBe(false);
     expect(parseTraceInputs('dispatcher.run.applied', { anything: 1 })).toEqual({ ok: true });
-    expect(Object.keys(TRACE_INPUT_SCHEMAS).sort()).toEqual(['dispatcher.round.discarded', 'dispatcher.round.slow', 'dispatcher.rounds.window', 'server.load.window', 'server.loop.blocked', 'server.started', 'server.watchdog.cap_reached', 'server.watchdog.killed', 'sessions.run.idle']);
+    expect(Object.keys(TRACE_INPUT_SCHEMAS).sort()).toEqual(['dispatcher.round.discarded', 'dispatcher.round.slow', 'dispatcher.rounds.window', 'server.config.rejected', 'server.load.window', 'server.loop.blocked', 'server.started', 'server.watchdog.cap_reached', 'server.watchdog.killed', 'sessions.run.idle']);
   });
 });
