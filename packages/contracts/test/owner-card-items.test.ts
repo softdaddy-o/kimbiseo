@@ -17,7 +17,16 @@ describe('readResultReport', () => {
   });
   it('takes the links of the text as evidence when there is no evidence heading, and shows none when there is nothing', () => {
     expect(readResultReport('## Conclusion\nok\nsee https://example.invalid/a and https://example.invalid/a and https://example.invalid/b').evidence).toEqual(['https://example.invalid/a', 'https://example.invalid/b']);
-    expect(readResultReport('just words')).toEqual({ conclusion: null, evidence: [], conclusionTooLong: false });
+    expect(readResultReport('# Report\n\n## Work\n- a step').conclusion).toBeNull();
+    expect(readResultReport('just words')).toEqual({ conclusion: 'just words', evidence: [], conclusionTooLong: false });
+    expect(readResultReport('# Title only\n\n## Work\n| a |\n```\ncode\n```\n').conclusion).toBeNull();
+  });
+  it('takes a labelled line, and else the opening line, as the conclusion (the shapes of the results of #1930 and #2264)', () => {
+    const labelled = `**${KO_CONCLUSION}:** The check is done.\n\nMore text.\n\n## Conditions\n- x`;
+    expect(readResultReport(labelled).conclusion).toBe('The check is done.');
+    expect(readResultReport('Intro line.\n\nConclusion: it shipped.').conclusion).toBe('it shipped.');
+    expect(readResultReport('All 44 items are classified.\n\n**By number**\n\n| kind | n |\n|---|---|').conclusion).toBe('All 44 items are classified.');
+    expect(readResultReport('# Report\n\nWhat was checked:\n- the first item\nKIM-OUTCOME: done').conclusion).toBe('the first item');
   });
   it('cuts a conclusion longer than the limit and says so', () => {
     const r = readResultReport(`## Conclusion\n${'x'.repeat(RESULT_CONCLUSION_LIMIT + 50)}`);
@@ -25,7 +34,8 @@ describe('readResultReport', () => {
     expect(r.conclusion!.length).toBe(RESULT_CONCLUSION_LIMIT);
   });
   it('names what a report lacks', () => {
-    expect(resultReportFlaws('done it')).toEqual(['conclusion', 'evidence']);
+    expect(resultReportFlaws('done it')).toEqual(['evidence']);
+    expect(resultReportFlaws('## Only a heading')).toEqual(['conclusion', 'evidence']);
     expect(resultReportFlaws('## Conclusion\nok\n\n## Evidence\n- r')).toEqual([]);
     expect(resultReportFlaws(`## Conclusion\n${'y'.repeat(400)}\n- https://example.invalid/a`)).toEqual(['conclusion-too-long']);
   });
@@ -53,7 +63,7 @@ describe('the review card (the shape of the review of #2206)', () => {
       'continue  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 continue --text "..."   [button: Accept and continue]',
     ]);
   });
-  it('a result with no conclusion heading shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
+  it('a result with no line of prose shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
     const card = ownerCardOfReview({ ...reviewItem, id: 'ask:01MACPWTXT1QAVHXXVAQ65EXGN', taskId: '2180' }, reviewAsk, '# Round 4 final report\n\n## What was done\n- updated the contracts');
     expect(card.missing).toEqual(['conclusion', 'evidence']);
     expect(card.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });

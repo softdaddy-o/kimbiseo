@@ -289,7 +289,7 @@ describe('submit', () => {
     const h = await boot();
     const weak = await h.mk();
     await h.claim(S1, weak);
-    expect(await h.submit(S1, weak, { text: 'done it' })).toMatchObject({ ok: true, state: 'done' });
+    expect(await h.submit(S1, weak, { text: '## Notes' })).toMatchObject({ ok: true, state: 'done' });
     const lines = (await h.l.thread({ taskId: weak, limit: 50 })).filter((e) => e.kind === 'system' && e.text.startsWith('The result lacks'));
     expect(lines).toHaveLength(1);
     expect(lines[0]!.text).toContain('conclusion, evidence');

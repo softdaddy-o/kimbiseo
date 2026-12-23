@@ -11,7 +11,7 @@
 
 - The card is **derived**, never stored: each field has one source (section 2). The web has no field of its own; it draws `card.rows` as they come. This is what makes the web a 1:1 sugar of the CLI.
 - A missing field is shown on the card as `missing: <names>`, so an incomplete item is visible to the owner, and not hidden by a polite layout.
-- Result reviews take their text from the result report (its `## Conclusion` heading, evidence links) because that is where the author already wrote it; the review question text stays a fixed label.
+- Result reviews take their text from the result report (its conclusion line, evidence links) because that is where the author already wrote it; the review question text stays a fixed label.
 - `kim submit` only **warns** (the task would stall if it refused at the end of a long run); `kim decision file` **refuses**, because filing is the moment the author still knows the answer.
 
 ## 1. Why: the failures this fixes
@@ -35,7 +35,7 @@
 | `ref` | task or milestone, with project name | task row | derived |
 | `whyNow` | what this unblocks or what changed, one sentence | decision `whyNow`; review: derived "task #N is ready for your OK since <time>"; spec: the first open item | decision file |
 | `blocks` | tasks waiting for this answer | ledger `blockedBy` graph | derived |
-| `context` | at most 600 characters of background | decision `context`; review: the `## Conclusion` of the result report | decision file |
+| `context` | at most 600 characters of background | decision `context`; review: the conclusion line of the result report | decision file |
 | `options[]` (spec: every open item has its own `options[]`, listed one by one; a count alone is not a card) | `{ id, label, effect, pros, cons }`; `effect` says what happens next if chosen | decision `options`; review: the workflow table (`approve`: task is closed as done; `changes`: task returns to work with your text) | decision file (every option has `effect`) |
 | `recommend` | option id and one-sentence reason, or none | decision `recommend`, `recommendWhy`; review: `ask.recommend` | decision file (when more than one option) |
 | `evidence[]` | `{ label, ref }`: report refs, links, change lists | decision `evidence`; review: the result report and its artifacts | decision file (at least one, or `noEvidence` with a reason) |
@@ -58,8 +58,8 @@ Limits: `whyNow` 200, `waitCost` 200, `undo` 200, `effect` 160, `evidence[].labe
 ## 3. Where the fields are stored (no new table)
 
 - Decision: `DecisionMeta` gains `whyNow`, `waitCost`, `undo`, `evidence`, `noEvidence`, `options[].effect`, all with default `null` or empty so that old rows parse (`z.object` with defaults; the row hash is unchanged for old rows).
-- Review: the card reads the result text of the run that the question names (the ask `subject` is `result-review:<runId>`; `sessions.get` gives the text). Nothing new is stored. The words of each option (label, what it does) come from the workflow through `ledger.attention`, the one source of those words; the card holds no sentence of its own for them. `kim submit` warns when the result text has no conclusion line (`## Conclusion`, or the Korean heading of the same meaning), no evidence link, or longer than the limit; the warning is written to the task thread.
-- Review card (`kind = review`), exactly four statements: the result conclusion in one line (the first line under the `## Conclusion` heading of the result report), what `approve` does (the task is closed as done), what `changes` does (the task goes back to work with your text), and where the evidence is (report ref and artifacts). A result with no conclusion line shows `Missing: conclusion`.
+- Review: the card reads the result text of the run that the question names (the ask `subject` is `result-review:<runId>`; `sessions.get` gives the text). Nothing new is stored. The words of each option (label, what it does) come from the workflow through `ledger.attention`, the one source of those words; the card holds no sentence of its own for them. `kim submit` warns when the result text has no conclusion line (see below), no evidence link, or longer than the limit; the warning is written to the task thread.
+- Review card (`kind = review`), exactly four statements: the result conclusion in one line (of the result report: the first line under a `## Conclusion` heading, else the rest of a line labelled `Conclusion:`, else the first line of prose before the first section heading; the Korean word of the same meaning counts too), what `approve` does (the task is closed as done), what `changes` does (the task goes back to work with your text), and where the evidence is (report ref and artifacts). A result with none of these shows `Missing: conclusion`.
 - Spec gap card (`kind = spec`): one block per open specification item with its question, its options and the recommended answer; `answerWith` gives one command per item.
 - Ask kinds `user_action`, `spec_gap`, `notice`: fields come from the ask row and the specification items; `spec_gap` lists its open items (a missing list is a defect of the card, not of the ask).
 
