@@ -70,6 +70,8 @@ export function createMediaUploads(o: { idleMs?: number } = {}) {
     chunk(owner: string, uploadId: string, offset: number, data: Uint8Array): Promise<UploadStep> {
       const u = open.get(uploadId);
       if (!u || u.owner !== owner) return Promise.resolve(refused('no-such-upload'));
+      // Every accepted chunk makes progress: one that carries nothing (also text that is no base64) would keep a slot and restart the idle time.
+      if (data.length === 0) return Promise.resolve(refused('empty-chunk'));
       // A repeated or reordered chunk would corrupt the object; the upload stays as it is.
       if (!u.give || offset !== u.received) return Promise.resolve(refused('out-of-order'));
       const give = u.give;

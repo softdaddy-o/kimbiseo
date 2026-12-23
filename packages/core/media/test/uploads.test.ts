@@ -22,6 +22,22 @@ describe('an upload sent as calls', () => {
     expect(await u.chunk('me', first.uploadId, 6, Buffer.from('g'))).toEqual({ done: true, result: { ok: false, reason: 'no-such-upload' } });
   });
 
+  it('refuses a chunk that carries nothing, and the idle time goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const u = createMediaUploads({ idleMs: 1_000 });
+      let seen: AttachMediaResult | undefined;
+      const first = await u.start('me', 6, async (body) => (seen = await collect(body)));
+      if (first.done) throw new Error('done too early');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await u.chunk('me', first.uploadId, 0, Buffer.from('!', 'base64'))).toEqual({ done: true, result: { ok: false, reason: 'empty-chunk' } });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(seen).toEqual({ ok: false, reason: 'upload-failed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers at once when nothing is wanted', async () => {
     const u = createMediaUploads();
     expect(await u.start('me', 6, async () => ({ ok: false, reason: 'too-large' }))).toEqual({ done: true, result: { ok: false, reason: 'too-large' } });
