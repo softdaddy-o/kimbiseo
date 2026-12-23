@@ -252,12 +252,19 @@ export function create(ctx: PluginContext): WorkspaceInstance {
   }
 
   /**
-   * Whether the run's work is on the base: its commit is an ancestor, or every commit since the base it started from has an equal patch there
-   * (a rebase or a cherry-pick). A squash of several commits is not recognized. A commit that cannot be read counts as not on the base.
+   * Whether the run's work is found on the base: its commit is an ancestor, or every commit since the base it started from has an equal patch
+   * there (a rebase or a cherry-pick). A squash of several commits is not recognized. Throws when git cannot answer (no repository, no such
+   * base, a failing command), so that a check that did not run never reads as an answer.
    */
   async function onBase(sha: string, base: string, from: string): Promise<boolean> {
-    if (await isAncestor(sha, base)) return true;
-    const marks = await git(['cherry', base, sha, from], repo).then((r) => r.stdout.split('\n').filter(Boolean), () => []);
+    await git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], repo);
+    try {
+      await git(['merge-base', '--is-ancestor', sha, base], repo);
+      return true;
+    } catch (e) {
+      if ((e as { code?: unknown }).code !== 1) throw e;
+    }
+    const marks = (await git(['cherry', base, sha, from], repo)).stdout.split('\n').filter(Boolean);
     return marks.length > 0 && marks.every((l) => l.startsWith('-'));
   }
 
@@ -323,11 +330,21 @@ export function create(ctx: PluginContext): WorkspaceInstance {
     async pendingLanding(ref) {
       const { name } = ref as { name: string };
       const meta = readMeta(root, name);
-      if (!meta) return null;
+      if (!meta) return { state: 'unknown', sha: null, ref: `${landingPrefix}${name}`, reasons: ['the record of the clone cannot be read'] };
       const { state, sha, ref: at, reasons } = meta.landing;
       if (state !== 'fetched' && state !== 'rejected') return null;
-      if (sha && (await onBase(sha, meta.source.base, meta.source.baseSha))) return null;
-      return { state, sha: sha ?? null, ref: state === 'fetched' ? (at ?? null) : null, reasons: reasons ?? [] };
+      const pending = { state, sha: sha ?? null, ref: state === 'fetched' ? (at ?? null) : null, reasons: reasons ?? [] };
+      if (!sha) return pending;
+      try {
+        // A rejected commit may never have reached the source (its ref was dropped): then it is on no branch of it.
+        if (state === 'rejected' && !(await git(['cat-file', '-e', `${sha}^{commit}`], repo).then(() => true, () => false))) {
+          await git(['rev-parse', '--git-dir'], repo);
+          return pending;
+        }
+        return (await onBase(sha, meta.source.base, meta.source.baseSha)) ? null : pending;
+      } catch (e) {
+        return { ...pending, state: 'unknown', reasons: [(e as Error).message.split('\n').filter(Boolean).slice(-1)[0] ?? 'git failed'] };
+      }
     },
     async finalize(ref, outcome) {
       const { dir, name } = ref as { dir: string; name: string };

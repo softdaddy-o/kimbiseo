@@ -119,7 +119,7 @@ export const actorOfRun = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'wor
 export const runMatchesBy = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'workerKind' | 'workerId' | 'profile'>, by: string): boolean =>
   by === 'kim' ? run.kind !== 'external' : by === 'elsewhere' ? run.kind === 'external' : by.endsWith(':*') ? actorOfRun(run).startsWith(by.slice(0, -1)) : actorOfRun(run) === by || workerOf(run).id === by;
 
-export const RunLanding = z.object({ runId: z.string(), state: z.enum(['fetched', 'rejected']), sha: z.string().nullable(), ref: z.string().nullable(), reasons: z.array(z.string()) });
+export const RunLanding = z.object({ runId: z.string(), state: z.enum(['fetched', 'rejected', 'unknown']), sha: z.string().nullable(), ref: z.string().nullable(), reasons: z.array(z.string()) });
 export type RunLanding = z.infer<typeof RunLanding>;
 
 export const sessionsContract = defineContract({

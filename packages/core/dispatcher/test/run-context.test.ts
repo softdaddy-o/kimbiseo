@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
-import { CAPABILITY_PROTOCOL, OUTCOME_PROTOCOL, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { CAPABILITY_PROTOCOL, OUTCOME_PROTOCOL, RESULT_PROTOCOL, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage } from '@kimbiseo/sdk/testing';
 import { buildTaskContext, contextCap, createDispatcher } from '@kimbiseo/dispatcher';
 
@@ -80,7 +80,7 @@ describe('buildTaskContext', () => {
 });
 
 // Every worker run ends with the way to say a tool is missing (abilities.md); these tests are about the task text and its history, so the line is taken off.
-const bare = (prompt: string | undefined): string => (prompt ?? '').replace(`\n\n${CAPABILITY_PROTOCOL}\n\n${OUTCOME_PROTOCOL}`, '');
+const bare = (prompt: string | undefined): string => (prompt ?? '').replace(`\n\n${CAPABILITY_PROTOCOL}\n\n${RESULT_PROTOCOL}\n\n${OUTCOME_PROTOCOL}`, '');
 
 describe('dispatcher run prompt', () => {
   let storage: Storage;

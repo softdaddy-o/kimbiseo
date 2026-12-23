@@ -17,16 +17,12 @@ describe('readResultReport', () => {
   });
   it('takes the links of the text as evidence when there is no evidence heading, and shows none when there is nothing', () => {
     expect(readResultReport('## Conclusion\nok\nsee https://example.invalid/a and https://example.invalid/a and https://example.invalid/b').evidence).toEqual(['https://example.invalid/a', 'https://example.invalid/b']);
-    expect(readResultReport('# Report\n\n## Work\n- a step').conclusion).toBeNull();
-    expect(readResultReport('just words')).toEqual({ conclusion: 'just words', evidence: [], conclusionTooLong: false });
-    expect(readResultReport('# Title only\n\n## Work\n| a |\n```\ncode\n```\n').conclusion).toBeNull();
+    expect(readResultReport('just words')).toEqual({ conclusion: null, evidence: [], conclusionTooLong: false });
   });
-  it('takes a labelled line, and else the opening line, as the conclusion (the shapes of the results of #1930 and #2264)', () => {
-    const labelled = `**${KO_CONCLUSION}:** The check is done.\n\nMore text.\n\n## Conditions\n- x`;
-    expect(readResultReport(labelled).conclusion).toBe('The check is done.');
+  it('reads a labelled line, and takes no other line as the conclusion', () => {
+    expect(readResultReport(`**${KO_CONCLUSION}:** The check is done.\n\nMore text.`).conclusion).toBe('The check is done.');
     expect(readResultReport('Intro line.\n\nConclusion: it shipped.').conclusion).toBe('it shipped.');
-    expect(readResultReport('All 44 items are classified.\n\n**By number**\n\n| kind | n |\n|---|---|').conclusion).toBe('All 44 items are classified.');
-    expect(readResultReport('# Report\n\nWhat was checked:\n- the first item\nKIM-OUTCOME: done').conclusion).toBe('the first item');
+    expect(readResultReport('All 44 items are classified.\n\n**By number**').conclusion).toBeNull();
   });
   it('cuts a conclusion longer than the limit and says so', () => {
     const r = readResultReport(`## Conclusion\n${'x'.repeat(RESULT_CONCLUSION_LIMIT + 50)}`);
@@ -34,8 +30,7 @@ describe('readResultReport', () => {
     expect(r.conclusion!.length).toBe(RESULT_CONCLUSION_LIMIT);
   });
   it('names what a report lacks', () => {
-    expect(resultReportFlaws('done it')).toEqual(['evidence']);
-    expect(resultReportFlaws('## Only a heading')).toEqual(['conclusion', 'evidence']);
+    expect(resultReportFlaws('done it')).toEqual(['conclusion', 'evidence']);
     expect(resultReportFlaws('## Conclusion\nok\n\n## Evidence\n- r')).toEqual([]);
     expect(resultReportFlaws(`## Conclusion\n${'y'.repeat(400)}\n- https://example.invalid/a`)).toEqual(['conclusion-too-long']);
   });
@@ -67,14 +62,16 @@ describe('the review card (the shape of the review of #2206)', () => {
     const card = ownerCardOfReview(reviewItem, reviewAsk, 'Done.', undefined, optionTexts, [
       { state: 'fetched', sha: '0123456789abcdef', ref: 'refs/kimbiseo/landing/r1', reasons: [] },
       { state: 'rejected', sha: null, ref: null, reasons: ['the clone .git/config changed during the run'] },
+      { state: 'unknown', sha: '89abcdef01234567', ref: 'refs/kimbiseo/landing/r2', reasons: ['git failed'] },
     ]);
     expect(card.rows.find((r) => r.key === 'landing')?.list).toEqual([
-      'code not on the base branch yet: refs/kimbiseo/landing/r1 01234567',
-      'code not on the base branch, the landing was rejected: the clone .git/config changed during the run',
+      'code not found on the base branch: refs/kimbiseo/landing/r1 01234567',
+      'code not found on the base branch, the landing was rejected: the clone .git/config changed during the run',
+      'could not check whether code is on the base branch: refs/kimbiseo/landing/r2 89abcdef (git failed)',
     ]);
     expect(ownerCardOfReview(reviewItem, reviewAsk, 'Done.').rows.some((r) => r.key === 'landing')).toBe(false);
   });
-  it('a result with no line of prose shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
+  it('a result with no conclusion heading shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
     const card = ownerCardOfReview({ ...reviewItem, id: 'ask:01MACPWTXT1QAVHXXVAQ65EXGN', taskId: '2180' }, reviewAsk, '# Round 4 final report\n\n## What was done\n- updated the contracts');
     expect(card.missing).toEqual(['conclusion', 'evidence']);
     expect(card.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });

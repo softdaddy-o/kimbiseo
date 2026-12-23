@@ -2002,6 +2002,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           if (pending) out.push({ runId: row.id as string, ...pending });
         } catch (e) {
           logger.warn('the landing of a run could not be read', { runId: row.id as string, error: (e as Error).message });
+          out.push({ runId: row.id as string, state: 'unknown', sha: null, ref: null, reasons: [(e as Error).message.split('\n')[0]!] });
         }
       }
       return out;

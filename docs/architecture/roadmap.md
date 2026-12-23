@@ -838,8 +838,9 @@ Deliverables:
   | record `landing.state` | written by | shown on the task |
   |---|---|---|
   | `none`, `empty` | `prepare`, `finalize` | nothing |
-  | `fetched` | `finalize` | "code not on the base branch yet: <ref> <sha>", until the commit is on the base (an ancestor of it, or every commit since the run's start has an equal patch there; a squash is not recognized) |
-  | `rejected` | `finalize` | the rejection and its reasons, until that commit is on the base |
+  | `fetched` | `finalize` | "code not found on the base branch: <ref> <sha>", until the commit is found on the base (an ancestor of it, or every commit since the run's start has an equal patch there; a squash is not recognized) |
+  | `rejected` | `finalize` | the rejection and its reasons, until that commit is found on the base |
+  | either, and git cannot answer | (nothing is written) | "could not check whether code is on the base branch", with the ref and the reason |
 - `contracts` and `sessions`: the workspace contract gains `unsetEnv` and the manifest capability `ownRepository` (`workspace-git-worktree` declares `false`: a worktree shares its `.git` with the source). `sessions` takes from a workspace only the variables in `WORKSPACE_ENV_KEYS` and well-formed `unsetEnv` names, keeps both for the schema re-request, and the wrapper drops the unset names (compared without case) before it adds the run's own variables.
 - `verify` (detection, fail-closed): after the run, the source `.git/config` and `.git/hooks` are as they were and the run's commit is on no source branch; a violation ends the run as a policy outcome with a `sessions.run.policy` event, and nothing lands. The base is not checked: the owner may switch, rebase or force-push it, which is not the run's doing.
 - Advisory layer: the `confineCommand` check and the `provider-claude` `PreToolUse` hook stay as an early warning that tells the model why (a clean or a `cd` out of its folder). The hook passes a call it cannot read, and a `--bare` run starts without it. A way past the check is a gap in a warning, not an escape.

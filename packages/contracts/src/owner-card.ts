@@ -1,5 +1,4 @@
 import { DecisionMeta, decisionFieldsMissing } from './decision.js';
-import { OUTCOME_MARK } from './abilities.js';
 
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
@@ -39,7 +38,7 @@ const CONCLUSION_HEADINGS = ['conclusion', '\uACB0\uB860'];
 const EVIDENCE_HEADINGS = ['evidence', '\uADFC\uAC70'];
 
 export interface ResultReport {
-  /** The conclusion line of the text (see `conclusionLine`), or null for a text with no prose. */
+  /** The conclusion line of the text (see `conclusionLine`), or null. */
   conclusion: string | null;
   /** Lines under the evidence heading; else the links found in the text; at most `RESULT_EVIDENCE_LIMIT`. */
   evidence: string[];
@@ -53,35 +52,14 @@ const headingOf = (line: string): string | null => {
   return m ? m[1]!.replace(/[:\uFF1A]\s*$/, '').trim().toLowerCase() : null;
 };
 
-/**
- * The first line of running text of the opening: what stands before the first section heading (a `#` title is not a section). Table rows, rules,
- * code blocks, the outcome mark and lines that only introduce something are not prose.
- */
-function firstProse(lines: readonly string[]): string | null {
-  let fenced = false;
-  for (const l of lines) {
-    const t = l.trim();
-    if (/^(```|~~~)/.test(t)) fenced = !fenced;
-    else if (!fenced && /^#{2,6}\s/.test(t)) return null;
-    else if (!fenced && headingOf(l) === null && !/^(\||---|\*\*\*|___)/.test(t) && !t.startsWith(OUTCOME_MARK)) {
-      const c = clean(l);
-      if (c !== '' && !/[:\uFF1A]$/.test(c)) return c;
-    }
-  }
-  return null;
-}
-
-/**
- * The conclusion of a result text, in this order: the first line under a conclusion heading; the rest of a line labelled `Conclusion:`; the first
- * prose line of the opening. A run is not told to use a heading and is asked to put the conclusion first, so the opening line is the conclusion it wrote.
- */
+/** The conclusion of a result text: the first line under a conclusion heading, else the rest of a line labelled `Conclusion:`; else none. */
 function conclusionLine(lines: readonly string[], underHeading: string[] | null): string | null {
   if (underHeading?.[0] !== undefined) return underHeading[0];
   for (const l of lines) {
     const m = /^([^:\uFF1A]+)[:\uFF1A]\s*(\S.*)$/.exec(clean(l.replace(/^\s{0,3}#{1,6}\s+/, '')));
     if (m && CONCLUSION_HEADINGS.includes(m[1]!.trim().toLowerCase())) return m[2]!;
   }
-  return firstProse(lines);
+  return null;
 }
 
 /** What a result text says as a report: its conclusion line and its evidence. Pure. */
@@ -143,17 +121,19 @@ export interface CardSource {
 
 /** The facts of a pending landing a card or a listing names. */
 export interface CardLanding {
-  state: 'fetched' | 'rejected';
+  state: 'fetched' | 'rejected' | 'unknown';
   sha: string | null;
   ref: string | null;
   reasons: readonly string[];
 }
 
-/** One line for a run's work that is not on the base branch; the card, `kim show` and the task page say it the same way. */
-export const landingLine = (l: CardLanding): string =>
-  l.state === 'fetched'
-    ? `code not on the base branch yet: ${l.ref ?? '?'} ${(l.sha ?? '').slice(0, 8)}`
-    : `code not on the base branch, the landing was rejected${l.sha ? ` (${l.sha.slice(0, 8)})` : ''}: ${l.reasons.join('; ')}`;
+/** One line for a run's work that was not found on the base branch; the card, `kim show` and the task page say it the same way. */
+export const landingLine = (l: CardLanding): string => {
+  const at = [l.ref, l.sha?.slice(0, 8)].filter(Boolean).join(' ');
+  if (l.state === 'fetched') return `code not found on the base branch: ${at}`;
+  if (l.state === 'unknown') return `could not check whether code is on the base branch: ${at ? `${at} ` : ''}(${l.reasons.join('; ')})`;
+  return `code not found on the base branch, the landing was rejected${l.sha ? ` (${l.sha.slice(0, 8)})` : ''}: ${l.reasons.join('; ')}`;
+};
 
 const when = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 /** One option line: `id. label  then: consequence`; the label is left out when it is the id (a producer's own option). */

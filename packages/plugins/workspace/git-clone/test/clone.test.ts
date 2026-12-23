@@ -143,6 +143,17 @@ describe('workspace-git-clone', () => {
     expect(await ws.pendingLanding!(b.ref)).toBeNull();
   });
 
+  it('says a landing could not be checked, with its ref, when git cannot answer', async () => {
+    const ws = await open();
+    const a = await ws.prepare({ id: 't1', project: 'p' }, { id: 'r1' });
+    writeFileSync(join(a.cwd, 'a.txt'), 'two\n');
+    asRun(a.cwd, a.env as Record<string, string>, 'commit', '-q', '-am', 'work');
+    await ws.finalize(a.ref, 'done');
+    git(repo, 'checkout', '-q', '--detach');
+    git(repo, 'branch', '-q', '-D', 'master');
+    expect(await ws.pendingLanding!(a.ref)).toMatchObject({ state: 'unknown', ref: 'refs/kimbiseo/landing/r1' });
+  });
+
   it('records an empty landing for a run without a commit, and no landing for a run that did not end done', async () => {
     const ws = await open();
     const a = await ws.prepare({ id: 't1', project: 'p' }, { id: 'r1' });

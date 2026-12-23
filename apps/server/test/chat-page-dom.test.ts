@@ -233,7 +233,7 @@ describe('the chat page in a DOM', () => {
     await signIn(dom);
     dom.window.location.hash = '#/item/t1';
     await tick(60);
-    expect(dom.window.document.getElementById('item')!.textContent).toContain('Code not on the base branch yet: refs/kimbiseo/landing/r1 01234567');
+    expect(dom.window.document.getElementById('item')!.textContent).toContain('Code not found on the base branch: refs/kimbiseo/landing/r1 01234567');
   });
 
   it('shows the failure of a run as written, not the text of an older field, and cuts a long result card to its first lines', async () => {

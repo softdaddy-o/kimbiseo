@@ -546,8 +546,10 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(abox);
     (d.landings || []).forEach(function (l) {
       var sha = String(l.sha || '').slice(0, 8);
-      var line = l.state === 'fetched' ? T('Code not on the base branch yet: ') + l.ref + ' ' + sha
-        : T('Code not on the base branch, the landing was rejected: ') + (sha ? '(' + sha + ') ' : '') + l.reasons.join('; ');
+      var at = (l.ref ? l.ref + ' ' : '') + sha;
+      var line = l.state === 'fetched' ? T('Code not found on the base branch: ') + at
+        : l.state === 'unknown' ? T('Could not check whether code is on the base branch: ') + at + ' (' + l.reasons.join('; ') + ')'
+        : T('Code not found on the base branch, the landing was rejected: ') + (sha ? '(' + sha + ') ' : '') + l.reasons.join('; ');
       var c = el('div', 'card'); c.appendChild(el('p', 'landing', line)); box.appendChild(c);
     });
     box.appendChild(el('h3', '', T('Recent runs')));

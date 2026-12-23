@@ -106,6 +106,10 @@ export const OUTCOME_MARK = 'KIM-OUTCOME:';
 export const OUTCOME_PROTOCOL =
   `End your answer with one last line: "${OUTCOME_MARK} done" only if the work the task asks for is now done and your answer says what was done or found, otherwise "${OUTCOME_MARK} not-done". Reporting that the task already exists, or that you could not do it, is not-done.`;
 
+/** Every worker prompt asks for it: the result-review card shows the line under this heading as the conclusion (owner-card.ts). */
+export const RESULT_PROTOCOL =
+  'In your answer, put a "## Conclusion" heading with one line under it that states the result, and list the evidence under "## Evidence" or as links.';
+
 export type OutcomeRead = { verdict: 'done' | 'not-done' | 'missing'; text: string };
 
 /** Reads the verdict from the last line of an answer and gives the answer without it. */

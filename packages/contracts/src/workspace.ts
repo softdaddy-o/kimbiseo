@@ -70,12 +70,12 @@ export interface RunActivity {
 }
 
 /**
- * Work of a run that is not on the base branch of the source. Derived on every read from the plugin's own record of the landing and the
+ * Work of a run that was not found on the base branch of the source, or could not be looked for. Derived on every read from the plugin's own record of the landing and the
  * repository; nothing of it is stored a second time.
  */
 export interface PendingLanding {
-  /** fetched: the commit waits in `ref`; rejected: the landing failed a check, for `reasons`. */
-  state: 'fetched' | 'rejected';
+  /** fetched: the commit waits in `ref`; rejected: the landing failed a check; unknown: the check could not run, for `reasons`. */
+  state: 'fetched' | 'rejected' | 'unknown';
   sha: string | null;
   ref: string | null;
   reasons: string[];
@@ -112,7 +112,7 @@ export interface WorkspaceInstance {
    * (all when the option is absent), each with its readiness. Never opens, shelves, resolves or submits anything.
    */
   pending?(): Promise<PendingChange[]>;
-  /** Optional and read-only, for a plugin that hands work back: what of this run's work is not on the base branch, or null. */
+  /** Optional and read-only, for a plugin that hands work back: what of this run's work was not found on the base branch or could not be checked, or null. */
   pendingLanding?(ref: unknown): Promise<PendingLanding | null>;
   /** Classifies leftover workspaces. A person confirms before anything is deleted. */
   classify(): Promise<Array<{ ref: unknown; state: 'active' | 'idle' | 'orphan' }>>;
