@@ -11,7 +11,7 @@ export const PAGES_VIEW_SCRIPT = `
     if (id === null || id === undefined) return '-';
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
   }
-  function timeCell(iso) { if (!iso) return '-'; var s = el('span', '', when(iso)); s.title = iso; return s; }
+  function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = iso; return s; }
   function yesNo(v) { return v === null || v === undefined ? '-' : v ? T('yes') : T('no'); }
   function panel(title) { var p = el('section', 'kw-panel'); if (title) p.appendChild(el('h3', '', title)); return p; }
 

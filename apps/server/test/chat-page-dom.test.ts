@@ -704,6 +704,18 @@ describe('the todo page in a DOM', () => {
     expect(renderOwnerCard(fixture['ask:rv1']!).length).toBeGreaterThan(5);
   });
 
+  it('a report without a file time is listed on the todo page and does not break it', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems().filter((i) => (i as { kind: string }).kind === 'answer').map((i) => ({ ...(i as object), taskId: 't1' })) as typeof fake.todoItems;
+    fake.ownerCards = { cards: {}, notes: [] };
+    fake.artifacts = { t1: [{ id: 'r1', taskId: 't1', kind: 'report', path: 'report:t1/a.md', registeredAt: '2026-12-22T00:00:00.000Z', meta: {} }] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.querySelectorAll('#page li.card')).toHaveLength(1);
+    expect(d.querySelector('#page li.card')!.textContent).toContain('Latest report - / ');
+  });
+
   it('an item with no card keeps its one-line text, and a server that cannot give cards shows every item as before', async () => {
     const fake = fresh();
     fake.todoItems = cardItems();

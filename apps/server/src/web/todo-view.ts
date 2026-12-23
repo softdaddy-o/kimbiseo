@@ -10,7 +10,7 @@ export const TODO_VIEW_SCRIPT = `
   var todoData = null; // { items, arg } as the last refresh gave them
   var todoDisarm = null; // { at, id } of the one pending timer, or null
   var todoDraw = '';
-  function timeCell(iso) { if (!iso) return '-'; var s = el('span', '', when(iso)); s.title = iso; return s; }
+  function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = iso; return s; }
 
   /** The page is on screen only on its own route. */
   function todoOnPage() { var r = route(); return r.name === 'page' && r.key === 'todo'; }
