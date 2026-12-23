@@ -35,7 +35,7 @@ describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
       'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
-      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
+      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'server.web_strings_missing', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
     const r = evaluate({ inputs: base() });
@@ -118,6 +118,9 @@ describe('signals (a row per threshold)', () => {
     expect(level(media({ storeDownSince: ago(1) }), 'media.store').level).toBe('yellow');
     expect(level(media({ storeDownSince: ago(2 * 3600) }), 'media.store').level).toBe('red');
     expect(level(media({ outsideBytes: 1 }), 'media.drift').level).toBe('yellow');
+    expect(level(base({ webStringsMissing: [] }), 'server.web_strings_missing').level).toBe('green');
+    expect(level(base({ webStringsMissing: ['Play'] }), 'server.web_strings_missing')).toMatchObject({ level: 'yellow', value: 1, reasons: [{ note: 'web-strings.json has no entry for "Play"' }] });
+    expect(level(base({ webStringsMissing: null }), 'server.web_strings_missing')).toMatchObject({ level: 'unknown', unavailable: true });
     expect(level(media({ lost: [{ artifactId: 'a', taskId: '1', at: ago(60) }] }), 'media.lost').level).toBe('yellow');
     expect(level(base(), 'media.store').level).toBe('unknown');
   });

@@ -55,6 +55,8 @@ export interface HealthInputs {
   unknownSince?: Record<string, string>;
   /** Why `media.json` as it is now is not in use; null when it is. */
   mediaConfigProblem?: string | null;
+  /** The keys of the page text the owner's dictionary (web-strings.json) has no entry for; null: no dictionary is set. */
+  webStringsMissing?: string[] | null;
   /** The media store and the ledger's figures of it; null: they could not be read. */
   media?: { usedBytes: number; capBytes: number; outsideBytes: number; storeDownSince: string | null; lost: Array<{ artifactId: string; taskId: string; at: string }> } | null;
 }
@@ -495,6 +497,20 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => {
       if (!i.media) return NOT_MEASURED('the media figures were not read');
       return { value: i.media.lost.length, reasons: i.media.lost.slice(0, 5).map((l) => ({ taskId: l.taskId, note: `${l.artifactId} was removed by something outside KimBiseo (${l.at})` })) };
+    },
+  },
+  {
+    id: 'server.web_strings_missing',
+    module: 'server',
+    unit: 'strings',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.webStringsMissing) return UNAVAILABLE('no dictionary of page text is set (web-strings.json)');
+      return { value: i.webStringsMissing.length, reasons: i.webStringsMissing.slice(0, 20).map((k) => ({ note: `web-strings.json has no entry for "${k}"` })) };
     },
   },
   {

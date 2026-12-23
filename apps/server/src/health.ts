@@ -7,6 +7,7 @@ import type { ExternalStore, HealthInputs, HealthRules, LevelChange } from '@kim
 import { lastBackupTime } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 import { readRestoreTest } from './backup-job.js';
+import { WEB_STRING_KEYS } from './web/string-keys.js';
 
 const HOUR = 3_600_000;
 
@@ -45,6 +46,8 @@ export interface HealthDeps {
   endpointProtection: () => { ok: boolean; reason?: string } | null;
   /** The latest external values (`health.external`); without it nothing external is measured. */
   external?: Pick<ExternalStore, 'list'>;
+  /** The owner's dictionary of the page text (web-strings.json), read as the page reads it; empty when none is set. */
+  webStrings?: () => Record<string, string>;
   now?: () => Date;
 }
 
@@ -62,6 +65,10 @@ async function safe<T>(fn: () => Promise<T>): Promise<T | null> {
     return null;
   }
 }
+
+/** The keys the page uses that a set dictionary has no entry for; null when there is no dictionary (the page is English on purpose). */
+const missingStrings = (dictionary: Record<string, string>): string[] | null =>
+  Object.keys(dictionary).length === 0 ? null : WEB_STRING_KEYS.filter((k) => !Object.prototype.hasOwnProperty.call(dictionary, k));
 
 /** Reads the inputs through the read contracts only. A read that fails leaves that input unmeasured, which is `unknown`, never red. */
 export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, string>): Promise<HealthInputs> {
@@ -128,6 +135,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     endpointProtection: d.endpointProtection(),
     mediaConfigProblem: d.host.media.configProblem(),
     media: await d.host.media.health().catch(() => null),
+    webStringsMissing: missingStrings(d.webStrings?.() ?? {}),
     machineIdle,
     resourceSignals,
     changeAuthorship: changeAuthorship ? { mode: changeAuthorship.mode, wouldRefuse: changeAuthorship.wouldRefuse, registrations: changeAuthorship.registrations } : null,

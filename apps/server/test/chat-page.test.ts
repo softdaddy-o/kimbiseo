@@ -2,6 +2,8 @@ import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { CHAT_SCRIPT, chatPageHtml, chatPages, chatPagesFor } from '../src/chat-page.js';
+import { WEB_STRING_KEYS } from '../src/web/string-keys.js';
+import { webStringUses } from './web-string-uses.js';
 
 // The page as text (no socket): nothing external, a phone viewport, and the script that the page runs parses and exposes its core.
 
@@ -199,6 +201,14 @@ describe('the chat page', () => {
     for (const m of CHAT_SCRIPT.matchAll(/\$\('([\w-]+)'\)/g)) expect(body.includes(`id="${m[1]}"`) || made.has(m[1]!), m[1]).toBe(true);
     expect(CHAT_SCRIPT).toMatch(/try \{ return \{ name: 'item', id: decodeURIComponent/);
     expect(CHAT_SCRIPT).toMatch(/\.then\(loop, loop\)/);
+  });
+
+  it('every text the page translates is listed for the dictionary check, and no listed one is unused', () => {
+    const { keys, unknown } = webStringUses();
+    // a T() call with a computed argument must say where its texts come from (web-string-uses.ts)
+    expect(unknown).toEqual([]);
+    expect(keys.filter((k) => !WEB_STRING_KEYS.includes(k))).toEqual([]);
+    expect(WEB_STRING_KEYS.filter((k) => !keys.includes(k))).toEqual([]);
   });
 
   it('the page text is English; a translation map from the config folder is the only other language, put in as safe JSON', () => {

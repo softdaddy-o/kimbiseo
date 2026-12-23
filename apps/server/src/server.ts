@@ -399,7 +399,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let protection: { ok: boolean; reason?: string } | null = null;
   const healthRules = loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' }));
   const health = createHealthService(
-    { host, configDir: host.configDir, rounds: () => roundLog, external: host.healthExternal, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
+    { host, configDir: host.configDir, rounds: () => roundLog, external: host.healthExternal, webStrings: () => readWebStrings(join(host.configDir, 'web-strings.json')), backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
     healthRules,
   );
   const credentials = openCredentialStore(home);

@@ -602,6 +602,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `tokens.budget_blocked` | tokens | number of tasks that could not start for more than 30 min because of a budget refusal | ≥ 1 | oldest > 2 h | refusal events | M4 |
 | `server.backup_freshness` | server | age of the last successful database backup, age of the last restore test | > 2 h or > 8 days | > 26 h or restore test failed | backup events | M4 |
 | `server.endpoint_protection` | server | whether `server.json` could be restricted to the current user (0 = yes, 1 = no) | ≥ 1 | — | the reason from the OS | M4 |
+| `server.web_strings_missing` | server | page texts the dictionary (`web-strings.json`) has no entry for; unavailable when no dictionary is set | ≥ 1 | — | the missing texts (up to 20) | M4 |
 | `trace.write_failures` | trace | recording failures (1 hour), age of the oldest `trace_outbox` row | failures ≥ 1 or > 5 min | failures ≥ 10 or > 1 h | failure metrics, module | M4 |
 | `hookd.fallback` | hookd | number of hooks decided by the local cache because the server connection failed (1 hour) | ≥ 1 | blocked without a cache ≥ 1 | hook events | M5 |
 | `saga.inconsistency_age` | dispatcher | age of the oldest unresolved cross-module inconsistency (4.14) | > 2 min | > 15 min | task, run, reservation and lease ids | M4 |
