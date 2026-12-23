@@ -106,6 +106,15 @@ export const TODO_VIEW_SCRIPT = `
     return box;
   }
   function todoCard(item) { return todoData ? TD.cardOf(todoData.cards, item.id) : null; }
+  /** One card that cannot be drawn is said in its own place; the others are still drawn. */
+  function todoSafeRow(item) {
+    try { return todoRow(item); } catch (e) {
+      var li = el('li', 'card');
+      var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); li.appendChild(link);
+      li.appendChild(el('p', 'kw-card-row bad', T('This card could not be drawn.') + ' ' + (e && e.message ? e.message : '')));
+      return li;
+    }
+  }
   function todoRow(item) {
     var card = el('li', 'card');
     card.appendChild(el('p', 'meta', (item.taskId ? ref(item.taskId) + ' - ' : '') + when(item.since) + (item.reversible === false ? ' - ' + T('cannot be taken back') : '')));
@@ -220,7 +229,7 @@ export const TODO_VIEW_SCRIPT = `
       page.appendChild(el('p', 'meta', s.open === 0 ? T('Nothing waits for you.') : T('{n} open, {m} overdue', { n: s.open, m: s.overdue })));
       TD.groups(todoData.items, Date.now()).forEach(function (g) {
         page.appendChild(el('h3', '', g.label + ' (' + g.rows.length + ')'));
-        var ul = el('ul', 'cards'); g.rows.forEach(function (i) { ul.appendChild(todoRow(i)); }); page.appendChild(ul);
+        var ul = el('ul', 'cards'); g.rows.forEach(function (i) { ul.appendChild(todoSafeRow(i)); }); page.appendChild(ul);
       });
     }
     box.appendChild(page);

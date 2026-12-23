@@ -132,6 +132,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   'Last round error',
   'Last sign of life',
   'Latest report',
+  'This card could not be drawn.',
   'Layout',
   'Lease',
   'Level',

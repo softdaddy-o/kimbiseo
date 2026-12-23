@@ -716,6 +716,20 @@ describe('the todo page in a DOM', () => {
     expect(d.querySelector('#page li.card')!.textContent).toContain('Latest report - / ');
   });
 
+  it('a card that cannot be drawn says so in its place, and the other cards are drawn', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    const cards = cardsFixture() as Record<string, any>;
+    cards['ask:rv1'] = { ...cards['ask:rv1'], rows: [{ key: 'x', label: 'Broken', list: 'not a list' }] };
+    fake.ownerCards = { cards, notes: [] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.querySelectorAll('#page li.card')).toHaveLength(4);
+    expect(d.querySelectorAll('#page .kw-card')).toHaveLength(3);
+    expect(d.getElementById('page')!.textContent).toContain('This card could not be drawn.');
+  });
+
   it('an item with no card keeps its one-line text, and a server that cannot give cards shows every item as before', async () => {
     const fake = fresh();
     fake.todoItems = cardItems();
