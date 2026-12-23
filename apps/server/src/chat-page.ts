@@ -114,6 +114,11 @@ ${reportSlots.toString()}
       if (!env.sessionsMajor) return [];
       try { return await callMod('sessions', env.sessionsMajor, 'byTask', { taskId: taskId }); } catch (e) { return []; }
     }
+    /** The task's work that is not on the base branch; a server without the query shows none. */
+    async function landingsOf(taskId) {
+      if (!env.sessionsMajor) return [];
+      try { return await callMod('sessions', env.sessionsMajor, 'pendingLandings', { taskId: taskId }); } catch (e) { return []; }
+    }
     var pending = null; // the last entry whose send did not finish
     function newCommandId() { return 'web:' + env.now().toString(36) + ':' + env.random().toString(36).slice(2, 8); }
 
@@ -189,7 +194,7 @@ ${reportSlots.toString()}
 
     /** One task opened up: its state, open questions, the last runs with their result, the last thread lines and its files. */
     async function detail(taskId) {
-      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 })]);
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 }), landingsOf(taskId)]);
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
@@ -202,7 +207,7 @@ ${reportSlots.toString()}
         var m = a.meta || {};
         return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, name: typeof m.name === 'string' ? m.name : a.id, mime: String(m.mime || ''), bytes: typeof m.bytes === 'number' ? m.bytes : null, state: String(m.state || ''), pinned: m.pinned === true, lost: m.lost === true, capturedBy: String(m.capturedBy || ''), at: a.registeredAt };
       }).filter(function (m) { return m.state !== 'aborted'; });
-      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      return { task: all[0], asks: all[1], landings: all[5], runs: runs, thread: all[3].reverse(), reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -539,6 +544,12 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(bodyBox);
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
+    (d.landings || []).forEach(function (l) {
+      var sha = String(l.sha || '').slice(0, 8);
+      var line = l.state === 'fetched' ? T('Code not on the base branch yet: ') + l.ref + ' ' + sha
+        : T('Code not on the base branch, the landing was rejected: ') + (sha ? '(' + sha + ') ' : '') + l.reasons.join('; ');
+      var c = el('div', 'card'); c.appendChild(el('p', 'landing', line)); box.appendChild(c);
+    });
     box.appendChild(el('h3', '', T('Recent runs')));
     if (d.runs.length === 0) box.appendChild(el('p', 'meta', T('No run yet.')));
     d.runs.forEach(function (r) {

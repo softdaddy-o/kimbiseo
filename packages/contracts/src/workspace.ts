@@ -69,6 +69,18 @@ export interface RunActivity {
   edited: string[];
 }
 
+/**
+ * Work of a run that is not on the base branch of the source. Derived on every read from the plugin's own record of the landing and the
+ * repository; nothing of it is stored a second time.
+ */
+export interface PendingLanding {
+  /** fetched: the commit waits in `ref`; rejected: the landing failed a check, for `reasons`. */
+  state: 'fetched' | 'rejected';
+  sha: string | null;
+  ref: string | null;
+  reasons: string[];
+}
+
 export interface WorkspaceInstance {
   /**
    * Before a run: prepare a folder (a worktree, a change list) and return where the run starts. `ref` is kept as it is for `finalize`.
@@ -100,6 +112,8 @@ export interface WorkspaceInstance {
    * (all when the option is absent), each with its readiness. Never opens, shelves, resolves or submits anything.
    */
   pending?(): Promise<PendingChange[]>;
+  /** Optional and read-only, for a plugin that hands work back: what of this run's work is not on the base branch, or null. */
+  pendingLanding?(ref: unknown): Promise<PendingLanding | null>;
   /** Classifies leftover workspaces. A person confirms before anything is deleted. */
   classify(): Promise<Array<{ ref: unknown; state: 'active' | 'idle' | 'orphan' }>>;
 }

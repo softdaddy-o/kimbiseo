@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { reportSlots, ownerCardOfItem, renderOwnerCard, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -135,8 +135,9 @@ const THREAD_SHOWN = 1000;
 async function taskSnapshot(b: Backend, id: string) {
   const task = await b.ledger.get({ id });
   if (!task) return null;
-  const [runs, usage, asks, thread, artifacts, waits, holds, attention] = await Promise.all([
+  const [runs, landings, usage, asks, thread, artifacts, waits, holds, attention] = await Promise.all([
     b.sessions.byTask({ taskId: id }),
+    b.sessions.pendingLandings({ taskId: id }),
     b.tokens.usage({ taskId: id }),
     b.ledger.asks({ taskId: id, status: 'open' }),
     b.ledger.thread({ taskId: id, limit: THREAD_SHOWN }),
@@ -146,7 +147,7 @@ async function taskSnapshot(b: Backend, id: string) {
     b.ledger.attention({ taskId: id }).catch((e: unknown) => (/unknown|no such|not found/i.test(String((e as Error)?.message ?? e)) ? { items: [] } : Promise.reject(e))),
   ]);
   const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
-  return { task, runs, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };
+  return { task, runs, landings, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };
 }
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
@@ -167,7 +168,7 @@ function renderTask(s: Snapshot, io: Io): void {
     io.out(`  ${it.need === 'decide' ? 'your decision' : it.need === 'read' ? 'for you to read' : 'to do'}${it.askId ? ` (question ${it.askId})` : ''}:`);
     // The owner card (owner-card.md): the same rows as `kim todo show` and the web; the derived lines stay for a question that has no card.
     const ask = s.openAsks.find((a) => a.id === it.askId);
-    const card = ask && it.need !== 'read' ? ownerCardOfItem({ id: `ask:${ask.id}`, taskId: task.id, title: task.title, since: ask.createdAt, origin: { source: 'ask', askId: ask.id, askKind: ask.kind, question: ask.question, options: ask.options } }, { optionTexts: it.options.map((x) => ({ id: x.id, label: x.label, consequence: x.consequence })), ask: { id: ask.id, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, createdAt: ask.createdAt, items: ask.items }, resultText: ((): string | null => { const run = runs.find((r) => ask.subject === `result-review:${r.id}`); return run?.result && 'text' in run.result && typeof run.result.text === 'string' ? run.result.text : null; })() }) : null;
+    const card = ask && it.need !== 'read' ? ownerCardOfItem({ id: `ask:${ask.id}`, taskId: task.id, title: task.title, since: ask.createdAt, origin: { source: 'ask', askId: ask.id, askKind: ask.kind, question: ask.question, options: ask.options } }, { optionTexts: it.options.map((x) => ({ id: x.id, label: x.label, consequence: x.consequence })), ask: { id: ask.id, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, createdAt: ask.createdAt, items: ask.items }, resultText: ((): string | null => { const run = runs.find((r) => ask.subject === `result-review:${r.id}`); return run?.result && 'text' in run.result && typeof run.result.text === 'string' ? run.result.text : null; })(), landings: s.landings }) : null;
     if (card) for (const l of renderOwnerCard(card, '    ')) io.out(l);
     else for (const l of it.lines) io.out(`    ${l}`);
   }
@@ -177,6 +178,7 @@ function renderTask(s: Snapshot, io: Io): void {
     if (r.result && 'summary' in r.result) io.out(`    result: ${r.result.summary}`);
     if (r.result && 'detail' in r.result) io.out(`    failure: ${r.result.reason}: ${r.result.detail}`);
   }
+  for (const l of s.landings) io.out(`  ${landingLine(l)} (run ${l.runId})`);
   for (const u of usage) {
     io.out(`  usage run ${u.runId}: input ${u.input}, cached ${u.cachedInput}, output ${u.output}${u.costUsd !== null ? `, cost $${u.costUsd}` : ''} (${u.model})`);
   }

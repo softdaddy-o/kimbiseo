@@ -40,7 +40,7 @@ import {
   traceOutboxSchema,
   withoutNames,
 } from '@kimbiseo/contracts';
-import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunLanding, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { runActivity } from './activity.js';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
@@ -1989,6 +1989,22 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     async byTask({ taskId }) {
       const rows = await storage.transaction((tx) => tx.find('runs', { where: { taskId }, orderBy: [{ field: 'reservedAt' }] }));
       return rows.map(toView);
+    },
+
+    async pendingLandings({ taskId }) {
+      const rows = await storage.transaction((tx) => tx.find('runs', { where: { taskId }, orderBy: [{ field: 'reservedAt' }] }));
+      const out: RunLanding[] = [];
+      for (const row of rows) {
+        const rec = row.runDir ? readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json')) : null;
+        if (!rec) continue;
+        try {
+          const pending = await (await openWorkspace(row, rec.plugin, rec.options))?.pendingLanding?.(rec.ref);
+          if (pending) out.push({ runId: row.id as string, ...pending });
+        } catch (e) {
+          logger.warn('the landing of a run could not be read', { runId: row.id as string, error: (e as Error).message });
+        }
+      }
+      return out;
     },
 
     async traceOutbox({ afterSeq, limit }) {

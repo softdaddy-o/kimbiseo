@@ -131,6 +131,8 @@ export interface CardSource {
   decision?: DecisionMeta | null;
   /** The full question of an ask item. */
   ask?: CardAsk | null;
+  /** The task's work that is not on the base branch (`sessions.pendingLandings`); a review card names it. */
+  landings?: readonly CardLanding[];
   /** The text of the result a review waits on; null when it could not be read. */
   resultText?: string | null;
   /** Numbers of the tasks that wait for this item; omitted when not known. */
@@ -139,13 +141,27 @@ export interface CardSource {
   optionTexts?: readonly { id: string; label: string; consequence: string }[];
 }
 
+/** The facts of a pending landing a card or a listing names. */
+export interface CardLanding {
+  state: 'fetched' | 'rejected';
+  sha: string | null;
+  ref: string | null;
+  reasons: readonly string[];
+}
+
+/** One line for a run's work that is not on the base branch; the card, `kim show` and the task page say it the same way. */
+export const landingLine = (l: CardLanding): string =>
+  l.state === 'fetched'
+    ? `code not on the base branch yet: ${l.ref ?? '?'} ${(l.sha ?? '').slice(0, 8)}`
+    : `code not on the base branch, the landing was rejected${l.sha ? ` (${l.sha.slice(0, 8)})` : ''}: ${l.reasons.join('; ')}`;
+
 const when = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 /** One option line: `id. label  then: consequence`; the label is left out when it is the id (a producer's own option). */
 const optionLine = (id: string, t?: { label: string; consequence: string }): string => (t ? `${id}${t.label !== id ? `. ${t.label}` : ''}${t.consequence ? `  then: ${t.consequence}` : ''}` : id);
 const show = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** The card of a result review: the conclusion, the evidence, and what each answer does. */
-export function ownerCardOfReview(item: { id: string; taskId: string | null; title: string; since: string }, ask: CardAsk, resultText: string | null, blocks?: readonly string[], optionTexts?: CardSource['optionTexts']): OwnerCard {
+export function ownerCardOfReview(item: { id: string; taskId: string | null; title: string; since: string }, ask: CardAsk, resultText: string | null, blocks?: readonly string[], optionTexts?: CardSource['optionTexts'], landings: readonly CardLanding[] = []): OwnerCard {
   const rep = resultText === null ? null : readResultReport(resultText);
   const missing = [...(rep === null ? ['result'] : []), ...(rep !== null && rep.conclusion === null ? ['conclusion'] : []), ...(rep !== null && rep.evidence.length === 0 ? ['evidence'] : [])];
   const rows: OwnerCardRow[] = [];
@@ -153,6 +169,7 @@ export function ownerCardOfReview(item: { id: string; taskId: string | null; tit
   rows.push({ key: 'what', label: 'To check', text: item.title });
   rows.push({ key: 'whyNow', label: 'Why now', text: `task #${item.taskId ?? '?'} is ready for your OK since ${when(item.since)}` });
   if (rep !== null && rep.conclusion !== null) rows.push({ key: 'conclusion', label: 'Result', text: rep.conclusion });
+  if (landings.length > 0) rows.push({ key: 'landing', label: 'Code', list: landings.map(landingLine) });
   if (rep !== null && rep.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', list: rep.evidence });
   if (blocks !== undefined) rows.push({ key: 'waitCost', label: 'If you wait', text: blocks.length > 0 ? `${blocks.map((b) => `#${b}`).join(', ')} wait for this task` : 'nothing else waits for it' });
   rows.push({ key: 'options', label: 'Options', list: ask.options.map((id) => optionLine(id, optionTexts?.find((o) => o.id === id))) });
@@ -224,7 +241,7 @@ export function ownerCardOfItem(item: { id: string; taskId: string | null; title
   if (o.source === 'change') return ownerCardOfChange(item, { ref: String(o.ref), description: String(o.description) });
   if (o.source !== 'ask') return null;
   const ask: CardAsk = src.ask ?? { id: String(o.askId), kind: String(o.askKind), question: String(o.question), options: (o.options as string[]) ?? [], recommend: null, createdAt: item.since };
-  if (ask.kind === 'result_review') return ownerCardOfReview(item, ask, src.resultText ?? null, src.blocks, src.optionTexts);
+  if (ask.kind === 'result_review') return ownerCardOfReview(item, ask, src.resultText ?? null, src.blocks, src.optionTexts, src.landings);
   if (ask.kind === 'spec_gap') return ownerCardOfSpecGap(item, ask);
   return ownerCardOfAsk(item, ask, ask.kind === 'decision' || ask.kind === 'direction' ? 'decide' : 'act', src.optionTexts);
 }

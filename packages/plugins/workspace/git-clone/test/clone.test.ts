@@ -121,6 +121,28 @@ describe('workspace-git-clone', () => {
     expect((again.detail as { landing: { state: string } }).landing.state).toBe('fetched');
   });
 
+  it('names the work that is not on the base until it is there by a fast-forward or a cherry-pick', async () => {
+    const ws = await open();
+    const commit = async (run: string, file: string) => {
+      const x = await ws.prepare({ id: run, project: 'p' }, { id: run });
+      writeFileSync(join(x.cwd, file), `${run}\n`);
+      asRun(x.cwd, x.env as Record<string, string>, 'add', file);
+      asRun(x.cwd, x.env as Record<string, string>, 'commit', '-q', '-m', run);
+      expect(await ws.pendingLanding!(x.ref)).toBeNull();
+      await ws.finalize(x.ref, 'done');
+      return { ref: x.ref, sha: git(repo, 'rev-parse', `refs/kimbiseo/landing/${run}`) };
+    };
+    const a = await commit('r1', 'first.txt');
+    const b = await commit('r2', 'second.txt');
+    expect(await ws.pendingLanding!(a.ref)).toEqual({ state: 'fetched', sha: a.sha, ref: 'refs/kimbiseo/landing/r1', reasons: [] });
+    git(repo, 'merge', '-q', '--ff-only', a.sha);
+    expect(await ws.pendingLanding!(a.ref)).toBeNull();
+    expect(await ws.pendingLanding!(b.ref)).not.toBeNull();
+    git(repo, 'cherry-pick', b.sha);
+    expect(git(repo, 'rev-parse', 'master')).not.toBe(b.sha);
+    expect(await ws.pendingLanding!(b.ref)).toBeNull();
+  });
+
   it('records an empty landing for a run without a commit, and no landing for a run that did not end done', async () => {
     const ws = await open();
     const a = await ws.prepare({ id: 't1', project: 'p' }, { id: 'r1' });

@@ -12,6 +12,7 @@ export type CardReader = Pick<Ledger, 'artifactsList' | 'asks'> & Partial<Pick<L
 /** The one read of a run: its result text is what a review waits on. Optional: a source without it leaves the review card with a `Missing: result` row. */
 export interface RunReader {
   get(req: { runId: string }): Promise<{ result?: unknown } | null>;
+  pendingLandings?(req: { taskId: string }): Promise<CardSource['landings']>;
 }
 
 export async function readOwnerCards(src: CardReader, items: readonly ActionItem[], failed: (source: string, message: string) => void = () => undefined, runs?: Partial<RunReader>): Promise<Map<string, OwnerCard>> {
@@ -65,6 +66,13 @@ export async function readOwnerCards(src: CardReader, items: readonly ActionItem
           src_.resultText = typeof r?.text === 'string' ? r.text : null;
         } catch (e) {
           fail('sessions.get', e);
+        }
+      }
+      if (i.kind === 'review' && i.taskId !== null && runs?.pendingLandings) {
+        try {
+          src_.landings = (await runs.pendingLandings({ taskId: i.taskId })) ?? [];
+        } catch (e) {
+          fail('sessions.pendingLandings', e);
         }
       }
     }

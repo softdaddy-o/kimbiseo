@@ -119,9 +119,12 @@ export const actorOfRun = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'wor
 export const runMatchesBy = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'workerKind' | 'workerId' | 'profile'>, by: string): boolean =>
   by === 'kim' ? run.kind !== 'external' : by === 'elsewhere' ? run.kind === 'external' : by.endsWith(':*') ? actorOfRun(run).startsWith(by.slice(0, -1)) : actorOfRun(run) === by || workerOf(run).id === by;
 
+export const RunLanding = z.object({ runId: z.string(), state: z.enum(['fetched', 'rejected']), sha: z.string().nullable(), ref: z.string().nullable(), reasons: z.array(z.string()) });
+export type RunLanding = z.infer<typeof RunLanding>;
+
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.8.0',
+  version: '1.9.0',
   commands: {
     reserveRun: {
       req: z.object({
@@ -218,6 +221,8 @@ export const sessionsContract = defineContract({
       res: z.array(RunView),
     },
     byTask: { req: z.object({ taskId: z.string() }), res: z.array(RunView) },
+    /** The work of the task's runs that is not on the base branch (roadmap.md, Landing), oldest run first; asked of each run's workspace plugin. */
+    pendingLandings: { req: z.object({ taskId: z.string() }), res: z.array(RunLanding) },
     ...traceOutboxOps.queries,
   },
 });

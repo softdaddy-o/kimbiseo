@@ -388,6 +388,29 @@ describe('a workspace with its own repository', () => {
     expect((fin[0]!.inputs as { landing: { state: string } }).landing.state).toBe('empty');
   });
 
+  it('lists the commit of a done run as pending until the base branch has it', async () => {
+    const repo = join(dir, 'repo-clone-land');
+    mkdirSync(repo, { recursive: true });
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd, encoding: 'utf8', windowsHide: true }).trim();
+    git(repo, 'init', '-q', '-b', 'master');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'init');
+    const options = { repo, base: 'master', root: join(dir, 'clones-land') };
+    const run = await reserve('[sleep=3000] hi', { workspace: { plugin: 'ws-clone', options } });
+    await sessions.start({ commandId: 'scl', runId: run.id });
+    const clone = join(dir, 'clones-land', run.id);
+    writeFileSync(join(clone, 'work.txt'), 'w\n');
+    git(clone, 'add', 'work.txt');
+    git(clone, 'commit', '-q', '-m', 'work');
+    const sha = git(clone, 'rev-parse', 'HEAD');
+    await until(run.id, finished);
+    const taskId = run.taskId!;
+    expect(await sessions.pendingLandings({ taskId })).toEqual([{ runId: run.id, state: 'fetched', sha, ref: `refs/kimbiseo/landing/${run.id}`, reasons: [] }]);
+    git(repo, 'merge', '-q', '--ff-only', sha);
+    expect(await sessions.pendingLandings({ taskId })).toEqual([]);
+  });
+
   it('a write outside the clone (the residual an OS boundary would close) ends the run as a policy outcome with an event, and nothing lands', async () => {
     const repo = join(dir, 'repo-clone-bad');
     mkdirSync(repo, { recursive: true });

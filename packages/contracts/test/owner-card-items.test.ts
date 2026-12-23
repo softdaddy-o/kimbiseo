@@ -63,6 +63,17 @@ describe('the review card (the shape of the review of #2206)', () => {
       'continue  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 continue --text "..."   [button: Accept and continue]',
     ]);
   });
+  it('names code that is not on the base branch, and a rejected landing with its reasons', () => {
+    const card = ownerCardOfReview(reviewItem, reviewAsk, 'Done.', undefined, optionTexts, [
+      { state: 'fetched', sha: '0123456789abcdef', ref: 'refs/kimbiseo/landing/r1', reasons: [] },
+      { state: 'rejected', sha: null, ref: null, reasons: ['the clone .git/config changed during the run'] },
+    ]);
+    expect(card.rows.find((r) => r.key === 'landing')?.list).toEqual([
+      'code not on the base branch yet: refs/kimbiseo/landing/r1 01234567',
+      'code not on the base branch, the landing was rejected: the clone .git/config changed during the run',
+    ]);
+    expect(ownerCardOfReview(reviewItem, reviewAsk, 'Done.').rows.some((r) => r.key === 'landing')).toBe(false);
+  });
   it('a result with no line of prose shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
     const card = ownerCardOfReview({ ...reviewItem, id: 'ask:01MACPWTXT1QAVHXXVAQ65EXGN', taskId: '2180' }, reviewAsk, '# Round 4 final report\n\n## What was done\n- updated the contracts');
     expect(card.missing).toEqual(['conclusion', 'evidence']);

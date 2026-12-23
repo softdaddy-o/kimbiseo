@@ -16,6 +16,7 @@ interface Fake {
   runs?: any[];
   thread?: Record<string, any[]>;
   byTask?: Record<string, any[]>;
+  landings?: Record<string, any[]>;
   artifacts?: Record<string, any[]>; // by task id
   docs?: Record<string, any>; // by artifact id: the answer of server.reportDocument
   todoItems?: any[]; // the answer of ledger.todo (else one item per ask)
@@ -77,6 +78,7 @@ function boot(fake: Fake, hash = '') {
           res = { url: `/media/${(req as any).task}/${(req as any).artifact}?e=1&s=sig` };
         }
         else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
+        else if (op === 'pendingLandings') res = fake.landings?.[req.taskId] ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
@@ -222,6 +224,16 @@ describe('the chat page in a DOM', () => {
     expect(item.querySelector('img')).toBeNull();
     expect(item.textContent).toContain('<img src=x onerror=alert(1)>');
     expect(item.textContent).toContain('[bad](javascript:alert(1))');
+  });
+
+  it('says on the task that code of a run is not on the base branch', async () => {
+    const fake = fresh();
+    fake.landings = { t1: [{ runId: 'r1', state: 'fetched', sha: '0123456789abcdef', ref: 'refs/kimbiseo/landing/r1', reasons: [] }] };
+    const dom = boot(fake);
+    await signIn(dom);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(dom.window.document.getElementById('item')!.textContent).toContain('Code not on the base branch yet: refs/kimbiseo/landing/r1 01234567');
   });
 
   it('shows the failure of a run as written, not the text of an older field, and cuts a long result card to its first lines', async () => {
