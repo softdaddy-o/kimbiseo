@@ -1,7 +1,7 @@
 // The media of a running host (docs/architecture/media.md): the settings in use and the service over the configured store.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ConfigProblem, MediaConfig, MediaStore, MediaStoreLookup } from '@kimbiseo/contracts';
+import type { ConfigProblem, MediaConfig, MediaMeta, MediaStore, MediaStoreLookup } from '@kimbiseo/contracts';
 import { createMediaService } from '@kimbiseo/media';
 import type { MediaLedger, MediaService, MediaWarning } from '@kimbiseo/media';
 import { readMediaConfig } from './config.js';
@@ -9,7 +9,21 @@ import { openMediaStore } from './media-store.js';
 
 export type OpenedMedia = { ok: true; service: MediaService; store: MediaStore } | { ok: false; problem: string };
 
+/** What the health signals of media read (media.md 5). */
+export interface MediaHealth {
+  usedBytes: number;
+  capBytes: number;
+  outsideBytes: number;
+  /** When the store stopped answering, as first seen by this process; null while it answers. */
+  storeDownSince: string | null;
+  /** Objects something outside KimBiseo removed, in the last seven days. */
+  lost: Array<{ artifactId: string; taskId: string; at: string }>;
+}
+
+const LOST_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
 export interface MediaHost {
+  health(): Promise<MediaHealth>;
   /** The settings in use, after `media.json` was looked at again. */
   config(): MediaConfig;
   /** Looks at `media.json` again. A change that fails its checks leaves the settings in use and is told once. */
@@ -39,6 +53,8 @@ export function createMediaHost(d: MediaHostDeps): MediaHost {
   let judged: string | null | undefined;
   /** One service for each store setting, so the uploads it is running stay known to it. */
   const opened = new Map<string, Promise<OpenedMedia>>();
+  /** A store that stays shut is told once, not at each use. */
+  let toldOpen: string | null = null;
 
   function refresh(): void {
     let text: string | null;
@@ -76,11 +92,12 @@ export function createMediaHost(d: MediaHostDeps): MediaHost {
     let found = opened.get(key);
     if (!found) {
       found = openMediaStore(d.home, d.stores, current).then(
-        (store): OpenedMedia => ({ ok: true, store, service: createMediaService({ ledger: d.ledger, store, config, onWarning: d.onWarning }) }),
+        (store): OpenedMedia => (toldOpen = null, { ok: true, store, service: createMediaService({ ledger: d.ledger, store, config, onWarning: d.onWarning }) }),
         (e: unknown): OpenedMedia => {
           opened.delete(key);
           const message = e instanceof Error ? e.message : String(e);
-          d.onWarning({ code: 'media.open', message });
+          if (message !== toldOpen) d.onWarning({ code: 'media.open', message });
+          toldOpen = message;
           return { ok: false, problem: message };
         },
       );
@@ -89,7 +106,22 @@ export function createMediaHost(d: MediaHostDeps): MediaHost {
     return found;
   }
 
+  let downSince: string | null = null;
+  async function health(): Promise<MediaHealth> {
+    const found = await open();
+    const settings = config();
+    const status = found.ok ? await found.service.usage({ quiet: true }) : { ...(await d.ledger.mediaStatus({ store: settings.store.id, capBytes: settings.capBytes, storeUsage: null })), storeReachable: false };
+    downSince = status.storeReachable ? null : (downSince ?? new Date().toISOString());
+    const rows = await d.ledger.mediaRows({ states: ['evicted'] });
+    const lost = rows.flatMap((r) => {
+      const m = r.meta as MediaMeta;
+      return m.lost === true && m.evictedAt !== undefined && Date.now() - Date.parse(m.evictedAt) < LOST_WINDOW_MS ? [{ artifactId: r.id, taskId: r.taskId ?? '', at: m.evictedAt }] : [];
+    });
+    return { usedBytes: status.usedBytes, capBytes: status.capBytes, outsideBytes: status.outsideBytes, storeDownSince: downSince, lost };
+  }
+
   return {
+    health,
     config,
     refresh,
     configProblem: () => {

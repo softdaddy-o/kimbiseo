@@ -45,7 +45,7 @@ describe('pack commands in the command line', () => {
     expect(t.calls).toHaveLength(1);
     expect(t.calls[0]!.file).toBe(process.execPath);
     expect(t.calls[0]!.args).toEqual(['/packs/demo/scripts/hello.mjs', 'x', '--json', '--check', 'a; b && c "d"']);
-    expect(t.calls[0]!.opts).toEqual({ cwd: '/packs/demo', stdio: 'inherit', shell: false, windowsHide: true });
+    expect(t.calls[0]!.opts).toEqual({ cwd: '/packs/demo', stdio: 'inherit', shell: false, windowsHide: true, env: expect.objectContaining({ KIM_CLI: expect.any(String) }) });
   });
 
   it('a command-line value wins over the default; an empty default is not passed', async () => {

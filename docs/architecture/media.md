@@ -139,7 +139,16 @@ State of a media artifact (`meta.state`) and who changes it. The ledger is the s
 - There is no general file watcher yet. `media.json` is looked at again before each use of the media and at each health evaluation; a refused change is traced as `server.config.rejected` and shown by the signal `server.media_config`.
 - The media is swept at the start of the server and every 24 hours.
 - A video plays in a page. Its signed address opened by itself in Chromium does not play: the policy `default-src 'none'; sandbox` also binds the player document the browser makes for it. An image opens both ways.
-- The task page is the third slice. It needs `media-src 'self'` and `img-src 'self'` in its policy and a download link for each clip.
+- The task page is described under the third slice below.
+
+**As built (third slice).**
+
+- The task page lists the media of a task in its own box below the task. A row is drawn once and left in place while nothing of it changes, so the refresh of the page never restarts a player. A player is made when "Play" or "Show" is pressed; a player that fails asks once for a new address and goes on from where it was.
+- "Download" asks for an address when it is pressed, uses it at once and keeps no link in the page.
+- The page is served with `img-src data: 'self'; media-src 'self'` and `Cache-Control: private, no-store`.
+- Health signals: `media.used_pct` (yellow 80, red 95 percent), `media.store` (yellow as soon as the store does not answer, red after an hour), `media.drift` (yellow over 1 percent), `media.lost` (objects removed from outside in the last seven days).
+- The pack `capture-basic` gives `kim capture-basic record <task> [--seconds] [--window] [--title]`. One window can be recorded on Windows only. A pack command now finds the command line in `KIM_CLI`.
+- `kim export --since` names the media it leaves out as `omitted: media`.
 
 ## 6. What the implementation changes in the contracts
 

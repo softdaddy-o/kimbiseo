@@ -55,6 +55,8 @@ export interface HealthInputs {
   unknownSince?: Record<string, string>;
   /** Why `media.json` as it is now is not in use; null when it is. */
   mediaConfigProblem?: string | null;
+  /** The media store and the ledger's figures of it; null: they could not be read. */
+  media?: { usedBytes: number; capBytes: number; outsideBytes: number; storeDownSince: string | null; lost: Array<{ artifactId: string; taskId: string; at: string }> } | null;
 }
 
 /** What `HealthInputs.tracker` is made of: the answer of `tracker.status` (core 4.10), as plain data: `openLinks` there is the one list of links that need somebody. */
@@ -432,6 +434,67 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => {
       if (i.mediaConfigProblem === undefined) return NOT_MEASURED('media.json was not looked at');
       return i.mediaConfigProblem === null ? { value: 0, reasons: [] } : { value: 1, reasons: [{ note: 'a change of media.json was refused and the settings before it stay: ' + i.mediaConfigProblem }] };
+    },
+  },
+  {
+    id: 'media.used_pct',
+    module: 'media',
+    unit: '%',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 80, red: 95 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.media) return NOT_MEASURED('the media figures were not read');
+      return { value: (i.media.usedBytes / i.media.capBytes) * 100, reasons: [] };
+    },
+  },
+  {
+    id: 'media.store',
+    module: 'media',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    // 0 while the store answers; from the first miss the minutes it has not, at least 1, so it is yellow at once and red after an hour.
+    defaults: { yellow: 1, red: 60 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.media) return NOT_MEASURED('the media figures were not read');
+      if (i.media.storeDownSince === null) return { value: 0, reasons: [] };
+      return { value: Math.max(1, ageSec(i.now, i.media.storeDownSince) / 60), reasons: [{ note: 'the media store has not answered since ' + i.media.storeDownSince }] };
+    },
+  },
+  {
+    id: 'media.drift',
+    module: 'media',
+    unit: '%',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    // Bytes in the store that KimBiseo did not register, against what it uses.
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.media) return NOT_MEASURED('the media figures were not read');
+      const { outsideBytes, usedBytes } = i.media;
+      if (outsideBytes <= 0) return { value: 0, reasons: [] };
+      return { value: (outsideBytes / Math.max(1, usedBytes)) * 100, reasons: [{ note: `${outsideBytes} bytes in the media store are not registered by KimBiseo` }] };
+    },
+  },
+  {
+    id: 'media.lost',
+    module: 'media',
+    unit: 'objects',
+    window: '7d',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.media) return NOT_MEASURED('the media figures were not read');
+      return { value: i.media.lost.length, reasons: i.media.lost.slice(0, 5).map((l) => ({ taskId: l.taskId, note: `${l.artifactId} was removed by something outside KimBiseo (${l.at})` })) };
     },
   },
   {

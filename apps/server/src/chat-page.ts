@@ -79,6 +79,19 @@ ${reportSlots.toString()}
       if (res.ok && msg && msg.ok && msg.res && typeof msg.res.url === 'string') return msg.res.url;
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
     }
+    /**
+     * A signed address of one media object, asked for each time it is opened (the address is a credential that works a few minutes). A refusal
+     * carries its reason code: 'gone' after a removal.
+     */
+    async function mediaAddress(taskId, artifactId) {
+      var res = await env.fetch('/media-ticket', { method: 'POST', headers: { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' }, body: JSON.stringify({ task: taskId, artifact: artifactId }) });
+      var msg = null;
+      try { msg = await res.json(); } catch (e) { msg = null; }
+      if (res.ok && msg && msg.ok && msg.res && typeof msg.res.url === 'string') return msg.res.url;
+      var err = new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+      err.reason = msg && msg.error ? msg.error.name : '';
+      throw err;
+    }
     /** One query of any module the page reads (the module pages): the contract major of the module is given by the server. */
     function mod(name, op, req) {
       var major = name === 'ledger' ? env.major : name === 'sessions' ? env.sessionsMajor : (env.majors || {})[name];
@@ -185,7 +198,11 @@ ${reportSlots.toString()}
       var isDoc = function (a) { return a.kind === 'report' && /^report:[A-Za-z0-9_-]+\\//.test(a.path); };
       var docOf = function (a) { var m = a.meta || {}; return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, format: typeof m.format === 'string' ? m.format : '', bytes: typeof m.bytes === 'number' ? m.bytes : null, at: a.registeredAt }; };
       var docs = reportSlots(all[4].filter(isDoc)).slice(0, 20).map(function (s) { var d = docOf(s.current); d.earlier = s.earlier.map(docOf); return d; });
-      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), reports: docs, artifacts: all[4].filter(function (a) { return !isDoc(a); }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      var media = all[4].filter(function (a) { return a.kind === 'media'; }).map(function (a) {
+        var m = a.meta || {};
+        return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, name: typeof m.name === 'string' ? m.name : a.id, mime: String(m.mime || ''), bytes: typeof m.bytes === 'number' ? m.bytes : null, state: String(m.state || ''), pinned: m.pinned === true, lost: m.lost === true, capturedBy: String(m.capturedBy || ''), at: a.registeredAt };
+      }).filter(function (m) { return m.state !== 'aborted'; });
+      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -231,7 +248,7 @@ ${reportSlots.toString()}
     function takeChanged() { var c = changed; changed = false; return c; }
     /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
     function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, mediaAddress: mediaAddress, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -595,6 +612,90 @@ ${TODO_VIEW_SCRIPT}
     }
   }
 
+  /**
+   * The media of the open task, in its own box: a row is drawn once and left in place while nothing of it changes, so the 3 second
+   * refresh never restarts a video that plays.
+   */
+  var mediaRows = {};
+  var mediaOf = null;
+  function clearMedia() { mediaRows = {}; mediaOf = null; var box = $('item-media'); if (box) box.textContent = ''; }
+  var GONE_TEXT = { evicted: 'Removed to save space.', lost: 'Removed by something outside KimBiseo.', deleted: 'Deleted.', evicting: 'Being removed.', pending: 'Still being uploaded.' };
+  function mediaPlayer(core, taskId, m, holder, say) {
+    var video = m.mime.indexOf('video/') === 0;
+    var node = el(video ? 'video' : 'img', 'mediaview');
+    var again = false; // one new address after a failure: the old one expires while a long video is watched
+    var resume = null;
+    if (video) { node.setAttribute('controls', ''); node.setAttribute('preload', 'metadata'); node.setAttribute('playsinline', ''); }
+    else node.setAttribute('alt', m.title);
+    function open() {
+      return core.mediaAddress(taskId, m.id).then(function (url) { node.src = url; say(''); }, function (e) {
+        holder.textContent = '';
+        say(e.reason === 'gone' ? T(GONE_TEXT.evicted) : e.message, true);
+      });
+    }
+    node.addEventListener(video ? 'loadeddata' : 'load', function () {
+      again = false;
+      if (resume) { node.currentTime = resume.at; if (resume.playing) node.play().catch(function () {}); resume = null; }
+    });
+    node.addEventListener('error', function () {
+      if (again) { holder.textContent = ''; say(T('The media could not be loaded.'), true); return; } // the button opens a new one
+      again = true;
+      if (video && node.currentTime > 0) resume = { at: node.currentTime, playing: !node.paused };
+      open();
+    });
+    holder.appendChild(node);
+    open();
+  }
+  /** The address is used at once and kept nowhere: no link of the page holds it. */
+  function mediaDownload(core, taskId, m, say) {
+    core.mediaAddress(taskId, m.id).then(function (url) {
+      var a = document.createElement('a');
+      a.href = url; a.download = m.name; a.rel = 'noreferrer';
+      document.body.appendChild(a); a.click(); a.remove();
+      say('');
+    }, function (e) { say(e.reason === 'gone' ? T(GONE_TEXT.evicted) : e.message, true); });
+  }
+  function mediaRow(core, taskId, m) {
+    var card = el('div', 'card');
+    card.appendChild(el('p', '', m.title));
+    card.appendChild(el('p', 'meta', (m.mime.indexOf('video/') === 0 ? T('Video') : T('Image')) + (m.bytes !== null ? ' · ' + sizeText(m.bytes) : '') + (m.at ? ' · ' + when(m.at) : '') + (m.capturedBy ? ' · ' + m.capturedBy : '') + (m.pinned ? ' · ' + T('pinned') : '')));
+    var note = el('p', 'note');
+    var say = function (text, bad) { note.textContent = text; note.className = bad ? 'note bad' : 'note'; };
+    if (m.state !== 'stored') {
+      say(T(m.lost ? GONE_TEXT.lost : GONE_TEXT[m.state] || GONE_TEXT.evicted));
+      card.appendChild(note);
+      return card;
+    }
+    var holder = el('div', '');
+    var row = el('div', 'row');
+    var show = UI.button({ variant: 'ghost', label: m.mime.indexOf('video/') === 0 ? T('Play') : T('Show'), onClick: function () { if (holder.firstChild) return; mediaPlayer(core, taskId, m, holder, say); } });
+    var save = UI.button({ variant: 'ghost', label: T('Download'), onClick: function () { mediaDownload(core, taskId, m, say); } });
+    row.appendChild(show); row.appendChild(save);
+    card.appendChild(row); card.appendChild(holder); card.appendChild(note);
+    return card;
+  }
+  function renderMedia(box, taskId, list) {
+    if (mediaOf !== taskId) { clearMedia(); mediaOf = taskId; }
+    if (!list || list.length === 0) { mediaRows = {}; box.textContent = ''; return; }
+    var head = mediaRows[''] || (mediaRows[''] = { node: el('h3', '', T('Media')) });
+    var want = [head.node];
+    var seen = { '': true };
+    list.forEach(function (m) {
+      var sign = JSON.stringify([m.state, m.title, m.pinned, m.lost]);
+      var have = mediaRows[m.id];
+      if (!have || have.sign !== sign) {
+        var node = mediaRow(core, taskId, m);
+        if (have) box.replaceChild(node, have.node);
+        have = mediaRows[m.id] = { sign: sign, node: node };
+      }
+      seen[m.id] = true;
+      want.push(have.node);
+    });
+    Object.keys(mediaRows).forEach(function (id) { if (!seen[id]) { if (mediaRows[id].node.parentNode === box) box.removeChild(mediaRows[id].node); delete mediaRows[id]; } });
+    // Only a node that is not where it belongs is moved: moving one that plays would stop it.
+    want.forEach(function (node, i) { if (box.childNodes[i] !== node) box.insertBefore(node, box.childNodes[i] || null); });
+  }
+
   function route() {
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
@@ -639,7 +740,9 @@ ${TODO_VIEW_SCRIPT}
     var r = route();
     var ticket = ++seq;
     showView(r);
+    if (r.name !== 'item' && mediaOf !== null) clearMedia(); // leaving the task ends its players
     if (r.name === 'item' && shownItem !== r.id) {
+      clearMedia();
       shownItem = r.id;
       titleEdit = null; titleDraft = null; // another task is shown: a rename form left open on the last one ends
       $('item').textContent = '';
@@ -674,6 +777,7 @@ ${TODO_VIEW_SCRIPT}
       } else if (r.name === 'item') {
         // renderItem keeps an open rename form in place and redraws the rest; Save, Cancel, Escape or showing another task end the form
         if (!typingIn('item-asks') && !typingIn('item-body')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+        renderMedia($('item-media'), r.id, res[1].media);
       } else {
         renderConversation(state);
       }
@@ -733,7 +837,8 @@ ${TODO_VIEW_SCRIPT}
     resetBoardOwner();
     root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
     shownItem = null;
-    shownDoc = null; docCache = null; $('doc').textContent = ''; // the text of the last account's report goes too
+    shownDoc = null; docCache = null; $('doc').textContent = '';
+    clearMedia(); // the players of the last account go too // the text of the last account's report goes too
     clearTimeout(timer);
     if (forgetToken === true) store.del('kim.token');
     $('app').hidden = true;
@@ -803,6 +908,7 @@ const BODY = `
     <section id="view-item" hidden>
       <a class="back" href="#/board">Back to the board</a>
       <div id="item"></div>
+      <div id="item-media"></div>
       <form id="comment-form">
         <h3>Comment on this task</h3>
         <textarea id="comment-text" aria-label="Comment" placeholder="Say something about this task" maxlength="4000"></textarea>

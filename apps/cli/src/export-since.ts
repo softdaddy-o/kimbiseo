@@ -134,8 +134,12 @@ export async function exportSince(b: Pick<Backend, 'home' | 'ledger'>, sinceIso:
       const kept = thread.length > MAX_THREAD ? thread.slice(-MAX_THREAD) : thread;
       if (kept.length < thread.length) res.warnings.push(`${id}: ${thread.length - kept.length} older entries were not exported (limit ${MAX_THREAD})`);
 
-      const all = await b.ledger.artifactsList({ taskId: id, since, limit: PAGE });
-      if (all.length >= PAGE) res.warnings.push(`${id}: ${PAGE} or more report files since ${since}; only the first ${MAX_ARTIFACTS} are exported`);
+      const found = await b.ledger.artifactsList({ taskId: id, since, limit: PAGE });
+      // A portable file carries no media (media.md 6): the loss is named, and media does not take the place of a report under the limit.
+      const media = found.filter((a) => a.kind === 'media');
+      if (media.length > 0) res.warnings.push(`${id}: omitted: media (${media.length}: ${media.slice(0, 5).map((a) => a.id).join(', ')}${media.length > 5 ? ', ...' : ''})`);
+      const all = found.filter((a) => a.kind !== 'media');
+      if (found.length >= PAGE) res.warnings.push(`${id}: ${PAGE} or more report files since ${since}; only the first ${MAX_ARTIFACTS} are exported`);
       else if (all.length > MAX_ARTIFACTS) res.warnings.push(`${id}: ${all.length - MAX_ARTIFACTS} report files over the limit of ${MAX_ARTIFACTS} were not exported`);
       const arts = all.slice(0, MAX_ARTIFACTS);
       const dir = safeName(`${origin.source}--${origin.sourceId}`);

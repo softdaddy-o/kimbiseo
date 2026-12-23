@@ -171,9 +171,10 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       res.writeHead(200, {
         'content-type': page.contentType,
         ...packed.headers,
-        'cache-control': 'no-store',
+        // The task page asks for signed media addresses, so it is kept by no cache.
+        'cache-control': 'private, no-store',
         // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin, images only from this origin or embedded (data:).
-        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data: 'self'; media-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });

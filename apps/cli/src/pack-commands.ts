@@ -7,7 +7,7 @@ import type { LayerCommand, PackLayer } from '@kimbiseo/packs';
 import { defaultConfigDir, defaultHome } from '@kimbiseo/host';
 
 /** Starts the entry script and resolves with its exit code. Injected so tests start no process. */
-export type PackSpawn = (file: string, args: string[], opts: { cwd: string; stdio: 'inherit'; shell: false; windowsHide: true }) => Promise<number>;
+export type PackSpawn = (file: string, args: string[], opts: { cwd: string; stdio: 'inherit'; shell: false; windowsHide: true; env: NodeJS.ProcessEnv }) => Promise<number>;
 
 export const spawnPackProcess: PackSpawn = (file, args, opts) =>
   new Promise((resolve) => {
@@ -118,7 +118,7 @@ export function registerPackCommands(program: Command, deps: PackCommandDeps = {
             return;
           }
           const [file, ...rest] = buildPackArgv(c, positional, given);
-          process.exitCode = await run(process.execPath, [file as string, ...rest], { cwd: c.packDir, stdio: 'inherit', shell: false, windowsHide: true });
+          process.exitCode = await run(process.execPath, [file as string, ...rest], { cwd: c.packDir, stdio: 'inherit', shell: false, windowsHide: true, env: { ...process.env, KIM_CLI: process.argv[1] ?? '' } });
         });
       }
     } catch (e) {

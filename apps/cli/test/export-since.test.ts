@@ -102,7 +102,7 @@ describe('exportSince', () => {
           { at: T('11'), by: 'worker', kind: 'result', text: 'after' },
         ],
       },
-      artifacts: { 't-imp': [{ id: 'a1', kind: 'result', path: 'reports/a/r.md', hash: 'sha256:x', at: T('11') }, { id: 'a2', kind: 'review', path: 'reports/a/r.md', hash: 'sha256:x', at: T('11') }] },
+      artifacts: { 't-imp': [{ id: 'a1', kind: 'result', path: 'reports/a/r.md', hash: 'sha256:x', at: T('11') }, { id: 'a2', kind: 'review', path: 'reports/a/r.md', hash: 'sha256:x', at: T('11') }, { id: 'm1', kind: 'media', path: 'media:local/t-imp/m1/a.png', hash: 'sha256:x', at: T('11') }] },
     });
     const r = await exportSince(b, SINCE, out);
     expect(r.ok).toBe(true);
@@ -115,6 +115,7 @@ describe('exportSince', () => {
     expect(k2.artifacts).toHaveLength(1);
     expect(existsSync(join(out, k2.artifacts[0].file))).toBe(true);
     expect(r.warnings.some((w) => /kind review/.test(w))).toBe(true);
+    expect(r.warnings).toContain('t-imp: omitted: media (1: m1)');
     expect(r.warnings.some((w) => /not-a-task/.test(w))).toBe(false); // an event of no task is skipped without a warning
     const nt = read(join(out, 'kimbiseo--t-new.json'));
     expect(nt.state).toBe('ready');

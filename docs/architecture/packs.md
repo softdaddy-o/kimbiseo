@@ -198,7 +198,7 @@ Rules (enforced when the layer is loaded; a refused command is left out with a w
 
 Running: the command line starts `node <entry> <args...> <options...>` with an argument array and no shell, so a value
 can never be read as shell syntax. An option given on the command line wins over its default; an option with an empty
-default and no command-line value is not passed. The working folder is the pack folder. The exit code and the output of
+default and no command-line value is not passed. The working folder is the pack folder. The environment variable `KIM_CLI` holds the script of the command line that started it, so a pack script calls `kim` as `node $KIM_CLI ...` whatever the PATH holds. The exit code and the output of
 the script are passed through unchanged. A removed or disabled pack has no commands at the next start.
 
 ## 2. Public packs (proposal)

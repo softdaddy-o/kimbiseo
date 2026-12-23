@@ -35,7 +35,7 @@ describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
       'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
-      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
+      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
     const r = evaluate({ inputs: base() });
@@ -108,6 +108,18 @@ describe('signals (a row per threshold)', () => {
     expect(failed.reasons[0]?.note).toMatch(/failed/);
     expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: false } }), 'server.backup_freshness').level).toBe('unknown');
     expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true } }), 'server.backup_freshness').level).toBe('unknown');
+  });
+
+  it('the media signals: the fill of the store, a store that does not answer, outside bytes and lost objects', () => {
+    const media = (m: Partial<NonNullable<Parameters<typeof base>[0]>['media']>) => base({ media: { usedBytes: 50, capBytes: 100, outsideBytes: 0, storeDownSince: null, lost: [], ...(m as object) } });
+    expect(level(media({}), 'media.used_pct').level).toBe('green');
+    expect(level(media({ usedBytes: 80 }), 'media.used_pct').level).toBe('yellow');
+    expect(level(media({ usedBytes: 95 }), 'media.used_pct').level).toBe('red');
+    expect(level(media({ storeDownSince: ago(1) }), 'media.store').level).toBe('yellow');
+    expect(level(media({ storeDownSince: ago(2 * 3600) }), 'media.store').level).toBe('red');
+    expect(level(media({ outsideBytes: 1 }), 'media.drift').level).toBe('yellow');
+    expect(level(media({ lost: [{ artifactId: 'a', taskId: '1', at: ago(60) }] }), 'media.lost').level).toBe('yellow');
+    expect(level(base(), 'media.store').level).toBe('unknown');
   });
 
   it('server.endpoint_protection: a server.json that could not be restricted is yellow, with the reason', () => {
@@ -191,6 +203,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       inconsistencies: [],
       endpointProtection: { ok: true },
       mediaConfigProblem: null,
+      media: { usedBytes: 0, capBytes: 100, outsideBytes: 0, storeDownSince: null, lost: [] },
       machineIdle: [],
       changeAuthorship: { mode: 'warn', wouldRefuse: 0, registrations: 1 },
       resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),

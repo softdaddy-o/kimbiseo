@@ -267,15 +267,15 @@ export function createMediaService(deps: MediaServiceDeps) {
   }
 
   /** The used bytes, the cap and the largest holders; a store that does not answer leaves the ledger's sum. */
-  async function usageNow() {
+  async function usageNow(o: { quiet?: boolean } = {}) {
     let read: { bytes: number; at: string } | null = null;
     try {
       read = await storeUsage();
     } catch (e) {
-      warn({ code: 'media.store', message: message(e) });
+      if (!o.quiet) warn({ code: 'media.store', message: message(e) });
     }
     const status = await ledger.mediaStatus({ store: store.id, capBytes: deps.config().capBytes, storeUsage: read });
-    if (status.outsideBytes > status.usedBytes * DRIFT_SHARE) warn({ code: 'media.drift', outsideBytes: status.outsideBytes, usedBytes: status.usedBytes });
+    if (!o.quiet && status.outsideBytes > status.usedBytes * DRIFT_SHARE) warn({ code: 'media.drift', outsideBytes: status.outsideBytes, usedBytes: status.usedBytes });
     return { ...status, storeReachable: read !== null };
   }
 
@@ -283,7 +283,8 @@ export function createMediaService(deps: MediaServiceDeps) {
     attach,
     delete: remove,
     pin: (artifactId: string, by: string, pinned: boolean) => serial(() => ledger.mediaPin({ commandId: cid('pin'), by, artifactId, pinned })),
-    usage: () => serial(usageNow),
+    /** `quiet`: for a reader that asks often and shows the figures itself (health). */
+    usage: (o?: { quiet?: boolean }) => serial(() => usageNow(o)),
     recover: () => serial(recoverNow),
     /** The daily sweep: recovery first, then the age and cap rules. */
     sweep: () =>

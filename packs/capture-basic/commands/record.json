@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "record",
+  "description": "record the screen or one window for some seconds and attach the clip to a task",
+  "entry": "scripts/record.mjs",
+  "args": [{ "name": "task", "required": true, "description": "task number" }],
+  "options": [
+    { "flag": "--seconds", "value": "n", "description": "length of the recording, 1 to 600 (default: 10)" },
+    { "flag": "--window", "value": "title", "description": "record the window with this exact title instead of the screen (Windows only)" },
+    { "flag": "--title", "value": "text", "description": "title of the attached clip" },
+    { "flag": "--ffmpeg", "value": "path", "description": "the ffmpeg executable", "default": "${values.ffmpeg}" }
+  ]
+}

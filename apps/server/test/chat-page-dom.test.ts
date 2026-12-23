@@ -71,6 +71,11 @@ function boot(fake: Fake, hash = '') {
         else if (op === 'artifactsList') res = fake.artifacts?.[req.taskId] ?? [];
         else if (op === 'reportDocument') res = fake.docs?.[req.artifactId] ?? { ok: false, reason: 'not-found' };
         else if (op === 'frame-ticket') res = { url: '/frame?k=' + encodeURIComponent(req.key) + '&e=1&s=sig' };
+        else if (op === 'media-ticket') {
+          const state = (fake.artifacts?.[(req as any).task] ?? []).find((a) => a.id === (req as any).artifact)?.meta?.state;
+          if (state !== 'stored') return { ok: false, status: 410, json: async () => ({ ok: false, error: { name: 'gone', message: 'the media was removed' } }) };
+          res = { url: `/media/${(req as any).task}/${(req as any).artifact}?e=1&s=sig` };
+        }
         else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
@@ -777,5 +782,57 @@ describe('the todo page in a DOM', () => {
     await tick(100);
     expect(d.getElementById('page')!.textContent).toBe('MARK'); // nothing draws into the page after it was left
     expect(fake.calls.some((c) => c.op === 'answerTodo')).toBe(false);
+  });
+});
+
+describe('media on the task page', () => {
+  const row = (id: string, mime: string, state: string, extra: Record<string, unknown> = {}) => ({ id, kind: 'media', path: `media:local/t1/${id}/x`, registeredAt: '2030-01-01T00:00:00.000Z', meta: { title: `title of ${id}`, name: `${id}.bin`, mime, bytes: 2048, state, capturedBy: 'person', pinned: false, ...extra } });
+
+  it('lists each clip, opens a player on demand, keeps it across a refresh, and says why a removed one is gone', async () => {
+    const fake = fresh();
+    fake.artifacts = { t1: [row('v1', 'video/mp4', 'stored'), row('i1', 'image/png', 'stored'), row('old', 'video/webm', 'evicted'), row('cut', 'video/mp4', 'aborted')] };
+    const dom = boot(fake, '#/item/t1');
+    await signIn(dom);
+    const d = dom.window.document;
+    const box = d.getElementById('item-media')!;
+    expect(box.textContent).toContain('title of v1');
+    expect(box.textContent).toContain('Removed to save space.');
+    expect(box.textContent).not.toContain('title of cut');
+    expect(d.getElementById('item')!.textContent).not.toContain('media:local');
+    // Nothing is asked for and nothing is in the page before a player is opened.
+    expect(box.querySelector('video, img, a')).toBeNull();
+    expect(fake.calls.some((c) => c.op === 'media-ticket')).toBe(false);
+
+    const button = (text: string, nth = 0) => [...box.querySelectorAll('button')].filter((b) => b.textContent === text)[nth]!;
+    button('Play').click();
+    button('Show').click();
+    await tick();
+    const video = box.querySelector('video')!;
+    expect(video.getAttribute('src')).toBe('/media/t1/v1?e=1&s=sig');
+    expect(video.hasAttribute('controls')).toBe(true);
+    expect(video.hasAttribute('autoplay')).toBe(false);
+    expect(box.querySelector('img')!.getAttribute('src')).toBe('/media/t1/i1?e=1&s=sig');
+
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(box.querySelector('video')).toBe(video);
+
+    // jsdom does not navigate: what the download would follow is noted instead.
+    const followed: Array<{ href: string | null; name: string }> = [];
+    dom.window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { followed.push({ href: this.getAttribute('href'), name: this.download }); };
+    button('Download').click();
+    await tick();
+    expect(followed).toEqual([{ href: '/media/t1/v1?e=1&s=sig', name: 'v1.bin' }]);
+    expect(d.querySelectorAll('a[href^="/media/"]')).toHaveLength(0);
+
+    fake.artifacts.t1[0]!.meta.state = 'deleted';
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(box.querySelector('video')).toBeNull();
+    expect(box.textContent).toContain('Deleted.');
+
+    dom.window.location.hash = '#/board';
+    await tick();
+    expect(box.textContent).toBe('');
   });
 });

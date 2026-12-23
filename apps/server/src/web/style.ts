@@ -121,6 +121,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-toolbar--open .kw-rmmore { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
 @media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
 .htmlframe { display: block; width: 100%; height: 80vh; min-height: 24rem; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--frame-bg); color-scheme: light; }
+.mediaview { display: block; max-width: 100%; max-height: 70vh; margin-top: 0.5rem; border-radius: var(--r-md); }
 .doc-plain{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}
 .md { overflow-wrap: anywhere; }
 .md > :last-child { margin-bottom: 0; }

@@ -127,6 +127,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     tracker: trackerStatus ? trackerInputOf(trackerStatus) : null,
     endpointProtection: d.endpointProtection(),
     mediaConfigProblem: d.host.media.configProblem(),
+    media: await d.host.media.health().catch(() => null),
     machineIdle,
     resourceSignals,
     changeAuthorship: changeAuthorship ? { mode: changeAuthorship.mode, wouldRefuse: changeAuthorship.wouldRefuse, registrations: changeAuthorship.registrations } : null,
