@@ -8,7 +8,7 @@ export const PAGES_VIEW_SCRIPT = `
   var PG = root.KimPages;
   var PAGE_TITLE = { todo: T('To do'), report: T('Report'), roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
   function taskLink(id) {
-    if (id === null || id === undefined) return '-';
+    if (id === null || id === undefined) return el('span', '', '-');
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
   }
   function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = iso; return s; }
