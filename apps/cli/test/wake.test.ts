@@ -27,6 +27,10 @@ describe('kim task wait and kim wake', () => {
     const cleared = await kim(h, ['wake', id, '--clear']);
     expect(cleared.stdout.trim()).toBe(`wake of #${id} cleared (ready)`);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ state: 'ready' });
+    // for the owner: the task is assigned to the owner with the same command
+    expect((await kim(h, ['task', 'wait', id, '--in', '1d', '--note', 'ask the vendor', '--for', 'owner'])).code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ state: 'waiting', assignees: ['person:owner'] });
+    await kim(h, ['wake', id, '--clear']);
     // --clear with a reason ends any open wait (V35)
     await kim(h, ['task', 'wait', id, '--until', 'tomorrow 09:00']);
     const ended = await kim(h, ['task', 'wait', id, '--clear', '--reason', 'not needed']);

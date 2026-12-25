@@ -482,8 +482,8 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (Date.parse(when) <= now) return reject('wake-in-past');
       // Who a reminder speaks to is a field of the write: with a note and no `for`, a reminder for the owner would wake as anyone's work.
       if (note !== null && ev.for === undefined) return reject('wake-for-required');
-      // The assignee is the owner's or a coordinator's to set (V25), so a judgment run cannot do it through a wake.
-      if (ev.for === 'owner' && actor === 'judgment') return reject('actor-not-allowed');
+      // The assignee is the owner's or a coordinator's to set (V25), so nobody else does it through a wake either.
+      if (ev.for === 'owner' && !isOwnerActor(actor)) return reject('not-owner');
       const on: Rec = { at: when, ...(note ? { note } : {}) };
       const from = (task.assignees ?? null) as string[] | null;
       const assign = ev.for === 'owner' && !(from?.length === 1 && from[0] === DEFAULT_OWNERS[0]);

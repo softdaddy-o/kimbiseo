@@ -42,7 +42,7 @@ describe('V26 set-wake: a wake is a time wait', () => {
     const id = (await mk(h)).id;
     const before = await get(h, id);
     expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor' })).toMatchObject({ ok: false, reason: 'wake-for-required' });
-    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor', for: 'owner' }, 'judgment')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    for (const who of ['judgment', 'judgment:triage', 'session:s-1', 'declared:x']) expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor', for: 'owner' }, who), who).toMatchObject({ ok: false, reason: 'not-owner' });
     expect(await get(h, id)).toEqual(before);
     expect(await setWake(h, id, { clear: true, for: 'owner' })).toMatchObject({ ok: false, reason: 'evidence-invalid:clear' });
     expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor', for: 'owner' })).toMatchObject({ ok: true, state: 'waiting' });
@@ -51,6 +51,12 @@ describe('V26 set-wake: a wake is a time wait', () => {
     h.clock.advance(HOUR);
     expect(await met(h, id)).toMatchObject({ ok: true, state: 'ready' });
     expect((await h.c.todo({ actor: 'person:owner' })).map((i) => i.taskId)).toContain(id);
+    // assigned to the owner already: no second note or event; a finished task is reopened for the owner
+    await ok(setWake(h, id, { at: h.iso(HOUR), note: 'again', for: 'owner' }, 'coordinator:c1'));
+    expect((await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.assignees.changed')).toHaveLength(1);
+    const ended = await done(h);
+    await ok(setWake(h, ended, { at: h.iso(HOUR), note: 'ask again', for: 'owner' }));
+    expect(await get(h, ended)).toMatchObject({ state: 'waiting', assignees: ['person:owner'] });
     // for the task: the assignees stay as they are
     const other = (await mk(h)).id;
     await ok(setWake(h, other, { at: h.iso(HOUR), note: 'look again', for: 'task' }));
