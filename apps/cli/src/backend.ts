@@ -1,6 +1,6 @@
-import { CREDENTIAL_REFUSED, StorageLockedError, client, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
+import { CREDENTIAL_REFUSED, StorageLockedError, USER, client, principalOf, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
-import { createHost, flushOutbox, loadConfig, probeServer, readStarting } from '@kimbiseo/host';
+import { createHost, flushOutbox, helloFrom, loadConfig, openCredentialStore, probeServer, readStarting } from '@kimbiseo/host';
 import type { FlushResult, MediaHost } from '@kimbiseo/host';
 
 /**
@@ -129,12 +129,19 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
   // database, so wait for it (the caller's grace time bounds this; a stale marker or a dead process is ignored).
   const waiting = readStarting(home);
   if (waiting && waiting.pid !== process.pid) return { ok: false, kind: 'down', reason: `server down: a server (pid ${waiting.pid}) is starting and waits for the database`, starting: true };
+  // This process may become the host, but the command is still a call of its caller: the same rule names it as on the server's socket, and the host's own right to write under any name is not lent to it.
+  const hello = helloFrom(env);
+  const store = openCredentialStore(home);
+  // A home that never gave a credential to a person or a session has no way to prove an owner, and nobody to tell from the owner: a caller without a name is the owner there. (Worker credentials are issued by the host itself and say nothing about it.)
+  const nameless = hello.credential === undefined && hello.session === undefined;
+  const principal = nameless && !store.list().some((c) => c.kind !== 'worker') ? USER : await principalOf(hello, (token) => store.lookup(token));
+  if (!principal) return { ok: false, kind: 'down', reason: CREDENTIAL_REFUSED + (await store.explain(hello.credential ?? '')), starting: false };
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
     const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}), ...(o.readOnly ? { readOnly: true } : {}) });
     return {
       ok: true,
-      backend: fromTransport('local', home, host.transport, {
+      backend: fromTransport('local', home, { call: (module, op, req) => host.transport.call(module, op, req, { principal }) }, {
         media: host.media,
         drain: () => host.drain(),
         close: () => host.close(),

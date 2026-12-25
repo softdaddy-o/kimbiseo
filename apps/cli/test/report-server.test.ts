@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openBackend } from '../src/backend.js';
-import { kim, makeHome, seedTask } from './helpers.js';
+import { openAsHost, kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // The hard gate of the web report page (#1969 C): the document that `kim report ... --json` prints and the document that the server answers to
@@ -49,8 +49,7 @@ describe('the report documents: the command and the server say the same', { time
     plugins.plugins.push({ id: 'judgment-llm', enabled: false });
     writeFileSync(file, JSON.stringify(plugins));
     // a project, a task that waits on the owner with a question, so that the documents have rows
-    const seed = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
-    if (!seed.ok) throw new Error(seed.reason);
+    const seed = { backend: await openAsHost(home) };
     try {
       const be = seed.backend;
       await be.ledger.putProject({ commandId: 'rp-p', id: 'P-rep', title: 'Report project', status: 'active' });

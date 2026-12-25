@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { openBackend } from '../src/backend.js';
-import { kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
+import { openAsHost, kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -153,8 +153,7 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     writeFileSync(file, JSON.stringify(doc));
     // A running task is settled by a live server's rounds (it has no real run), so the question is seeded before the server starts: the task
     // ends the seed waiting with an open question, a state no round touches.
-    const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
-    if (!opened.ok) throw new Error(opened.reason);
+    const opened = { backend: await openAsHost(home) };
     const be = opened.backend;
     let taskId = '';
     let askId = '';

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { openBackend } from '../src/backend.js';
-import { kim, makeHome, seedTask } from './helpers.js';
+import { openAsHost, kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // `kim list`: the open tasks, one line each; a running task that only waits for the user's word on its result shows as review.
@@ -16,8 +16,7 @@ describe('kim list', () => {
     homes.push(h);
     const a = await seedTask(h, 'first task');
     let b = '';
-    const opened = await openBackend({ home: h.home, env: h.env, graceMs: 3000 });
-    if (!opened.ok) throw new Error(opened.reason);
+    const opened = { backend: await openAsHost(h) };
     try {
       const created = await opened.backend.ledger.create({ commandId: 'ls-create', title: 'second task', body: { prompt: 'second task' }, lane: 'fast', actor: 'user', ack: 'user' });
       if (!created.ok) throw new Error('create refused: ' + created.reason);

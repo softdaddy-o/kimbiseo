@@ -1,3 +1,4 @@
+import { createHost } from '@kimbiseo/host';
 import { spawn } from 'node:child_process';
 import { cpSync, mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -236,3 +237,9 @@ export async function runToEnd(home: TestHome, text: string): Promise<RanTask> {
 
 /** `main` deps that read no pack layer: tests that call `main` without a home of their own must not read the user's real configuration. */
 export const noPackCommands = { loadLayer: () => ({ commands: [], warnings: [] }) as never };
+
+/** The host itself on this home, for a seed that writes as the dispatcher: a caller (`openBackend`) may not. Close it before a command or a server runs. */
+export async function openAsHost(h: Pick<TestHome, 'home' | 'env'>) {
+  const host = await createHost({ home: h.home, env: h.env });
+  return { ledger: host.ledger, close: () => host.close() };
+}

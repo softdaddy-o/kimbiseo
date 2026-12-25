@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { openBackend } from '../src/backend.js';
-import { kim, makeHome, seedTask } from './helpers.js';
+import { openAsHost, kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // `kim todo` on a real ledger (action-items.md 5.1, unit AI-4): list, show, answer, assign.
@@ -12,8 +12,7 @@ afterEach(async () => {
 
 async function seedAsk(h: TestHome): Promise<{ taskId: string; askId: string }> {
   const taskId = await seedTask(h, 'say hello');
-  const opened = await openBackend({ home: h.home, env: h.env, graceMs: 3000 });
-  if (!opened.ok) throw new Error(opened.reason);
+  const opened = { backend: await openAsHost(h) };
   const be = opened.backend;
   try {
     await be.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });

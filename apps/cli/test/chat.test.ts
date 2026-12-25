@@ -4,10 +4,12 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommanderError } from 'commander';
+import { USER } from '@kimbiseo/contracts';
+import { openCredentialStore } from '@kimbiseo/host';
 import { openBackend } from '../src/backend.js';
 import { chatLoop } from '../src/chat.js';
 import { main } from '../src/main.js';
-import { kim, makeHome, seedTask } from './helpers.js';
+import { openAsHost, kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // `kim chat` against a real ledger (no server: the command runs the host in this process). The loop itself is checked
@@ -111,6 +113,36 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     expect(thread.filter((e) => e.text === 'a note')).toHaveLength(1);
   });
 
+  it('without a server the entry is recorded for its caller, by the same rule as on the server: a session is never the owner', async () => {
+    const h = home();
+    const taskId = await seedTask(h, 'say hello');
+    const authors = async () => (await inLedger(h, (be) => be.ledger.thread({ taskId }))).filter((e) => e.kind === 'comment').map((e) => [e.text, e.by]);
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    // A home that never issued a credential knows one person: the owner.
+    await kim(h, ['chat', 'nameless, new home', '--task', taskId]);
+    h.env.KIM_SESSION_ID = guid;
+    await kim(h, ['chat', 'declared', '--task', taskId]);
+    delete h.env.KIM_SESSION_ID;
+    const store = openCredentialStore(h.home);
+    const issued = store.issue(USER, 'user', { kind: 'session', subject: guid });
+    if (!('token' in issued)) throw new Error(issued.refusal);
+    const unnamed = await kim(h, ['chat', 'nameless, credentials exist', '--task', taskId]);
+    expect(unnamed.stdout).toContain('recorded for an unknown caller');
+    h.env.KIM_TOKEN = issued.token;
+    await kim(h, ['chat', 'with a credential', '--task', taskId]);
+    h.env.KIM_TOKEN = 'wrong';
+    const refused = await kim(h, ['chat', 'with a wrong one', '--task', taskId]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain('credential refused');
+    delete h.env.KIM_TOKEN;
+    expect(await authors()).toEqual([
+      ['nameless, new home', 'user'],
+      ['declared', `declared:${guid}`],
+      ['nameless, credentials exist', 'unknown'],
+      ['with a credential', `session:${guid}`],
+    ]);
+  });
+
   it('with --task the sentence is a comment by the user on that task; it appears in kim show and kim trace; a task that does not exist is refused', async () => {
     const h = home();
     const taskId = await seedTask(h, 'say hello');
@@ -165,7 +197,8 @@ describe('kim chat (conversation) against a real ledger', { timeout: 150_000 }, 
     const h = home();
     const taskId = await seedTask(h, 'say hello');
     // ready -> running with an open question (V9): the state a task is in when a run asks the user something
-    const { askId } = await inLedger(h, async (be) => {
+    const be = await openAsHost(h);
+    const { askId } = await (async () => {
       await be.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
       const t = await be.ledger.get({ id: taskId });
       const r = await be.ledger.transition({
@@ -178,7 +211,7 @@ describe('kim chat (conversation) against a real ledger', { timeout: 150_000 }, 
       });
       if (!r.ok) throw new Error(`seed ask refused: ${r.reason}`);
       return { askId: r.askId as string };
-    });
+    })().finally(() => be.close());
 
     const input = new PassThrough();
     input.write('/answer 1 b\n');
@@ -190,12 +223,6 @@ describe('kim chat (conversation) against a real ledger', { timeout: 150_000 }, 
     await inLedger(h, (be) => chatLoop(be, { out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), input }, { pollMs: 50, hasJudgment: async () => true }));
     const r = { out: lines.join('\n') };
     expect(r.out).not.toContain('unknown caller');
-    // Recorded for an unknown caller (no owner's token): the receipt says that nobody will read it.
-    const other = new PassThrough();
-    other.end(`/task ${taskId}\nwho am i\n`);
-    const said: string[] = [];
-    await inLedger(h, (be) => chatLoop({ ...be, ledger: new Proxy(be.ledger, { get: (l, k) => (k === 'addThread' ? (q: never) => l.addThread({ ...(q as object), by: 'unknown' } as never) : l[k as keyof typeof l]) }) } as never, { out: (l) => said.push(l), err: (l) => said.push(l), input: other }, { pollMs: 50, hasJudgment: async () => true }));
-    expect(said.join('\n')).toMatch(/sent: thread entry \d+ .*\nrecorded for an unknown caller, not for the owner/);
     expect(r.out).toMatch(/question \[1\] on task .* \(direction\): Which way\?/);
     expect(r.out).toMatch(/options: 1\) a {2}2\) b/);
     expect(r.out).toMatch(/answered: task .* is now ready/);
