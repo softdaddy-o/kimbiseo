@@ -38,7 +38,7 @@
 |---|---|---|
 | ledger `events`, `transitions` | `taskId` | `judgment`, `milestone:<id>` |
 | ledger `asks` | `ownerId` when `ownerKind = 'task'` | owners of other kinds |
-| dispatcher `judgment_cursor` | `id` (a task id per row) | `*since`, `inbox:<id>`, `wait:<waitId>` |
+| dispatcher `judgment_cursor` | `id` (a task id per row) | `*since`, `*thread`, `inbox:<id>`, `wait:<waitId>` |
 | resources `leases` | `taskId` (an external session's work item, also imported grants) | any value that is no known task, also a decimal one (counted as kept, not a failure) |
 | notify `notify_task_channels` | `id` (a task id per row) | |
 | every `<module>__trace_outbox` table found in the catalog (ledger, dispatcher, resources, sessions, tokens, tracker, server, and any later module); trace log | `taskId` | a value that is no known task (a rejected command's typed id) is kept as it is, never nulled |

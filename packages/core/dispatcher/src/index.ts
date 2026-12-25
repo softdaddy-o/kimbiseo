@@ -1909,8 +1909,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         changesInFlight = null;
       }
     },
+    // There is one position for all threads; it is given for the tasks with a typed answer, which the rollback check asks about.
     async judgmentPositions() {
-      return (await batch?.positions()) ?? [];
+      const seq = (await batch?.position()) ?? 0;
+      return [...new Set((await ledger.typedAnswers({})).flatMap((a) => a.taskId ?? []))].map((taskId) => ({ taskId, seq }));
     },
     async status() {
       const [readyAll, running, active] = await Promise.all([

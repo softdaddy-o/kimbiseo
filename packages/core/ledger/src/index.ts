@@ -1742,7 +1742,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // A post never changes the task (09 5.3): no rev bump, no transition.
         const seq = await tx.append('thread', { v: ROW_V, taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
         if (req.by === 'user' && req.kind === 'comment') await reopenForOwner(tx, env, req.taskId, req.text, req.commandId);
-        const result = { ok: true as const, seq };
+        const result = { ok: true as const, seq, by: req.by };
         await remember(tx, req.commandId, result, at);
         return result;
       });
@@ -1948,7 +1948,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           .map((e, i) => ({ e, key: entryKeys[i] as string }))
           .filter((x) => !knownEntries.has(x.key))
           .sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at));
-        for (const { e } of freshEntries) await tx.append('thread', { v: ROW_V, taskId: id, at: norm(e.at), by: e.by, kind: e.kind, text: e.text, runId: null, ref: e.ref });
+        for (const { e } of freshEntries) {
+          const seq = await tx.append('thread', { v: ROW_V, taskId: id, at: norm(e.at), by: e.by, kind: e.kind, text: e.text, runId: null, ref: e.ref });
+          // History is not a new instruction: no judgment run is asked about an imported comment.
+          if (e.by === 'user' && e.kind === 'comment') await putJudgmentMark(tx, { key: `thread:${seq}`, state: 'done', attempts: 0, runFailures: 0 }, at);
+        }
         let artifactsAdded = 0;
         // `history` keeps the result and report files only; evidence files are not stored.
         for (const a of profile === 'history' ? req.artifacts.filter((x) => x.kind === 'result' || x.kind === 'report') : req.artifacts) {
@@ -2565,6 +2569,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async thread({ taskId, afterSeq, limit, order }) {
       return (await storage.transaction((tx) => tx.find('thread', { where: afterSeq === undefined ? { taskId } : { taskId, seq: { gt: afterSeq } }, orderBy: [{ field: 'seq', dir: order === 'desc' ? 'desc' : 'asc' }], limit }))).filter(readable).map(external) as never;
+    },
+
+    async ownerComments({ afterSeq, limit }) {
+      return storage.transaction(async (tx) => {
+        const rows = await tx.find('thread', { where: { seq: { gt: afterSeq }, by: 'user', kind: 'comment' }, orderBy: [{ field: 'seq' }], limit });
+        const out = [];
+        for (const r of rows) out.push({ ...external(r), taskId: r.taskId, settled: (await judgmentMark(tx, `thread:${r.seq}`)).state !== 'open' });
+        const [last] = await tx.find('thread', { orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 });
+        return { rows: out, lastSeq: (last?.seq as number | undefined) ?? 0, lastAt: (last?.at as string | undefined) ?? stamp(mkEnv(tx)) };
+      }) as never;
     },
 
     async threadSince({ since, afterSeq, limit }) {

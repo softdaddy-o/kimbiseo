@@ -702,7 +702,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.32.0',
+  version: '2.33.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -782,7 +782,8 @@ export const ledgerContract = defineContract({
         runId: z.string().nullable().default(null),
         ref: json.nullable().default(null),
       }),
-      res: z.union([z.object({ ok: z.literal(true), seq: z.number().int() }), Rejected]),
+      /** `by`: the caller the entry was recorded for, which is not always the one the request names. */
+      res: z.union([z.object({ ok: z.literal(true), seq: z.number().int(), by: z.string().optional() }), Rejected]),
     },
     addInbox: {
       req: z.object({ commandId: z.string(), by: z.string(), text: z.string().min(1), channel: z.string().default('cli') }),
@@ -1135,6 +1136,11 @@ export const ledgerContract = defineContract({
     /** `order: 'desc'` returns the newest `limit` entries (newest first), for a reader that wants the tail of a long thread. */
     thread: { req: z.object({ taskId: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200), order: z.enum(['asc', 'desc']).default('asc') }), res: z.array(ThreadView) },
     /** The thread entries of every task written at or after `since`, oldest sequence first (`afterSeq` pages). A read for `kim export --since`: a post writes no ledger event. */
+    /** The comments of the owner (`user`) after `afterSeq` in the threads of all tasks, oldest first, each with whether its judgment is settled, and the newest entry of the log at that moment. */
+    ownerComments: {
+      req: z.object({ afterSeq: z.number().int().min(0), limit: z.number().int().min(1).max(1000).default(200) }),
+      res: z.object({ rows: z.array(ThreadView.extend({ taskId: z.string(), settled: z.boolean() })), lastSeq: z.number().int(), lastAt: z.string() }),
+    },
     threadSince: { req: z.object({ since: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** Which task owns each unit now (vcs-conflicts.md 3.4: the latest registration of the unit, in an owned state), read over every `change` registration, not a page of them. */
     unitOwners: {

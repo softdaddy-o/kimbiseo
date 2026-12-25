@@ -189,6 +189,13 @@ describe('kim chat (conversation) against a real ledger', { timeout: 150_000 }, 
     const lines: string[] = [];
     await inLedger(h, (be) => chatLoop(be, { out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), input }, { pollMs: 50, hasJudgment: async () => true }));
     const r = { out: lines.join('\n') };
+    expect(r.out).not.toContain('unknown caller');
+    // Recorded for an unknown caller (no owner's token): the receipt says that nobody will read it.
+    const other = new PassThrough();
+    other.end(`/task ${taskId}\nwho am i\n`);
+    const said: string[] = [];
+    await inLedger(h, (be) => chatLoop({ ...be, ledger: new Proxy(be.ledger, { get: (l, k) => (k === 'addThread' ? (q: never) => l.addThread({ ...(q as object), by: 'unknown' } as never) : l[k as keyof typeof l]) }) } as never, { out: (l) => said.push(l), err: (l) => said.push(l), input: other }, { pollMs: 50, hasJudgment: async () => true }));
+    expect(said.join('\n')).toMatch(/sent: thread entry \d+ .*\nrecorded for an unknown caller, not for the owner/);
     expect(r.out).toMatch(/question \[1\] on task .* \(direction\): Which way\?/);
     expect(r.out).toMatch(/options: 1\) a {2}2\) b/);
     expect(r.out).toMatch(/answered: task .* is now ready/);

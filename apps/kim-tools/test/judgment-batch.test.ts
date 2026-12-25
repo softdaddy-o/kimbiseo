@@ -59,7 +59,8 @@ async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEn
     await dispatcher.judgmentIdle();
   };
   const events = async () => [...(await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })), ...(await c.traceOutbox({ afterSeq: 0, limit: 1000 }))] as unknown as Array<{ name: string; reason?: string; outcome?: string }>;
-  return { clock, c, d, make, round, events, advance };
+  const cursor = async (id: string) => (await storage.namespace('dispatcher').transaction((tx) => tx.get('judgment_cursor', id)))!;
+  return { clock, c, d, make, round, events, advance, cursor };
 }
 
 describe('judgment batch: wake on a new inbox entry', () => {
@@ -1024,19 +1025,122 @@ describe('judgment batch: long threads, single run, failed J2', () => {
     expect(calls[0]!.bundle.entries.map((e) => e.text)).toEqual(['yes, go ahead']);
   }, 15_000); // a reader that ignores afterSeq must fail here by time, not hang
 
-  it('J2 wakes on a comment of any caller of the human class (the ledger stores the principal), not on a note of the host', async () => {
-    const { engine, calls } = engineOf([{ actions: [] }]);
+  const mk = async (w: Awaited<ReturnType<typeof world>>, n: number | string) => ((await w.c.create({ commandId: `mk${n}`, title: `job ${n}`, project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string }).id;
+  const say = (w: Awaited<ReturnType<typeof world>>, taskId: string, text: string, by = 'user') => w.c.addThread({ commandId: `say:${text}`, taskId, by, kind: 'comment', text } as never);
+  const read = (calls: JudgmentInput[]) => calls.flatMap((c) => c.bundle.entries.map((e) => e.text));
+
+  it('J2 wakes on the comments of the owner alone: a report by a session, a coordinator, a worker or an unknown caller asks nobody', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
     const w = await world({ engine });
-    const made = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string };
+    const id = await mk(w, 1);
     await w.round();
-    w.advance(1000);
-    await w.c.addThread({ commandId: 'h1', taskId: made.id, by: 'judgment', kind: 'comment', text: 'from the host' } as never);
-    await w.c.addThread({ commandId: 'd1', taskId: made.id, by: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', kind: 'comment', text: 'from a declared session' } as never);
-    await w.c.addThread({ commandId: 'u1', taskId: made.id, by: 'unknown', kind: 'comment', text: 'from an unknown caller' } as never);
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    for (const by of ['judgment', 'unknown', 'tracker:x', `declared:${guid}`, `session:${guid}`, `coordinator:${guid}`, 'worker:r1']) await say(w, id, `from ${by}`, by);
+    await say(w, id, 'from the owner');
+    for (let i = 0; i < 4; i++) await w.round();
+    expect(read(calls)).toEqual(['from the owner']);
+  });
+
+  it('J2 reads a comment on any open task, however many older ones are open, the oldest comment first', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const w = await world({ engine });
+    const ids: string[] = [];
+    for (let n = 0; n < 230; n++) ids.push(await mk(w, n));
+    await w.round();
+    await say(w, ids[229]!, 'on the newest task');
+    await say(w, ids[3]!, 'on an old task');
+    for (let i = 0; i < 4; i++) await w.round();
+    expect(read(calls)).toEqual(['on the newest task', 'on an old task']);
+  }, 30_000);
+
+  it('J2 starts at the newest entry the first time: nothing older is judged, then or after a restart; what comes while the server is down is', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const w = await world({ engine });
+    const id = await mk(w, 1);
+    for (let i = 0; i < 5; i++) await say(w, id, `old ${i}`);
     await w.round();
     await w.round();
+    expect(calls).toHaveLength(0);
+    await say(w, id, 'while it was down');
+    const again = await w.make();
+    await w.round(again);
+    await w.round(again);
+    expect(read(calls)).toEqual(['while it was down']);
+    await w.round(await w.make());
+    expect(calls).toHaveLength(1);
+  });
+
+  it('J2: a comment that waits out its backoff holds back the later ones of its task and no others, and is not passed over by the read position, also after a restart', async () => {
+    let broken = true;
+    const { engine, calls } = engineOf((i) => (broken && i.bundle.entries[0]!.text === 'first' ? { fail: 'down' } : { actions: [] }));
+    const w = await world({ engine });
+    const [a, b] = [await mk(w, 'a'), await mk(w, 'b')];
     await w.round();
-    expect(calls.map((c) => c.bundle.entries.map((e) => e.text)).flat().sort()).toEqual(['from a declared session', 'from an unknown caller']);
+    await say(w, a, 'first');
+    await say(w, a, 'second');
+    await say(w, b, 'other task');
+    for (let i = 0; i < 3; i++) await w.round();
+    expect(read(calls)).toEqual(['first', 'other task']);
+    broken = false;
+    w.advance(60 * 60_000);
+    const again = await w.make();
+    for (let i = 0; i < 4; i++) await w.round(again);
+    expect(read(calls)).toEqual(['first', 'other task', 'first', 'second']);
+  });
+
+  it('J2: the time an earlier version starts from after a rollback follows the read position, up to the first comment that is still to be handled', async () => {
+    let broken = false;
+    const { engine } = engineOf(() => (broken ? { fail: 'down' } : { actions: [] }));
+    const w = await world({ engine });
+    const id = await mk(w, 1);
+    await w.round();
+    const post = async (text: string, by?: string) => {
+      w.advance(60_000);
+      await say(w, id, text, by);
+      return (await w.c.thread({ taskId: id, limit: 50 })).at(-1)!;
+    };
+    await post('handled');
+    const report = await post('report', 'unknown');
+    for (let i = 0; i < 2; i++) await w.round();
+    expect((await w.cursor('*thread')).seq).toBe(report.seq);
+    expect(Date.parse((await w.cursor('*since')).updatedAt as string)).toBe(Date.parse(report.at) + 1);
+    broken = true;
+    await post('report 1', 'unknown');
+    const open = await post('still open');
+    await post('report 2', 'unknown');
+    for (let i = 0; i < 2; i++) await w.round();
+    expect((await w.cursor('*thread')).seq).toBe(open.seq - 1);
+    expect((await w.cursor('*since')).updatedAt).toBe(open.at);
+  });
+
+  it('J2 reads a comment on a held task, and one with which the owner reopens a finished task', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const w = await world({ engine });
+    const [held, done] = [await mk(w, 'held'), await mk(w, 'done')];
+    const go = async (id: string, event: string) => w.c.transition({ commandId: `${event}:${id}`, taskId: id, event, rev: (await w.c.get({ id }))!.rev, actor: 'user', evidence: { reason: 'x' } } as never);
+    await go(held, 'hold');
+    await go(done, 'close');
+    await w.round();
+    await say(w, held, 'on the held task');
+    await say(w, done, 'on the finished task');
+    expect([(await w.c.get({ id: held }))!.state, (await w.c.get({ id: done }))!.state]).toEqual(['held', 'ready']);
+    for (let i = 0; i < 3; i++) await w.round();
+    expect(read(calls)).toEqual(['on the held task', 'on the finished task']);
+  });
+
+  it('J2 reads a comment also when its task was closed before it was read', async () => {
+    let a = '';
+    const { engine, calls } = engineOf(() => ({ actions: [{ op: 'note', taskId: a, text: 'seen' }] }));
+    const w = await world({ engine });
+    a = await mk(w, 'a');
+    await w.round();
+    await say(w, a, 'one more thing');
+    const t = (await w.c.get({ id: a }))!;
+    await w.c.transition({ commandId: 'close', taskId: a, event: 'close', rev: t.rev, actor: 'user', evidence: { reason: 'x' } } as never);
+    for (let i = 0; i < 3; i++) await w.round();
+    expect(read(calls)).toEqual(['one more thing']);
+    expect((await w.c.get({ id: a }))!.state).toBe('done');
+    expect((await w.c.thread({ taskId: a, limit: 50 })).some((e) => e.by === 'judgment' && e.text === 'seen')).toBe(true);
   });
 
   it('only one judgment run is in flight: a tick while one runs starts nothing', async () => {

@@ -4,7 +4,7 @@ import { stepText } from '@kimbiseo/contracts';
 /** The failure details that say a judgment run itself ran and failed (timeout, gone, ended badly) begin with this; taken from the writer so the check follows the wording. */
 const JUDGMENT_RUN_PREFIX = stepText('judgment-not-ended', { subject: '' }).trimEnd();
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
-import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
+import { iso, sleep } from '@kimbiseo/contracts';
 import { recentCountOf, recentFor, runJudgment, settleSite } from './judgment.js';
 import type { JudgmentProfile, RunJudgmentDeps, SettleSiteRequest, SiteFacts } from './judgment.js';
 import { resolvePersona } from './persona.js';
@@ -20,7 +20,7 @@ export const MILESTONES_TOTAL = 60;
 
 export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } } };
 
-/** How far the dispatcher has read (never what was decided; that is `judgments` of the ledger): the last thread entry of each task that J2 need not look at again (`id` is the task id), and per judgment wait its last queue event; the row `*since` holds the time the batch first ran, so history from before it is never interpreted. */
+/** How far the dispatcher has read (never what was decided; that is `judgments` of the ledger): the row `*thread` is the entry of the thread log up to which every comment of the owner is handled, `wait:<id>` the last queue event of a judgment wait, and the row of a task its last handled comment, for an earlier version after a rollback. */
 export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor', fields: { seq: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
 
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
@@ -74,6 +74,10 @@ interface Deps {
   say: (line: string) => void;
 }
 
+/** Id of the row in `judgment_cursor` with the one read position in the thread log. */
+const THREAD_POSITION = '*thread';
+/** Id of the row whose time is where the versions that read task by task begin: they pass over every comment before it. It moves with the position, so that after a rollback they go on from there. Written, never read. */
+const EARLIER_START = '*since';
 /** Id prefix of the row in `judgment_cursor` with which earlier versions marked an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). Read, and cleared, but not written any more. */
 const STOP_PREFIX = 'gaveup:inbox:';
 /** Id prefix of the row in `judgment_cursor` that holds, per judgment wait, the sequence of the last `wait.judgment-queued` event that need not be looked at again. */
@@ -99,8 +103,8 @@ export interface JudgmentBatch {
   tick(): Promise<void>;
   /** Resolves when no judgment run is in flight (tests and `drain`). */
   idle(): Promise<void>;
-  /** The read positions in the task threads. */
-  positions(): Promise<Array<{ taskId: string; seq: number }>>;
+  /** The read position in the thread log. */
+  position(): Promise<number>;
 }
 
 export function createJudgmentBatch(d: Deps): JudgmentBatch {
@@ -126,11 +130,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const heavy = new Map<string, number[]>();
   /** Inbox entries an earlier version stopped. They stay `new` and visible, out of the candidates, until their author writes again. */
   const stopped = new Set<string>();
-  let since: number | null = null;
+  /** The thread entry up to which every comment of the owner is handled (`judgment_cursor` row `*thread`). */
+  let position: number | null = null;
   let lastScanMs = 0;
   let lastDeferred = '';
   let counter = 0;
-  const cursors = new Map<string, number>();
   /** Per judgment wait: the sequence of the last queue event J3 handled (`judgment_cursor` rows `wait:<waitId>`). */
   const waitHandled = new Map<string, number>();
   /** Start times (ms) of the J3 runs, for their own minimum interval. */
@@ -140,6 +144,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   async function load(): Promise<void> {
     if (loaded) return;
+    const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
+    position = (cur.find((r) => r.id === THREAD_POSITION)?.seq as number | undefined) ?? null;
+    // The first time the batch starts at the newest entry: what was written before is not judged. Asked before anything is counted, so a ledger that does not answer leaves nothing half loaded.
+    if (position === null) await setPosition((await ledger.ownerComments({ afterSeq: 0, limit: 1 })).lastSeq, iso(clock.now()));
     // Only the last 48 hours matter (the daily cap and the attempts on an entry); older rows are never read.
     const from = iso(new Date(clock.now().getTime() - 2 * DAY_MS));
     const rows = await storage.transaction((tx) => tx.find('judgment_log', { where: { at: { gte: from } }, orderBy: [{ field: 'seq' }], limit: 100_000 }));
@@ -159,27 +167,22 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         heavy.delete(key);
       }
     }
-    const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
     for (const r of cur) {
-      if (r.id === '*since') since = Date.parse(r.updatedAt as string);
-      else if ((r.id as string).startsWith(STOP_PREFIX)) {
+      if ((r.id as string).startsWith(STOP_PREFIX)) {
         if (r.seq === 1) stopped.add((r.id as string).slice(STOP_PREFIX.length));
       } else if ((r.id as string).startsWith(WAIT_PREFIX)) waitHandled.set((r.id as string).slice(WAIT_PREFIX.length), r.seq as number);
-      else cursors.set(r.id as string, r.seq as number);
-    }
-    if (since === null) {
-      since = clock.now().getTime();
-      await storage.transaction((tx) => tx.insert('judgment_cursor', { id: '*since', seq: 0, updatedAt: iso(clock.now()) }));
     }
     loaded = true;
   }
 
-  async function setCursor(taskId: string, seq: number): Promise<void> {
-    cursors.set(taskId, seq);
-    await storage.transaction(async (tx) => {
-      const patch = { seq, updatedAt: iso(clock.now()) };
-      if (!(await tx.update('judgment_cursor', taskId, patch))) await tx.insert('judgment_cursor', { id: taskId, ...patch });
+  const putCursors = (rows: Array<{ id: string; seq: number; updatedAt: string }>): Promise<void> =>
+    storage.transaction(async (tx) => {
+      for (const { id, ...patch } of rows) if (!(await tx.update('judgment_cursor', id, patch))) await tx.insert('judgment_cursor', { id, ...patch });
     });
+  /** `at`: the time up to which the comments before the position were written. */
+  async function setPosition(seq: number, at: string): Promise<void> {
+    await putCursors([{ id: THREAD_POSITION, seq, updatedAt: iso(clock.now()) }, { id: EARLIER_START, seq: 0, updatedAt: at }]);
+    position = seq;
   }
 
   // ---- what wakes a run ----------------------------------------------------------------------------------------------------
@@ -253,47 +256,36 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   async function threadCandidate(nowMs: number): Promise<Candidate | null> {
     if (nowMs - lastScanMs < scanMs) return null;
     lastScanMs = nowMs;
-    const sinceIso = iso(new Date(since ?? 0));
-    let best: { taskId: string; entry: ThreadView } | null = null;
-    for (const task of await ledger.find({ states: [...OPEN_STATES], limit: 200 })) {
-      let after = cursors.get(task.id) ?? 0;
-      // Only what is after the cursor is read, page by page. What cannot wake J2 (notes, system entries, comments from before the batch) moves the cursor on.
-      scan: for (;;) {
-        const rows = await ledger.thread({ taskId: task.id, afterSeq: after, limit: 50 });
-        for (const e of rows) {
-          // An answer in own words that a judgment wait holds is read by the wait site (J3) and by it alone.
-          if (!isHumanActor(e.by) || e.kind !== 'comment' || e.at < sinceIso || readByWait(e)) {
-            after = e.seq;
-            continue;
-          }
-          const key = `thread:${e.seq}`;
-          const st = await standing(key, nowMs);
-          if (st === 'settled') {
-            after = e.seq;
-            continue;
-          }
-          if (st === 'ready') {
-            const cand: Candidate = { site: 'thread', key, taskId: task.id, entry: e };
-            const cur: Candidate | null = best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
-            const capped = isCapped(key, nowMs);
-            if (!cur || betterThan(cand, cur, nowMs) || (capped === isCapped(cur.key, nowMs) && !capped && e.at < best!.entry.at)) best = { taskId: task.id, entry: e };
-          }
-          break scan; // the oldest comment still to be handled is enough; a task in backoff waits
-        }
-        if (rows.length < 50) break;
+    let best: Extract<Candidate, { site: 'thread' }> | null = null;
+    // The oldest comment of a task that is still to be handled holds back the later ones of that task, and of no other.
+    const pending = new Set<string>();
+    // The position moves up to the first comment that is still to be handled; the owner writes a few comments a day, so little is read twice.
+    let first: { seq: number; at: string } | null = null;
+    let after = position!;
+    for (;;) {
+      const page = await ledger.ownerComments({ afterSeq: after, limit: 200 });
+      for (const e of page.rows) {
+        after = e.seq;
+        // An answer in own words that a judgment wait holds is read by the wait site (J3) and by it alone.
+        if (e.settled || readByWait(e)) continue;
+        first ??= { seq: e.seq - 1, at: e.at };
+        if (pending.has(e.taskId)) continue;
+        pending.add(e.taskId);
+        const cand = { site: 'thread' as const, key: `thread:${e.seq}`, taskId: e.taskId, entry: e };
+        if (due(cand.key, nowMs) && betterThan(cand, best, nowMs)) best = cand;
       }
-      if (after !== (cursors.get(task.id) ?? 0)) await setCursor(task.id, after);
+      if (page.rows.length < 200) {
+        // The earlier versions read what was written at that very time too, hence one millisecond after an entry that is handled.
+        const upTo = first ?? { seq: page.lastSeq, at: iso(new Date(Date.parse(page.lastAt) + 1)) };
+        if (upTo.seq > position!) await setPosition(upTo.seq, upTo.at);
+        return best;
+      }
     }
-    return best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
   }
 
   async function setWaitHandled(waitId: string, seq: number): Promise<void> {
     waitHandled.set(waitId, seq);
-    const id = `${WAIT_PREFIX}${waitId}`;
-    await storage.transaction(async (tx) => {
-      const patch = { seq, updatedAt: iso(clock.now()) };
-      if (!(await tx.update('judgment_cursor', id, patch))) await tx.insert('judgment_cursor', { id, ...patch });
-    });
+    await putCursors([{ id: `${WAIT_PREFIX}${waitId}`, seq, updatedAt: iso(clock.now()) }]);
   }
 
   /** The newest `wait.judgment-queued` event of each wait (read from the ledger events, the source; rebuilt from them after a restart). */
@@ -702,9 +694,9 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     idle: async () => {
       while (inflight) await inflight;
     },
-    positions: async () => {
+    position: async () => {
       if (!loaded) await load();
-      return [...cursors].map(([taskId, seq]) => ({ taskId, seq }));
+      return position!;
     },
   };
 }

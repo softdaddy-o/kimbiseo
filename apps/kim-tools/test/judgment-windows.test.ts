@@ -98,7 +98,7 @@ async function world(reply: (i: JudgmentInput, n: number) => Action[]) {
   };
   /** What the traces say became of the judgment runs, wherever they are written. */
   const said = async () => [...traces, ...((await c.traceOutbox({ afterSeq: 0, limit: 1000 })) as unknown as Array<{ name: string; reason?: string; outcome?: string }>).filter((e) => e.name.includes('.judgment.'))];
-  return { c, clock, round, prompts, positions: () => batch.positions(), at: (k: number, act: () => Promise<void>) => void (plan = { k, act }), get, tr, mk, said };
+  return { c, clock, round, prompts, position: () => batch.position(), at: (k: number, act: () => Promise<void>) => void (plan = { k, act }), get, tr, mk, said };
 }
 
 /** A task with one comment of the owner that J2 is about to read. */
@@ -191,13 +191,13 @@ describe('the owner acts at any point of a judgment', () => {
     expect(edits).toBeGreaterThan(4);
   });
 
-  it('the read positions the rollback check compares with: the comment that was read is behind the position after the next scan', async () => {
+  it('the read position the rollback check compares with: the comment that was read is behind the position after the next scan', async () => {
     const w = await commented(() => []);
     await w.round();
     const seq = (await w.c.thread({ taskId: w.taskId, limit: 50 })).find((e) => e.kind === 'comment')!.seq;
     w.clock.advance(HOUR);
     await w.round();
-    expect((await w.positions()).find((p) => p.taskId === w.taskId)!.seq).toBeGreaterThanOrEqual(seq);
+    expect(await w.position()).toBeGreaterThanOrEqual(seq);
   });
 
   it('window 4: a wait the owner clears is not given to a run: a prompt shows the wait, the task and the thread of one moment, at which the wait was open', async () => {

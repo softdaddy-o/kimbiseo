@@ -128,6 +128,15 @@ describe('ledger.importTask', () => {
     expect((await h.c.find({ states: ['ready'] })).map((t) => t.id)).toEqual([r.id]);
   });
 
+  it('an imported comment of the owner is history: its judgment is settled, that of a comment written later is not', async () => {
+    const h = await boot();
+    const comment = (day: number) => ({ at: `2029-06-0${day}T10:00:00.000Z`, by: 'user', kind: 'comment', text: `put this on hold ${day}` });
+    const r = (await h.c.importTask(base(h, { state: 'ready', thread: [comment(1), comment(2)] }))) as { id: string };
+    await h.c.addThread({ commandId: 'later', taskId: r.id, by: 'user', kind: 'comment', text: 'new' } as never);
+    const rows = (await h.c.ownerComments({ afterSeq: 0 })).rows.map((e) => [e.text, e.settled]);
+    expect(rows).toEqual([['put this on hold 1', true], ['put this on hold 2', true], ['new', false]]);
+  });
+
   it('refuses and writes nothing for a missing project, a bad time order, an empty entry or an unknown state', async () => {
     const h = await boot();
     const none = await counts(h);

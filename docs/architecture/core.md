@@ -394,7 +394,7 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 
 #### Settling a judgment run
 
-What became of a judgment entry has one home, the collection `judgments` of the ledger (core-schema 5.1): the attempt counts and whether it is handled. The dispatcher keeps when it started runs (interval, cap, backoff) and how far it has read in two logs (`judgment_cursor`: the thread of a task, the queue events of a wait). Such a position moves only over an entry that cannot wake a run or that the ledger says is settled; it decides nothing.
+What became of a judgment entry has one home, the collection `judgments` of the ledger (core-schema 5.1): the attempt counts and whether it is handled. The dispatcher keeps when it started runs (interval, cap, backoff) and how far it has read in two logs (`judgment_cursor`: the thread log, the queue events of a wait). Such a position moves only over an entry that cannot wake a run or that the ledger says is settled; it decides nothing.
 
 "State read" below = task exists; with a wait: the task is `waiting` and that judgment wait is open. "Same revision" = state read, and both `rev` and `read.text` equal what the claim returned. `read.text` is a digest of the title and the body: an edit of them (V22, V36, V37) does not raise the revision, because a running run would lose its result, but a reply about the old text must not close or hold the task.
 
@@ -415,6 +415,7 @@ An error inside the settle rolls all of it back. A broken invariant is a refusal
 **Going back** to a version without `judgments` (before #2287). The ledger schema is the same, so that version opens the file. It does not know the marks or an answer in own words on an ordinary question, so a person checks the list below, lands the revert and then runs `node tools/rollback-check.mjs --upgrade` in the deploy checkout. It waits for the scans, lists used-up inbox entries, typed answers nobody has read (`ledger.typedAnswers`) and answers that were read but lie after the read position of their thread (`dispatcher.judgmentPositions`), and stops with nothing changed if there are any (unless `--allow-unread`). Otherwise it hands the traces on and runs `kim service upgrade`. What can still go wrong:
 
 - Between the check and the stop (seconds) a judgment can still end or an answer can be typed. The earlier version may then judge that one entry again (a second note, or a wait extended twice), or not read that answer.
+- The earlier versions read the comments of every caller, on the 200 oldest open tasks. They begin at the time in the row `*since`, which moves with the read position, so what was written before the rollback is not read again.
 - An extended wait whose queue event the dispatcher has not passed yet is not listed: with an inbox entry always first in line, J3 does not get to note it, and the earlier version can judge that event once more.
 - The check fails with `unindexed find` when the storage runs with `strictIndexes` (a test setting; the service does not use it).
 - The rounds it waits for hand traces on as every round does, so "nothing was changed" is about the server and the tasks.

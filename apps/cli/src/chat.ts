@@ -107,7 +107,7 @@ async function judgmentInstalled(): Promise<boolean> {
   }
 }
 
-type Sent = { ok: true; entry: 'inbox'; id: string } | { ok: true; entry: 'thread'; taskId: string; seq: number } | { ok: false; reason: string };
+type Sent = { ok: true; entry: 'inbox'; id: string } | { ok: true; entry: 'thread'; taskId: string; seq: number; by: string } | { ok: false; reason: string };
 
 /** Writes one entry: an inbox row, or a thread entry by the user when a task is given. The command id makes a repeat write nothing. */
 /** The longest sentence that is sent as one entry. It goes into a judgment prompt, so it is bounded here, at the entrance. */
@@ -121,7 +121,7 @@ async function sendEntry(b: Backend, commandId: string, text: string, taskId: st
       const r = await b.ledger.addThread({ commandId, taskId, by: AUTHOR, kind: 'comment', text, runId: null, ref: null });
       if (!r.ok) return { ok: false, reason: r.reason };
       // A repeated command id gives back the first answer as it was; one of another kind has no `seq`, and nothing was written here.
-      return typeof r.seq === 'number' ? { ok: true, entry: 'thread', taskId, seq: r.seq } : reused;
+      return typeof r.seq === 'number' ? { ok: true, entry: 'thread', taskId, seq: r.seq, by: r.by ?? AUTHOR } : reused;
     }
     const r = await b.ledger.addInbox({ commandId, by: AUTHOR, text, channel: CHANNEL });
     return typeof r.id === 'string' ? { ok: true, entry: 'inbox', id: r.id } : reused;
@@ -133,7 +133,9 @@ async function sendEntry(b: Backend, commandId: string, text: string, taskId: st
 }
 
 function describeSent(s: Extract<Sent, { ok: true }>): string {
-  return s.entry === 'inbox' ? `sent: inbox entry ${s.id}` : `sent: thread entry ${s.seq} on task ${formatTaskId(s.taskId)}`;
+  if (s.entry === 'inbox') return `sent: inbox entry ${s.id}`;
+  const sent = `sent: thread entry ${s.seq} on task ${formatTaskId(s.taskId)}`;
+  return s.by === 'unknown' ? `${sent}\nrecorded for an unknown caller, not for the owner: it is in the thread, and no judgment run reads it` : sent;
 }
 
 /** The answer a typed reply stands for: an option (by its number or its words) or, for a question with no options, free text. */
