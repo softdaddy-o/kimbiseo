@@ -85,6 +85,16 @@ describe('todoOf: the work source (W1, W2)', () => {
     expect(items[0]).toMatchObject({ kind: 'work', actors: ['person:alice', 'person:bob'], origin: { source: 'task', taskId: '2', state: 'ready' }, input: { type: 'none' } });
     expect(todoOf({ actor: 'person:carol', tasks: two, works: [w('1', ['person:alice'])] })).toEqual([]);
   });
+  it('a task with an open question is not listed again as work, and a running task is no work for the owner (2198)', () => {
+    const works = [w('1', ['person:owner', 'person:alice']), w('2', ['person:owner', 'person:alice'])];
+    const ids = (actor: string, o: Record<string, unknown> = {}) => todoOf({ actor, tasks: two, works, ...o }).map((i) => i.id);
+    expect(ids('person:owner').sort()).toEqual(['work:1', 'work:2']);
+    expect(ids('person:owner', { asks: [ask('q')] })).toEqual(['ask:q', 'work:2']);
+    expect(ids('person:owner', { asks: [ask('q', { status: 'answered' })] }).sort()).toEqual(['work:1', 'work:2']);
+    const running = { works: [{ ...works[0]!, state: 'running' as const }, works[1]!] };
+    expect(ids('person:owner', running)).toEqual(['work:2']);
+    expect(ids('person:alice', running)).toContain('work:1');
+  });
   it('matches a class entry such as session:*', () => {
     expect(todoOf({ actor: 'session:abc', tasks: two, works: [w('1', ['session:*', 'llm:*'])] }).map((i) => i.id)).toEqual(['work:1']);
   });

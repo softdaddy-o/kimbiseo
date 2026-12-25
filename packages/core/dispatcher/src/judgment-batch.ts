@@ -1,4 +1,5 @@
 import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput, WaitView } from '@kimbiseo/contracts';
+import { pagesIn } from '@kimbiseo/contracts';
 import { stepText } from '@kimbiseo/contracts';
 
 /** The failure details that say a judgment run itself ran and failed (timeout, gone, ended badly) begin with this; taken from the writer so the check follows the wording. */
@@ -404,18 +405,21 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       const r = await ledger.briefReading({ askId: c.askId });
       if (!r) throw new Error('the question is not open any more');
       const { ask } = r;
+      const result = await resultTextOf(ask);
+      const pages = [...new Map([...r.pages, ...pagesIn(result ?? '')].map((p) => [p.url, p])).values()].slice(0, 30);
       return {
         context: {
           question: { askId: ask.id, kind: ask.kind, decision: ask.decision, text: ask.question, options: ask.options, recommend: ask.recommend, items: ask.items?.filter((x) => x.path !== 'budget') ?? null, // turns and minutes are never put to the owner
-             openedAt: ask.createdAt, title: r.title, about: r.about, result: await resultTextOf(ask) },
+             openedAt: ask.createdAt, title: r.title, about: r.about, result },
           searched: r.searched,
           tasks: r.tasks,
           comments: r.comments,
           olderCommentsNotShown: r.cut,
           lastThread: r.lastThread,
+          pages,
           now: iso(clock.now()),
         },
-        facts: { projects: [], openTaskIds: [], entryIds: [], briefFor: { askId: ask.id, ask, searched: r.searched } },
+        facts: { projects: [], openTaskIds: [], entryIds: [], briefFor: { askId: ask.id, ask, searched: r.searched, pages: pages.map((p) => p.url) } },
       };
     }
     if (c.site === 'spec') {

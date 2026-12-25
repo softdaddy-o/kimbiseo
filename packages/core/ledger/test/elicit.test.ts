@@ -69,6 +69,9 @@ describe('a milestone draft with gaps is asked once', () => {
     await draft(h, 'milestone', 'm1', draftSpec({ goal: 'another goal' }), m.specRev);
     expect((await milestone(h)).spec).toMatchObject({ goal: 'another goal', budget, basis: { budget: { source: 'user' } } });
     expect(await events(h, 'spec.budget_set')).toEqual([]);
+    // Nor does a budget the draft brings replace it.
+    await draft(h, 'milestone', 'm1', draftSpec({ goal: 'a third goal', budget: { maxTurns: 1, maxMinutes: 1 } }), (await milestone(h)).specRev);
+    expect((await milestone(h)).spec).toMatchObject({ goal: 'a third goal', budget, basis: { budget: { source: 'user' } } });
   });
 
   it('a stale draft, a draft of an unknown owner and a draft that is not a specification are refused', async () => {

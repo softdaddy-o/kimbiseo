@@ -415,7 +415,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
       // The ledger wants the result as an artifact (09 5.3 V5/V6). The first slice records the run's summary as one.
-      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary, kind: 'kind' in run.result ? run.result.kind : 'done', lacks: resultReportFlaws('text' in run.result && typeof run.result.text === 'string' ? run.result.text : run.result.summary) } });
+      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary, kind: 'kind' in run.result ? run.result.kind : 'done' } });
       if (!art.ok) throw new Error(`could not register the result of run ${run.id}: ${art.reason}`);
       evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, resultKind: 'kind' in run.result ? run.result.kind : 'done', usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {

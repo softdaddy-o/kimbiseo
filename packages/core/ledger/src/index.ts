@@ -1,6 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { OwnerQuestions } from '@kimbiseo/contracts';
 import type { ActorSettings, AskView, BriefStanding, ImportProfile, JudgmentMark, JudgmentRead, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf, heldBackText } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -321,7 +322,7 @@ export interface LedgerOptions {
   /** The change-authorship rollout (vcs-conflicts.md 14): `warn` (the default) records each registration that would be refused for a missing or foreign run or an invalid reviewer, `on` refuses it, `off` does neither. */
   changeAuthorship?: 'off' | 'warn' | 'on';
   /** Whether a question goes to a coordinator until it was read for and has its sentence (question-brief.md). Default `off`: every question goes to the owner, as an installation without a coordinator needs. */
-  questionBriefs?: 'off' | 'on';
+  questionBriefs?: 'off' | 'on' | OwnerQuestions;
   /** How many task ids one query of `readyQueue` carries (default 5000; a test sets a small value to reach the chunk boundary). */
   readyQueueChunk?: number;
   /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
@@ -552,7 +553,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
   const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
 
-  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates });
+  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates, ...(briefsOn ? { briefOfRun: (ask, brief, by, at) => briefs.ofRun(tx, askView(ask) as unknown as AskView, brief, by, at) } : {}) });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
   async function lookupCommand(tx: Tx, commandId: string): Promise<unknown | undefined> {
@@ -823,13 +824,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   }
 
   const elicit = createElicitation({ rowV: ROW_V, ids });
-  const briefs = createBriefs({ rowV: ROW_V, askView });
-  const briefsOn = opts.questionBriefs === 'on';
+  const questionSettings = typeof opts.questionBriefs === 'object' ? opts.questionBriefs : OwnerQuestions.parse({ briefs: opts.questionBriefs ?? 'off' });
+  const briefs = createBriefs({ rowV: ROW_V, askView, settings: questionSettings });
+  const briefsOn = questionSettings.briefs === 'on';
   /** Why a question is not put to the owner (question-brief.md); null when it is. */
   const heldBackOf = async (a: Rec): Promise<string | null> => {
     if (!briefsOn) return null;
-    const gaps = await storage.transaction((tx) => briefs.gapsOf(tx, a as unknown as AskView));
-    return gaps.length > 0 ? heldBackText({ gaps, brief: (a.brief as BriefStanding['brief']) ?? null }) : null;
+    const s = await storage.transaction((tx) => briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime()));
+    return s.gaps.length > 0 ? heldBackText(s) : null;
   };
 
   /**
@@ -2582,7 +2584,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // With the setting off a stored sentence is not shown: nobody keeps it up to date.
         if (!mineOnly) return briefsOn ? rows : rows.map((a) => ({ ...a, brief: null }));
         const out: Rec[] = [];
-        for (const a of rows) if (a.status !== 'open' || (await briefs.gapsOf(tx, a as unknown as AskView)).length === 0) { out.push(a); if (out.length >= limit) break; }
+        for (const a of rows) if (a.status !== 'open' || (await briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime())).gaps.length === 0) { out.push(a); if (out.length >= limit) break; }
         return out;
       })) as never;
     },
@@ -2711,6 +2713,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
       if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
       const ask = await storage.transaction((tx) => tx.get('asks', id));
+      // The answer counts whatever was said since the sentence was written; what the owner did not see comes back with it (question-brief.md).
+      const since = !ask || !briefsOn ? [] : await storage.transaction((tx) => briefs.sinceOf(tx, askView(ask) as unknown as AskView, req.seenAt ?? null));
+      const unseen = since.length > 0 ? { since } : {};
       // Another answer can close the question between this read and the write: the caller is told that, not how the write noticed it.
       const stillOpen = async (): Promise<boolean> => (await storage.transaction((tx) => tx.get('asks', id)))?.status === 'open';
       if (!ask) return rej('no-such-item') as never;
@@ -2726,7 +2731,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (said !== null && (req.choice !== undefined || req.acceptRecommended === true)) return rej('answer-shape') as never;
         const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
         const r = (await handlers.answerSpecGap({ commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
-        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered' } : rej(await stillOpen() ? (r.reason ?? 'refused') : 'not-open')) as never;
+        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered', ...unseen } : rej(await stillOpen() ? (r.reason ?? 'refused') : 'not-open')) as never;
       }
       if (ask.taskId === null || ask.taskId === undefined) return rej('item-not-answerable') as never;
       if (req.values !== undefined) return rej('answer-shape') as never;
@@ -2743,7 +2748,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
       if (!task) return rej('no-such-task') as never;
       const r = await transitionCore({ commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
-      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered' } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
+      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered', ...unseen } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
     },
 
     async openNotice(req) {
@@ -2929,7 +2934,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (parsed.success) projectSettings[id] = parsed.data;
         }
         const standings: Record<string, BriefStanding> = {};
-        for (const a of briefsOn ? asks : []) standings[a.id as string] = { gaps: await briefs.gapsOf(tx, a as never), brief: (a.brief as BriefStanding['brief']) ?? null };
+        for (const a of briefsOn ? asks : []) standings[a.id as string] = await briefs.standingOf(tx, a as never, clock.now().getTime());
         return { standings, asks, submits, works, requests, decisions, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({

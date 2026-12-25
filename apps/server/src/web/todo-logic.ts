@@ -128,6 +128,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
   /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, own (the owner's words alone, sent as typed), ack. The command id is made from the item, so a double tap is one answer. */
   function answerRequest(item, input) {
     var req = { commandId: 'todo-answer:' + item.id, itemId: item.id };
+    if (item.brief && item.brief.brief) req.seenAt = item.brief.brief.at;
     if (input.ack) { req.commandId = 'todo-ack:' + item.id; req.ack = true; }
     else if (input.acceptRecommended) req.acceptRecommended = true;
     else if (input.values) req.values = input.values;

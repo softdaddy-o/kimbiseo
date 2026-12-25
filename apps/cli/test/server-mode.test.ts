@@ -132,6 +132,25 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
     expect(JSON.parse((await kim(home, ['outbox', '--json'])).stdout).items).toHaveLength(0);
   });
 
+  it('a hold that was queued is sent before the resume that is given later, so it does not undo it', async () => {
+    const home = fresh();
+    const holder = await createHost({ home: home.home, env: home.env });
+    let id = '';
+    try {
+      const c = await holder.ledger.create({ commandId: 'seed', title: 'park me', lane: 'normal', actor: 'user', ack: 'user', state: 'backlog' });
+      if (!c.ok) throw new Error('seed failed');
+      id = c.id;
+      expect((await kim(home, ['hold', id, '--json'])).code).toBe(3);
+    } finally {
+      await holder.close();
+    }
+    await startServerProc(home);
+    // The first command after the outage is the newer one: it finds the task held already. (Whether this caller may resume it is the ledger's rule, tested there.)
+    const r = JSON.parse((await kim(home, ['resume', id, '--json'])).stdout) as { state?: string; reason?: string };
+    expect(r).toMatchObject({ state: 'held', reason: 'not-decider' });
+    expect(JSON.parse((await kim(home, ['outbox', '--json'])).stdout).items).toHaveLength(0);
+  });
+
   it('a queued command keeps its caller: another caller leaves it, and it is recorded for the one who queued it', async () => {
     const home = fresh();
     const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -307,7 +326,7 @@ describe('who writes a milestone row (write-requests.md step 4)', { timeout: 240
       home.env.KIM_SESSION_ID = guid;
       try {
         const r = await kim(home, ['roadmap', 'status', 'alpha', 'M1', 'done']);
-        expect(r.code, r.stderr).toBe(0);
+        expect(r.code, r.stdout + r.stderr).toBe(0);
         expect(r.stdout).toContain('active -> done');
       } finally {
         delete home.env.KIM_SESSION_ID;

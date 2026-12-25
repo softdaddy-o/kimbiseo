@@ -98,7 +98,7 @@ What is built is the `ActionItem` interface in `packages/contracts/src/action-it
 | `submit` | hand a deliverable into a shared system | `none` | `observed` (`change-state` is `submitted`) | change artifact | none (derived) |
 | `act` | do something outside the system and say it is done | `choice` (`done`, `cannot`) | `answered` | ask | `user_action` |
 | `read` | take note of a result that blocks nothing | `none` | `acked` | a stored ask of the new kind `notice`, opened by code when a workflow ask with `need: read` first holds (AI-6) | `notice` |
-| `work` | perform a task assigned to an actor that does not start by itself | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
+| `work` | perform a task assigned to an actor that does not start by itself; not when the task has an open question (the question is the item), and for the owner not while the task is running | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
 
 Each row also carries: the label key, the sort order inside `todoOf`, the default `dueAt` offset (null for none), and whether `onDue = default` is allowed. `ask.kind` stays the stored discriminator; `actionKindOfAsk(askKind)` is the one mapping and is exhaustive over `AskKind` at compile time (a missing row is a type error); it replaces the places in section 1 that classify asks themselves; a kind this build does not know (a newer row read by an older build) gives no item, as the owner report always left such a row out. The enum `AskKind` gains one value, `notice`, in AI-6.
 

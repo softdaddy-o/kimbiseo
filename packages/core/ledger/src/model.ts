@@ -592,6 +592,8 @@ export const AskSpec = z.object({
   dueAt: z.string().datetime({ offset: true }).nullable().optional(),
   onDue: z.enum(['escalate', 'default', 'cancel']).nullable().optional(),
   defaultOption: z.string().nullable().optional(),
+  /** The sentence for the owner (`AskBriefInput`, question-brief.md); needed when the setting is on, judged by `briefOfRun`. */
+  brief: z.unknown().optional(),
 });
 
 export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {

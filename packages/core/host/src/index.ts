@@ -37,7 +37,7 @@ import { createTokens, defaultPrices, overlayPrices } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
 import { createTracker } from '@kimbiseo/tracker';
-import { createOutbox, traceOutboxSchema } from '@kimbiseo/contracts';
+import { OwnerQuestions, createOutbox, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
@@ -77,16 +77,14 @@ function readAuthorshipMode(file: string, log: Logger): 'off' | 'warn' | 'on' {
   }
 }
 
-/** `owner-questions.json` of the config folder, `{"briefs": "on" | "off"}`: missing or unreadable means `off`, every question goes to the owner (fail open; question-brief.md). */
-function readQuestionBriefs(file: string, log: Logger): 'off' | 'on' {
+/** `owner-questions.json` of the config folder (`OwnerQuestions`): missing or unreadable means `off`, every question goes to the owner (fail open; question-brief.md). */
+function readQuestionBriefs(file: string, log: Logger): OwnerQuestions {
   try {
-    if (!existsSync(file)) return 'off';
-    const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as { briefs?: unknown };
-    if (v.briefs === 'off' || v.briefs === 'on') return v.briefs;
-    throw new Error('briefs must be "off" or "on"');
+    if (!existsSync(file)) return OwnerQuestions.parse({});
+    return OwnerQuestions.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
   } catch (e) {
     log.warn('the setting of the question briefs could not be read; off is used', { event: 'ledger.question_briefs_unreadable', error: (e as Error).message });
-    return 'off';
+    return OwnerQuestions.parse({});
   }
 }
 

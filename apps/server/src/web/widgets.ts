@@ -170,9 +170,10 @@ export const WIDGETS_SCRIPT = String.raw`
     return dl;
   }
 
-  /** The line that names the command line way to see the same thing: "Same in the CLI: kim x, kim y". */
+  /** The command line way to do or see the same thing, folded: a reader of the page opens it when the commands are wanted. */
   function cliLine(label, cmds) {
-    var line = h('p', { cls: 'kw-cli' }, [h('span', { text: label + ' ' })]);
+    var line = h('details', { cls: 'kw-cli' }, [h('summary', { text: label })]);
+    line.appendChild(document.createTextNode(' '));
     cmds.forEach(function (c, i) { if (i > 0) line.appendChild(document.createTextNode(', ')); line.appendChild(h('code', { text: c })); });
     return line;
   }

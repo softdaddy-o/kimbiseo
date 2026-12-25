@@ -31,8 +31,9 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
   it('a question nobody has read for is not in the list of the owner; `todo brief` gives what to read and stores the sentence (2198)', async () => {
     const h = makeHome();
     homes.push(h);
-    writeFileSync(join(h.home, 'config', 'owner-questions.json'), JSON.stringify({ briefs: 'on' }));
+    // The question was open before the setting was turned on: a run that asks now gives its sentence itself.
     const { taskId, askId } = await seedAsk(h);
+    writeFileSync(join(h.home, 'config', 'owner-questions.json'), JSON.stringify({ briefs: 'on' }));
     expect((await kim(h, ['todo'])).stdout).toMatch(/person:owner - 0 open/);
     const held = (await kim(h, ['todo', '--actor', 'person:coordinator'])).stdout;
     expect(held).toContain(`ask:${askId}`);

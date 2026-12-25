@@ -266,7 +266,12 @@ export function todoOf(input: TodoInput): ActionItem[] {
   }
   if (input.works) {
     const rows: ActionItem[] = [];
+    // A task that has an open question is in the list with that question, or waits for a coordinator: it is not listed a second time as work.
+    const asked = new Set((input.asks ?? []).filter((a) => a.status === 'open' && a.kind !== 'notice' && a.taskId).map((a) => a.taskId as string));
     for (const w of input.works) {
+      if (asked.has(w.taskId)) continue;
+      // A running task has somebody on it already, so it is no work for the owner to take.
+      if (w.state === 'running' && DEFAULT_OWNERS.includes(input.actor)) continue;
       // W1: the actors that are not autonomous; a task served by KimBiseo itself gives no item.
       const actors = w.assignees.filter((e) => kindOf(e)?.autonomous !== true);
       if (actors.length === 0 || !mine(actors)) continue;

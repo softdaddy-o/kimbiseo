@@ -1,5 +1,5 @@
 import { DecisionMeta, decisionFieldsMissing } from './decision.js';
-import { heldBackText, readySentence } from './brief.js';
+import { heldBackText, isReadablePage, readySentence } from './brief.js';
 import type { AskBrief, BriefStanding } from './brief.js';
 
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
@@ -7,11 +7,11 @@ import type { AskBrief, BriefStanding } from './brief.js';
 
 /** A fixed sentence as its key, for a page that translates: `vals` fill the slots of the key and are keys too, `before` (an option id) is kept as it is. A text the asker wrote has none. */
 export type OwnerCardSay = { key: string; vals?: Record<string, string>; before?: string };
-/** One line of a list in its parts: what it is about, then each part with the word before it, which a page translates. */
-export type OwnerCardLine = { head: string; say?: OwnerCardSay; notes: { word: string; text: string; say?: OwnerCardSay }[] };
+/** One line of a list in its parts: what it is about (with `link`, the name of a page to open), then each part with the word before it, which a page translates. */
+export type OwnerCardLine = { head: string; link?: string; say?: OwnerCardSay; notes: { word: string; text: string; say?: OwnerCardSay; link?: string }[] };
 /** `parts` are the lines of `list` before they are joined (`listOf`, the one place that joins them). `fixed`: the text is a sentence of this file, not data, so a page may translate it. */
 export type OwnerCardRow = { key: string; label: string; text?: string; fixed?: true; list?: string[]; parts?: OwnerCardLine[] };
-const listOf = (parts: OwnerCardLine[]): Pick<OwnerCardRow, 'list' | 'parts'> => ({ parts, list: parts.map((p) => [p.head, ...p.notes.map((n) => `${n.word}: ${n.text}`)].join(' | ')) });
+const listOf = (parts: OwnerCardLine[]): Pick<OwnerCardRow, 'list' | 'parts'> => ({ parts, list: parts.map((p) => [p.link ? `${p.head}: ${p.link}` : p.head, ...p.notes.map((n) => n.text === '' ? n.word : `${n.word}: ${n.text}${n.link ? ` (${n.link})` : ''}`)].join(' | ')) });
 export type OwnerCard = { kind: 'decide' | 'review' | 'submit' | 'act' | 'spec'; rows: OwnerCardRow[]; answerWith: string[]; missing: string[] };
 
 /** The word that starts the answer line of the owner's own words; a page translates it. */
@@ -37,7 +37,7 @@ export function ownerCardOfDecision(id: string, meta: DecisionMeta): OwnerCard {
     ),
   });
   if (meta.recommend !== null && meta.recommendWhy !== null) rows.push({ key: 'recommend', label: 'Recommended', text: `${meta.recommend}: ${meta.recommendWhy}` });
-  if (meta.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', list: meta.evidence.map((e) => `${e.label}: ${e.ref}`) });
+  if (meta.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', ...listOf(meta.evidence.map((e) => (isReadablePage(e.ref) ? { head: e.label, link: e.ref, notes: [] } : { head: `${e.label}: ${e.ref}`, notes: [] }))) });
   else if (meta.noEvidence !== null) rows.push({ key: 'evidence', label: 'Evidence', text: `none (${meta.noEvidence})` });
   rows.push({ key: 'undo', label: 'Undo', ...(meta.reversible ? { text: meta.undo ?? '(not written)' } : { text: 'cannot be undone', fixed: true as const }) });
   return { kind: 'decide', rows, answerWith: decisionAnswerLines(id, meta.options), missing };
@@ -228,16 +228,20 @@ export function ownerCardOfAsk(item: { id: string; title: string; since: string 
 }
 
 /** The card of a question that was read for (question-brief.md): the sentence, what follows from each option, and the recommendation; a result to check keeps its conclusion, code and evidence rows. */
-export function ownerCardOfBrief(card: OwnerCard, itemId: string, ask: CardAsk, b: Extract<AskBrief, { state: 'ready' }>): OwnerCard {
+export function ownerCardOfBrief(card: OwnerCard, itemId: string, ask: CardAsk, b: Extract<AskBrief, { state: 'ready' }>, newer = false): OwnerCard {
   const label = (id: string): string => b.options.find((o) => o.id === id)?.label ?? id;
-  const kept = card.rows.filter((r) => ['conclusion', 'landing', 'evidence'].includes(r.key));
+  // The addresses a result text lists are for a session, and its conclusion may say more than anybody can open: with the points it must show, each with its page, neither is repeated.
+  const kept = card.rows.filter((r) => r.key === 'landing' || (r.key === 'conclusion' && b.checks.length === 0));
+  const seen = { shown: { word: 'open it here' }, said: { word: 'only the result says so' }, open: { word: 'not reached' } };
   const undo = card.rows.filter((r) => r.key === 'undo');
   return {
     kind: card.kind,
     rows: [
       { key: 'what', label: 'To decide', text: b.what },
+      ...(newer ? [{ key: 'newer', label: 'Newer comments', text: 'Something was said after this was written; it is being read for.', fixed: true as const }] : []),
       ...kept,
-      { key: 'options', label: 'Options', ...listOf(b.options.map((o) => ({ head: o.label, notes: [{ word: 'then', text: o.effect }] }))) },
+      ...(b.checks.length > 0 ? [{ key: 'evidence', label: 'What it must show', ...listOf(b.checks.map((c) => ({ head: c.text, notes: [{ ...seen[c.state], text: c.page?.name ?? '', ...(c.page ? { link: c.page.url } : {}) }] }))) }] : []),
+      { key: 'options', label: 'Options', ...listOf(b.options.map((o) => ({ head: o.label, notes: [{ word: 'then', text: o.effect }, ...(o.limits ? [{ word: 'limits', text: o.limits }] : [])] }))) },
       { key: 'recommend', label: 'Recommended', text: `${label(b.recommend)}: ${b.recommendWhy}` },
       ...undo,
     ],
@@ -267,7 +271,7 @@ export function ownerCardOfItem(item: { id: string; taskId: string | null; title
   const standing = item.brief ?? null;
   if (standing !== null && standing.gaps.length > 0) return { ...plain, rows: [{ key: 'heldBack', label: 'Not put to the owner', text: heldBackText(standing) }, ...plain.rows] };
   const ready = readySentence(standing?.brief);
-  return ready ? ownerCardOfBrief(plain, item.id, ask, ready) : plain;
+  return ready ? ownerCardOfBrief(plain, item.id, ask, ready, (standing?.rereadSince ?? null) !== null) : plain;
 }
 
 function cardOfQuestion(item: { id: string; taskId: string | null; title: string; since: string }, ask: CardAsk, src: CardSource): OwnerCard {

@@ -486,8 +486,10 @@ export const AnswerTodoReq = z.object({
   text: z.string().min(1).optional(),
   /** T5: the acknowledgement of a `read` item (a `notice` question). Every other kind of question refuses it with `not-a-notice`. */
   ack: z.boolean().optional(),
+  /** When the sentence the caller answers from was written (`brief.at`); what was said since then comes back in `since`. The answer counts either way. */
+  seenAt: ts.optional(),
 });
-export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string() }), Rejected]);
+export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string(), /** Comments of coordinators the caller did not see when answering (question-brief.md). */ since: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })).optional() }), Rejected]);
 /** AI-6 N1: opens a `notice` for a task. A repeat of the key (any status) answers `outcome: 'exists'` with the same ask and writes nothing. */
 export const OpenNoticeReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), key: z.string().min(1).max(200), text: z.string().min(1).max(4000), assignee: z.string().optional() });
 export const OpenNoticeRes = z.union([z.object({ ok: z.literal(true), askId: z.string(), outcome: z.enum(['opened', 'exists']) }), Rejected]);
@@ -1231,7 +1233,7 @@ export const ledgerContract = defineContract({
         }),
       ),
     },
-    /** The open questions a judgment run should read for now (site `brief`): nobody has read for them, or the owner or a coordinator commented, or the question's source changed, since. Computed, never stored; empty when the setting is off. */
+    /** The open questions a judgment run should read for now (site `brief`): nobody has read for them, or `briefReread` says that something new was said or changed since. Computed, never stored; empty when the setting is off. */
     briefsDue: {
       req: z.object({ limit: z.number().int().min(1).max(200).default(50) }).default({ limit: 50 }),
       res: z.array(z.object({ askId: z.string(), taskId: z.string().nullable(), key: z.string() })),
@@ -1247,8 +1249,10 @@ export const ledgerContract = defineContract({
           searched: z.array(SearchedThread),
           source: z.string().nullable(),
           tasks: z.array(z.object({ id: z.string(), title: z.string(), state: z.string() })),
-          comments: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), by: z.enum(['owner', 'coordinator']), text: z.string() })),
+          comments: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), by: z.enum(['owner', 'coordinator']), text: z.string(), /** The owner's own words that a coordinator's entry records word for word; only these can be quoted as the owner's answer from it. */ ownerWords: z.array(z.string()).optional() })),
           cut: z.number().int(),
+          /** Pages a person can open: the attached reports and the addresses in the thread. */
+          pages: z.array(z.object({ name: z.string(), url: z.string() })),
           lastThread: z.array(z.object({ by: z.string(), at: z.string(), text: z.string() })),
         })
         .nullable(),

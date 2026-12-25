@@ -1,4 +1,4 @@
-import { AskBriefInput, JudgmentRunResult, Spec, briefFlaws, consultJudgment, unsearched, judgmentSiteOps } from '@kimbiseo/contracts';
+import { AskBriefInput, JudgmentRunResult, Spec, briefFlaws, flawText, consultJudgment, unsearched, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
 import type { BriefAsk, ContractClient, Guards, SearchedThread, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { estimateTokens } from './persona.js';
@@ -73,7 +73,7 @@ export interface SiteFacts {
   /** The wait holds the owner's answer in own words (wait site J3): only then may the run hold or close the task. */
   ownerWords?: boolean;
   /** The question a `brief` run reads for (J5), with the threads the code gave it: an answer without them is refused. */
-  briefFor?: { askId: string; ask: BriefAsk; searched: SearchedThread[] };
+  briefFor?: { askId: string; ask: BriefAsk; searched: SearchedThread[]; pages: string[] };
   /** The ids of the milestones of the projects (J1 `create` may name one). */
   milestones?: string[];
   /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
@@ -211,7 +211,8 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if (!parsed.success) return void parsed.error.issues.slice(0, 5).forEach((i) => bad(`brief.${i.path.join('.')}: ${i.message}`));
         const missed = unsearched(parsed.data.searched, q.searched);
         if (missed.length > 0) bad(`brief.searched must hold every entry of \`searched\` as given; missing: ${missed.slice(0, 5).join(', ')}`);
-        for (const f of briefFlaws(q.ask, parsed.data)) bad(f === 'machine-word' ? 'the sentence holds an internal id or a machine word' : f === 'options' ? `brief.options must explain exactly: ${q.ask.options.join(', ')}` : 'brief.recommend must be one of the options');
+        for (const f of briefFlaws(q.ask, parsed.data)) bad(`brief: ${flawText(f, q.ask)}`);
+        if (parsed.data.state === 'ready') for (const c of parsed.data.checks) if (c.page && !q.pages.includes(c.page.url)) bad(`brief.checks: ${c.page.url} is not one of \`pages\``);
         break;
       }
       case 'promote':

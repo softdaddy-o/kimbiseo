@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { COORDINATOR_ACTOR, needsReading, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import { ALL_ACTORS, COORDINATOR_ACTOR, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
 import { HealthRulesSchema, createMonitor, evaluate, signalsOf, trackerInputOf, unknownRuleKeys } from '@kimbiseo/health';
 import type { ExternalStore, HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
@@ -81,7 +81,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   });
   const milestones = await safe(() => host.ledger.milestones({ summary: true }));
   const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
-  const heldBack = await safe(() => host.ledger.todo({ actor: COORDINATOR_ACTOR, limit: 1000 }));
+  const heldBack = await safe(() => host.ledger.todo({ actor: ALL_ACTORS, limit: 1000 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
   const queue = await safe(() => host.dispatcher.queue({ limit: 500 }));
@@ -127,7 +127,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     })() : null,
     inbox: inbox ? inbox.map((e) => ({ entryId: e.id, since: e.at })) : null,
     heldBackQuestions: heldBack
-      ? heldBack.flatMap((i) => (i.origin.source === 'ask' && i.brief ? [{ askId: i.origin.askId, taskId: i.taskId, toRead: needsReading(i.brief.gaps), since: i.brief.brief?.at ?? i.since }] : []))
+      ? heldBack.flatMap((i) => (i.origin.source === 'ask' && i.brief && (i.brief.rereadSince !== null || i.actors.includes(COORDINATOR_ACTOR)) ? [{ askId: i.origin.askId, taskId: i.taskId, toRead: i.brief.rereadSince !== null, since: i.brief.rereadSince ?? i.brief.brief?.at ?? i.since }] : []))
       : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
     inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,

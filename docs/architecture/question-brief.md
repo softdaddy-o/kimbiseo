@@ -2,7 +2,17 @@
 
 A question reaches the owner only with its sentence: what is to be decided, what follows from each option, and which one is recommended. Before that sentence is written, somebody reads the threads that may already hold the owner's answer. A question without a brief, or one the owner has already answered, stays with the coordinator.
 
-Setting: `owner-questions.json` in the config folder, `{"briefs": "on" | "off"}`. Missing, unreadable or `off`: every question goes to the owner as it is, without a stored sentence (fail open; an installation without a coordinator or a judgment profile needs this).
+Setting: `owner-questions.json` in the config folder. Missing, unreadable or `briefs: "off"`: every question goes to the owner as it is, without a stored sentence (fail open; an installation without a coordinator or a judgment profile needs this).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `briefs` | `off` | `on`: the rules of this page hold |
+| `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
+| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label holds one of `verbatimWords`, with one of `ownerNames` in the label or in the three lines above |
+| `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
+| `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
+
+The words are data of the installation because they are in the language of its owner.
 
 ## Schema
 
@@ -12,8 +22,9 @@ One nullable column, `asks.brief` (ledger schema 21). The types and the judge ar
 |---|---|---|
 | `state` | `ready`, `answered`, `not-for-owner` | what the reading found; a null brief is a question nobody has read for |
 | `what` (`ready`) | one line, up to 120 characters | what is to be decided |
-| `options[]` (`ready`) | the ids of the question, each with `label` (40) and `effect` (160) | the buttons and what follows from each |
+| `options[]` (`ready`) | the ids of the question, each with `label` (40), `effect` (160) and optionally `limits` (200) | the buttons; `effect` says what starts, ends or changes; `limits` says what is forbidden or left out |
 | `recommend`, `recommendWhy` (`ready`) | an option id; one line, up to 200 | the recommendation and the fact it rests on |
+| `checks[]` (`ready`, a result to check) | `text` (120), `state`: `shown`, `said`, `open`; `page` (`name`, `url`) with `shown` and only then | what the result must show, one by one: a page a person can open shows it, only the text of the result says so, not reached |
 | `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words |
 | `reason` (`not-for-owner`) | one line, up to 300 | why nothing is left to decide |
 | `searched` (always) | list of `taskId`, `upTo` | the threads that were read, each up to its last comment of the owner or a coordinator |
@@ -23,14 +34,28 @@ Who sees a question is derived on every read and never stored: `briefGaps` is em
 
 | Gap | When |
 |---|---|
-| `unread` | nobody has read for it; a result to check with a conclusion line does not need it, because the page shows that line and what each answer does |
-| `overtaken` | a result to check without a brief, and the owner or a coordinator commented after it was opened |
-| `options` | the question has an item without a proposed value (a session finds the value), or the brief does not explain exactly the options of the question |
+| `unread` | nobody has read for it. This holds for a result to check as well: a conclusion line does not prove that the owner has not answered already |
+| `options` | the question has no options or an item without a proposed value (a session finds the value), or the brief does not explain exactly the options of the question |
 | `recommend` | the recommendation is not one of the options |
 | `machine-word` | an internal id, a path of a specification or a status word is in the sentence |
+| `limits`, `checks`, `all-met` | only when it is written: an effect holds a word of `limitWords`; a result to check has no `checks`; "all met" is claimed while a check has no page |
 | `answered`, `not-for-owner` | the state of the brief |
-| `stale` | the task or the milestone changed after the reading |
-| `unsearched` | the owner or a coordinator commented on a near thread after the reading |
+| `owner-commented` | the owner commented on a near thread after the reading, less than two hours ago |
+
+A question without a sentence never goes to the owner, however long it waits: the health signal tells a coordinator.
+
+## What was said after the reading
+
+| Who said it | The question for the owner | Read for again |
+|---|---|---|
+| the owner | off the list; after two hours without a reading it comes back with a line that there are newer comments | at once |
+| a coordinator, with a word-for-word record of the owner | stays, with that line | at once |
+| a coordinator; or the task or the milestone changed | stays, with that line | one hour after the reading |
+| the judgment run, a worker, the dispatcher, the audit, an entry of `notByOwner` | stays | no |
+
+A brief that a person or a coordinator filed is read for again only for words of the owner.
+
+The owner's answer always counts, also when the question was taken back or read for again while the page was open. `answerTodo` takes `seenAt` (when the page was drawn) and returns `since`: up to five comments of a coordinator that were written after it. The page and the command show them. A question that is already closed is refused as before (`not-open`).
 
 ## Which threads must be read
 
@@ -39,23 +64,25 @@ Code decides it, not the writer.
 - Of a task's question: the task, the tasks it is blocked by, the tasks of its milestone. Near: the task.
 - Of a milestone's question: its tasks, the tasks its goal text names (`#n`), the tasks of the milestones it depends on, and the 20 most recently changed tasks of the project that have no milestone. Near: its tasks and the named ones.
 
-A comment on a near thread makes a reading old. Comments of the dispatcher, the audit and workers do not count.
+The reading also gives `pages`: the reports attached to the task and the web addresses in its last entries and in the result text. A feed or a data file (`.xml`, `.json`, `.log`, ...) is no page; the site it is on stands for it. A check may name only a page of this list.
 
 ## Transitions
 
 | Id | From | To | Who | Condition checked by code |
 |---|---|---|---|---|
-| B1 | a result with a conclusion line is opened for review | with the owner | ledger | the dispatcher recorded what the result text lacks (`artifact.meta.lacks`) |
-| B2 | any other question is opened (a question of a run, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
-| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the entry is the owner's or a coordinator's and holds the quote |
+| B1 | a run asks a question with its sentence (`run-end:ask`, `ask.brief`) | with the owner | the run, through the ledger | the sentence passes the same checks as in B3; without it, or with a flaw, the question is refused as `ask-brief-missing:<names>`, so the run can correct it. A question of a policy is exempt |
+| B2 | any other question is opened (a result to check, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
+| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in a coordinator's word-for-word record of the owner, spaces and line breaks aside (else `quote-not-found`): what an agent says the owner meant is no answer |
 | B4 | with the coordinator | answered or withdrawn | the coordinator | the answers of the question, unchanged |
-| B5 | a brief | an old brief | nobody writes, seen on read | `stale` or `unsearched` |
-| B6 | not read for 2 hours, or not settled by the coordinator for a day | unchanged | health signal `ledger.held_back_questions` | yellow at most; never sent to the owner |
+| B5 | with the owner | with the coordinator, and back after two hours | nobody writes, seen on read | `owner-commented` |
+| B6 | not read for (or not read for again) for 2 hours, or not settled by the coordinator for a day | unchanged | health signal `ledger.held_back_questions` | yellow at most; it tells the coordinator |
 
-An old brief is read for again at most once an hour per question. A run that used its attempts tries again when somebody comments near the question or its source changes. A reading answers, closes and withdraws nothing. The event is `question.brief`.
+A run that used its attempts tries again when somebody comments near the question or its source changes. A reading answers, closes and withdraws nothing. The event is `question.brief`.
 
-The budget of a specification is not a question. Turns and minutes can be raised later, so code keeps the one that was stored, else takes the recommended value and records it (`spec.budget_set`). The approval of a milestone stays a question, with that one item when nothing else is open. Anything that costs money is a filed decision and still goes to the owner.
+The budget of a specification is not a question. Turns and minutes can be raised later, so code keeps the one that was stored, else takes the recommended value and records it (`spec.budget_set`). A draft does not replace a budget a person wrote, unless it was written from new words of that person. The approval of a milestone stays a question, with that one item when nothing else is open. Anything that costs money is a filed decision and still goes to the owner.
 
 ## Surfaces
+
+The card of a question shows the sentence, what must be shown (each point with its page and state), each option with its effect and its limits, and the recommendation. With `checks` it does not repeat the conclusion line and the addresses of the result text. The commands are in a fold. A question is not listed a second time as work on its task, and a running task is no work for the owner.
 
 `ledger.todo`, `ledger.attention`, `ledger.asks` with `audience: 'owner'`, the cards, the web pages, `kim chat`, the notifier and the channels all read the same judgment. `kim todo` of a coordinator lists the held-back questions first, each with the reason; `kim show` names it on the task.

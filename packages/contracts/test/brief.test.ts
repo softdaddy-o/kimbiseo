@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { AskBriefInput, briefDue, briefGaps, hasMachineWord, heldBackText } from '../src/index.js';
-import type { AskBrief, BriefAsk, BriefFacts, BriefGap } from '../src/index.js';
+import { ownerCardOfBrief, AskBriefInput, NO_NEWS, briefGaps, briefReread, hasMachineWord, heldBackText, pagesIn, recordedWords } from '../src/index.js';
+import type { AskBrief, BriefAsk, BriefGap, BriefNews } from '../src/index.js';
 
 // 2198 (question-brief.md): the one judge of whether a question may be put to the owner. One row per gap.
 
 const ask: BriefAsk = { kind: 'decision', options: ['hold', 'close'], recommend: 'hold' };
-const facts: BriefFacts = { required: [{ taskId: 't1', upTo: 3 }], source: 'task:4' };
+const facts = NO_NEWS;
+const NOW = Date.parse('2030-01-01T05:00:00.000Z');
 const ready = (over: Record<string, unknown> = {}): AskBrief =>
-  ({ state: 'ready', what: 'Shall the measurement be put on hold?', options: [{ id: 'hold', label: 'Hold', effect: 'It stops until you say go.' }, { id: 'close', label: 'Close', effect: 'It ends for good.' }], recommend: 'hold', recommendWhy: 'The machine is in use until Monday.', searched: [{ taskId: 't1', upTo: 3 }], source: 'task:4', by: 'judgment', at: '2030-01-01T00:00:00.000Z', ...over }) as AskBrief;
+  ({ state: 'ready', what: 'Shall the measurement be put on hold?', options: [{ id: 'hold', label: 'Hold', effect: 'It stops until you say go.' }, { id: 'close', label: 'Close', effect: 'It ends for good.' }], recommend: 'hold', recommendWhy: 'The machine is in use until Monday.', checks: [], searched: [{ taskId: 't1', upTo: 3 }], source: 'task:4', by: 'judgment', at: '2030-01-01T00:00:00.000Z', ...over }) as AskBrief;
 const stamp = { searched: [{ taskId: 't1', upTo: 3 }], source: 'task:4', by: 'judgment', at: '2030-01-01T00:00:00.000Z' };
 const review: BriefAsk = { kind: 'result_review', options: ['approve', 'changes', 'continue'], recommend: 'approve' };
 
-const cases: Array<[string, BriefAsk, AskBrief | null, BriefFacts, BriefGap[]]> = [
+const cases: Array<[string, BriefAsk, AskBrief | null, BriefNews, BriefGap[]]> = [
   ['a complete brief', ask, ready(), facts, []],
   ['nobody has read for it', ask, null, facts, ['unread']],
   ['a question of a run is a choice too', { ...ask, kind: 'direction' }, null, facts, ['unread']],
@@ -23,19 +24,17 @@ const cases: Array<[string, BriefAsk, AskBrief | null, BriefFacts, BriefGap[]]> 
   ['a machine word in an effect', ask, ready({ options: [{ id: 'hold', label: 'Hold', effect: 'scope.forbid stays open' }, { id: 'close', label: 'Close', effect: 'It ends.' }] }), facts, ['machine-word']],
   ['the owner has already answered', ask, { state: 'answered', answer: { taskId: 't1', seq: 3, quote: 'later' }, ...stamp }, facts, ['answered']],
   ['nothing to decide', ask, { state: 'not-for-owner', reason: 'another session does the work', ...stamp }, facts, ['not-for-owner']],
-  ['the task changed after the reading', ask, ready(), { ...facts, source: 'task:5' }, ['stale']],
-  ['the owner commented after the reading', ask, ready(), { ...facts, required: [{ taskId: 't1', upTo: 4 }] }, ['unsearched']],
-  ['a thread that was not read', ask, ready(), { ...facts, required: [{ taskId: 't1', upTo: 3 }, { taskId: 't2', upTo: 0 }] }, ['unsearched']],
-  ['a result with a conclusion', review, null, { required: [{ taskId: 't1', upTo: 0 }], source: null, concluded: true }, []],
-  ['a result without a conclusion', review, null, { required: [], source: null, concluded: false }, ['unread']],
-  ['a result the owner commented on since', review, null, { required: [{ taskId: 't1', upTo: 9 }], source: null, concluded: true }, ['overtaken']],
+  ['a comment of the owner an hour ago', ask, ready(), { ...facts, owner: '2030-01-01T04:00:00.000Z' }, ['owner-commented']],
+  ['a comment of the owner two hours ago that nobody could read for', ask, ready(), { ...facts, owner: '2030-01-01T03:00:00.000Z' }, []],
+  ['a comment of a coordinator, a record of the owner or a change', ask, ready(), { owner: null, record: '2030-01-01T04:00:00.000Z', other: '2030-01-01T04:00:00.000Z' }, []],
+  ['a result to check nobody has read for', review, null, facts, ['unread']],
   ['a question for one actor', { ...ask, assignee: 'person:kim' }, null, facts, []],
   ['something the owner does by hand', { ...ask, kind: 'user_action', options: [] }, null, facts, []],
 ];
 
 describe('briefGaps', () => {
   it.each(cases)('%s', (_name, a, brief, f, gaps) => {
-    expect(briefGaps(a, brief, f)).toEqual(gaps);
+    expect(briefGaps(a, brief, f, NOW)).toEqual(gaps);
   });
 
   it('a brief without `searched` is not a brief', () => {
@@ -51,17 +50,56 @@ describe('briefGaps', () => {
     expect(hasMachineWord('Shall the budget of the scope stay as it is?')).toBe(false);
   });
 
-  it('is read for at once the first time, and again only after the interval; a coordinator settles the rest', () => {
+  it('is read for at once the first time and for words of the owner, an hour after the reading for the rest', () => {
+    const q = { ...ask, createdAt: '2030-01-01T00:00:00.000Z' };
+    const at = '2030-01-01T00:10:00.000Z';
     const now = Date.parse('2030-01-01T00:30:00.000Z');
-    expect(briefDue(['unread'], null, now, 3_600_000)).toBe(true);
-    expect(briefDue(['options'], null, now, 3_600_000)).toBe(false);
-    expect(briefDue(['unsearched'], ready(), now, 3_600_000)).toBe(false);
-    expect(briefDue(['unsearched'], ready(), now + 1_800_000, 3_600_000)).toBe(true);
-    expect(briefDue(['answered'], ready(), now + 9_000_000, 3_600_000)).toBe(false);
-    expect(briefDue([], ready(), now + 9_000_000, 3_600_000)).toBe(false);
+    expect(briefReread(q, null, NO_NEWS, now)).toEqual({ since: q.createdAt, due: true });
+    expect(briefReread({ ...q, options: [] }, null, NO_NEWS, now)).toBeNull();
+    expect(briefReread(q, ready(), NO_NEWS, now)).toBeNull();
+    expect(briefReread(q, ready(), { ...NO_NEWS, owner: at }, now)).toEqual({ since: at, due: true });
+    expect(briefReread(q, ready(), { ...NO_NEWS, record: at }, now)).toEqual({ since: at, due: true });
+    expect(briefReread(q, ready(), { ...NO_NEWS, other: at }, now)).toEqual({ since: at, due: false });
+    expect(briefReread(q, ready(), { ...NO_NEWS, other: at }, now + 1_800_000)).toEqual({ since: at, due: true });
+    expect(briefReread(q, ready({ by: 'coordinator:c1' }), { ...NO_NEWS, other: at }, now + 1_800_000)).toBeNull();
+  });
+
+  it('finds the recorded words of the owner and nothing a coordinator says', () => {
+    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'] };
+    expect(recordedWords('Verbatim (the owner, 10:00):\n> do it\n> today\n\n- so we start', w)).toEqual(['do it\ntoday\n']);
+    expect(recordedWords('Checked (order of the owner "look at all of them", 22:46)', w)).toEqual(['look at all of them']);
+    expect(recordedWords('The owner asked for this job.\n- verbatim: "watch every site"', { ...w, ownerNames: ['The owner'] })).toEqual(['watch every site']);
+    expect(recordedWords('Closed the review.\n- verbatim verdict: "PASS"', w)).toEqual([]);
+    expect(recordedWords('A question for the owner: "shall we?"', w)).toEqual([]);
+  });
+
+  it('gives pages a person can open; a feed stands for its site', () => {
+    expect(pagesIn('see https://news.example/rss.xml, and (https://x.example/a/b).')).toEqual([{ name: 'news.example', url: 'https://news.example/' }, { name: 'x.example/a/b', url: 'https://x.example/a/b' }]);
   });
 
   it('tells the coordinator the entry and the words', () => {
-    expect(heldBackText({ gaps: ['answered'], brief: { state: 'answered', answer: { taskId: '7', seq: 3, quote: 'later' }, ...stamp } })).toBe('the owner has already answered: #7 entry 3: "later"');
+    expect(heldBackText({ rereadSince: null, gaps: ['answered'], brief: { state: 'answered', answer: { taskId: '7', seq: 3, quote: 'later' }, ...stamp } })).toBe('the owner has already answered: #7 entry 3: "later"');
+  });
+});
+
+describe('the card of a question that was read for', () => {
+  const card = { kind: 'review' as const, rows: [{ key: 'conclusion', label: 'Result', text: 'All three criteria are met.' }, { key: 'evidence', label: 'Evidence', list: ['https://a.example/rss.xml'] }, { key: 'landing', label: 'Code', list: ['landed'] }], answerWith: [], missing: [] };
+  const row = (c: ReturnType<typeof ownerCardOfBrief>, key: string) => c.rows.find((r) => r.key === key);
+  const q = { options: ['hold', 'close'] } as never;
+  it('shows each point with its page and what the state means, and not the conclusion or the addresses of the result text', () => {
+    const b = ready({ checks: [{ text: 'news is out', state: 'shown', page: { name: 'news page', url: 'https://a.example/' } }, { text: 'it runs daily', state: 'said' }, { text: 'no repeat', state: 'open' }] }) as never;
+    const c = ownerCardOfBrief(card as never, 'ask:q', q, b);
+    expect(row(c, 'conclusion')).toBeUndefined();
+    expect(JSON.stringify(c)).not.toContain('rss.xml');
+    expect(row(c, 'landing')).toBeDefined();
+    expect(row(c, 'evidence')).toMatchObject({ parts: [{ head: 'news is out', notes: [{ word: 'open it here', text: 'news page', link: 'https://a.example/' }] }, { head: 'it runs daily', notes: [{ word: 'only the result says so' }] }, { head: 'no repeat', notes: [{ word: 'not reached' }] }] });
+  });
+  it('keeps the conclusion when nothing was named to check, gives limits their own line, and says when there are newer comments', () => {
+    const b = ready({ options: [{ id: 'hold', label: 'Hold', effect: 'It stops.', limits: 'Nothing is deleted.' }, { id: 'close', label: 'Close', effect: 'It ends.' }] }) as never;
+    const c = ownerCardOfBrief(card as never, 'ask:q', q, b, true);
+    expect(row(c, 'conclusion')).toBeDefined();
+    expect(row(c, 'newer')).toBeDefined();
+    expect(row(c, 'options')).toMatchObject({ parts: [{ head: 'Hold', notes: [{ word: 'then', text: 'It stops.' }, { word: 'limits', text: 'Nothing is deleted.' }] }, { head: 'Close', notes: [{ word: 'then', text: 'It ends.' }] }] });
+    expect(row(ownerCardOfBrief(card as never, 'ask:q', q, b), 'newer')).toBeUndefined();
   });
 });

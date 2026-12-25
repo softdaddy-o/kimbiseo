@@ -139,8 +139,9 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /** The budget is never a question (question-brief.md): a specification without one keeps the one that was stored (`prior`, with who wrote it), else code takes the recommended one. */
-  const withBudget = (spec: SpecT, prior: SpecT | null, recommend: Record<string, unknown> = {}): { spec: SpecT; set: boolean } => {
-    if (spec.budget) return { spec, set: false };
+  const withBudget = (spec: SpecT, prior: SpecT | null, recommend: Record<string, unknown> = {}, mayReplace = true): { spec: SpecT; set: boolean } => {
+    // A draft does not replace the budget a person wrote, unless it was written from that person's new words.
+    if (spec.budget && (mayReplace || prior?.basis?.budget?.source !== 'user')) return { spec, set: false };
     if (prior?.budget) return { spec: { ...spec, budget: prior.budget, ...(prior.basis?.budget ? { basis: { ...spec.basis, budget: prior.basis.budget } } : {}) }, set: false };
     const given = Spec.safeParse({ budget: recommend.budget });
     return { spec: { ...spec, budget: (given.success ? given.data.budget : undefined) ?? { ...SPEC_RECOMMENDED.budget } }, set: true };
@@ -161,7 +162,7 @@ export function createElicitation(d: ElicitDeps) {
     if (words === null && (await splitWanted(tx, o, asks))) return { ok: false, reason: 'split-requested' };
     const parsed = Spec.safeParse(a.spec);
     if (!parsed.success) return { ok: false, reason: 'spec-invalid' };
-    const budget = withBudget(claimBasis(parsed.data, o.spec, false), o.spec, a.recommend);
+    const budget = withBudget(claimBasis(parsed.data, o.spec, false), o.spec, a.recommend, words !== null);
     const next = budget.spec;
     const changed = !sameSpec(o.spec, next);
     if (changed) {

@@ -96,18 +96,23 @@ async function withBackend<T>(io: Io, fn: (b: Backend) => Promise<T>, o: Backend
   }
   const b = opened.backend;
   try {
-    try {
-      // A read-only command sends nothing: a queued transition would become an event of this very export.
-      const sent = o.readOnly ? { sent: 0, refused: [], warnings: [] } : await b.flushOutbox();
-      if (sent.sent > 0) io.err(`sent ${sent.sent} command(s) that were queued while the server was down`);
-      for (const r of sent.refused) io.err(`queued command ${r.commandId} was refused: ${r.reason}`);
-      for (const w of sent.warnings) io.err(`warning: ${w}`);
-    } catch {
-      // The queue is retried at the next command.
-    }
+    // A read-only command sends nothing: a queued transition would become an event of this very export.
+    if (!o.readOnly) await sendQueued(io, b);
     return await fn(b);
   } finally {
     await b.close();
+  }
+}
+
+/** Sends what the caller queued while the server was down, before the command that is run now: an older `hold` that is sent after a newer `resume` would undo it. */
+async function sendQueued(io: Io, b: Backend): Promise<void> {
+  try {
+    const sent = await b.flushOutbox();
+    if (sent.sent > 0) io.err(`sent ${sent.sent} command(s) that were queued while the server was down`);
+    for (const r of sent.refused) io.err(`queued command ${r.commandId} was refused: ${r.reason}`);
+    for (const w of sent.warnings) io.err(`warning: ${w}`);
+  } catch {
+    // The queue is retried at the next command.
   }
 }
 
@@ -1936,6 +1941,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`answered ${itemId}${r.taskId !== null ? `: task ${formatTaskId(r.taskId)} is now ${r.state}` : ` (${r.outcome})`}`);
+            if (r.ok) for (const s of r.since ?? []) io.out(`  written after the question: ${formatTaskId(s.taskId)} entry ${s.seq}: ${s.text}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;
@@ -3364,6 +3370,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         }
         const b = opened.backend;
         try {
+          await sendQueued(io, b);
           const task = await b.ledger.get({ id });
           if (!task) {
             emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${formatTaskId(id)}`));

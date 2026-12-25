@@ -191,12 +191,13 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
         const asked = kind === 'question' || kind === 'result';
         const ask = asked ? ((await ledger.asks({ taskId: e.taskId, status: 'open', limit: 5, audience: 'owner' })).at(-1) ?? null) : null;
         // The only open question is one the owner is not asked yet: it is told when it is (question-brief.md).
+        if (ask === null && e.type === 'question.brief') continue; // answered or taken back since
         if (asked && ask === null && (await ledger.asks({ taskId: e.taskId, status: 'open', limit: 1 })).length > 0) continue;
         const text = messageText(kind, task, ask, t, o.link?.(e.taskId));
         const at = iso(clock.now());
         for (const channelId of to) {
           // A question that was told, was read for again and comes back is not told twice.
-          if (e.type === 'question.brief' && ask !== null && (rows.some((r) => r.askId === ask.id && r.channelId === channelId) || (await storage.transaction((tx) => tx.find('notify_deliveries', { where: { askId: ask.id, channelId }, limit: 1 }))).length > 0)) continue;
+          if (e.type === 'question.brief' && ask !== null && (rows.some((r) => r.askId === ask.id && r.channelId === channelId) || (await storage.transaction((tx) => tx.find('notify_deliveries', { where: { askId: ask.id, channelId, status: { in: ['pending', 'sent'] } }, limit: 1 }))).length > 0)) continue;
           rows.push({ id: `${e.seq}:${channelId}`, channelId, eventSeq: e.seq, kind, taskId: e.taskId, askId: ask?.id ?? null, text, options: ask?.options ?? null, status: 'pending', attempts: 0, nextAt: at, externalId: null, error: null, createdAt: at, updatedAt: at });
         }
       }

@@ -54,9 +54,9 @@ async function world(chans: OpenChannel[], questionBriefs: 'off' | 'on' = 'off')
     const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:result', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, artifactId: a.id, summary: 's' } });
     if (!r.ok) throw new Error(r.reason);
   }
-  async function ask(id: string) {
+  async function ask(id: string, brief?: unknown) {
     await run(id);
-    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:ask', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, ask: { kind: 'direction', subject: 'way', question: 'Which way?', options: ['left', 'right'] } } });
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:ask', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, ask: { kind: 'direction', subject: 'way', question: 'Which way?', options: ['left', 'right'], ...(brief ? { brief } : {}) } } });
     if (!r.ok) throw new Error(r.reason);
     return (r as unknown as { askId: string }).askId;
   }
@@ -183,23 +183,24 @@ describe('notify: review follow-ups', () => {
     expect(await w.n.inbound('chat', { from: '42', text: 'hello', replyTo: 'fake-9', at: '2030-01-01T00:00:02.000Z', externalId: 'p2' })).toEqual({ outcome: 'inbox' });
   });
 
-  it('a question and a result that were held back are told once when they get their sentence, each to the channels of its kind (2198)', async () => {
+  it('a question is told with its sentence and a held-back result when it gets one, each once and to the channels of its kind (2198)', async () => {
     const results = await fakeChannel();
     const questions = await fakeChannel();
     const w = await world([{ id: 'r', file: file({ events: ['result'] }), channel: results.channel }, { id: 'q', file: file({ events: ['question'] }), channel: questions.channel }], 'on');
     await w.n.tick();
     const t = await w.mk('one', 'user');
     await w.finish(t);
-    await w.ask(await w.mk('two'));
-    expect(await w.n.tick()).toBe(0);
+    const two = await w.mk('two');
+    await w.ask(two, { state: 'ready', what: 'Shall it go on?', options: ['left', 'right'].map((id) => ({ id, label: id, effect: `It goes ${id}.` })), recommend: 'left', recommendWhy: 'It works.', searched: [{ taskId: two, upTo: 0 }] });
+    expect(await w.n.tick()).toBe(1);
     const brief = async (askId: string) => {
       const r = (await w.c.briefReading({ askId }))!;
       const options = r.ask.options.map((id) => ({ id, label: `Say ${id}`, effect: `It goes ${id}.` }));
-      expect(await w.c.briefQuestion({ commandId: `b${Math.random()}`, askId, actor: 'user', brief: { state: 'ready', what: 'Shall it go on?', options, recommend: options[0]!.id, recommendWhy: 'It works.', searched: r.searched } })).toMatchObject({ ok: true });
+      expect(await w.c.briefQuestion({ commandId: `b${Math.random()}`, askId, actor: 'user', brief: { state: 'ready', what: 'Shall it go on?', options, recommend: options[0]!.id, recommendWhy: 'It works.', checks: [{ text: 'it runs', state: 'said' }], searched: r.searched } })).toMatchObject({ ok: true });
     };
     const asks = await w.c.asks({ status: 'open' });
     for (const a of asks) await brief(a.id);
-    expect(await w.n.tick()).toBe(2);
+    expect(await w.n.tick()).toBe(1);
     expect(results.sent).toHaveLength(1);
     expect(questions.sent).toHaveLength(1);
     expect(questions.sent[0]!.text).toContain('Shall it go on?');
@@ -207,6 +208,15 @@ describe('notify: review follow-ups', () => {
     await w.c.addThread({ commandId: 'say', taskId: t, by: 'user', kind: 'comment', text: 'wait' });
     for (const a of asks) await brief(a.id);
     expect(await w.n.tick()).toBe(0);
+    // A question that was answered before the notifier looked is not told, although it had got its sentence.
+    const three = await w.mk('three', 'user');
+    await w.finish(three);
+    expect(await w.n.tick()).toBe(0);
+    const late = (await w.c.asks({ taskId: three, status: 'open' }))[0]!;
+    await brief(late.id);
+    expect(await w.c.answerTodo({ commandId: 'yes', itemId: `ask:${late.id}`, choice: 'approve', actor: 'user' } as never)).toMatchObject({ ok: true });
+    await w.n.tick();
+    expect(results.sent).toHaveLength(1);
   });
 
   it('a restart sends nothing twice; a new notifier on the same state goes on from its cursor', async () => {

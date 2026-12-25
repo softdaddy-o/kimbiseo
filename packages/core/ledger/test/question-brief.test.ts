@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { COORDINATOR_ACTOR } from '@kimbiseo/contracts';
+import { COORDINATOR_ACTOR, OwnerQuestions } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
-import { HOUR, boot, get, mk, ok, start, toAsking, tr } from './helpers.js';
+import { HOUR, boot, get, mk, ok, start, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
 // 2198 (question-brief.md): a question goes to the owner only with its sentence, after the threads that may hold the answer were read.
 
 const OWNER = 'person:owner';
-const on = () => boot({ questionBriefs: 'on' });
+const on = (over: Record<string, unknown> = {}) => boot({ questionBriefs: OwnerQuestions.parse({ briefs: 'on', ...over }) });
+const MIN = 60_000;
 const say = async (h: H, taskId: string, text: string, by = 'user') => ok(h.c.addThread({ commandId: h.cid(), taskId, by, kind: 'comment', text } as never));
 const list = async (h: H, actor: string) => (await h.c.todo({ actor })).map((i) => i.id);
 /** Where the question is on every surface: the owner's list, the owner's questions, the audience of the page. */
@@ -26,10 +27,27 @@ const sentence = (searched: unknown, over: Record<string, unknown> = {}) => ({ s
 const file = (h: H, askId: string, brief: unknown, actor = 'coordinator:c1') => h.c.briefQuestion({ commandId: h.cid(), askId, brief, actor });
 const read = async (h: H, askId: string) => (await h.c.briefReading({ askId }))!;
 
-async function review(h: H, lacks?: string[]) {
+/** An open question of a run that nobody has read for (a run gives its own sentence; a question opened by code or before the setting was on has none). */
+async function toAsking(h: H, o: Parameters<typeof mk>[1] = {}, subject = 'which-way') {
+  const t = await mk(h, o);
+  const runId = await start(h, t.id);
+  const r = await ok(tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'direction', subject, question: 'Which way?', options: ['a', 'b'], brief: sentence([{ taskId: t.id, upTo: 0 }]) } }));
+  await h.storage.namespace('ledger').transaction((tx) => tx.update('asks', r.askId as string, { brief: null }));
+  return { id: t.id, askId: r.askId as string };
+}
+/** A question that is with the owner, with a sentence a judgment run wrote. */
+async function told(h: H) {
+  const a = await toAsking(h);
+  const { searched } = await read(h, a.askId);
+  expect((await h.c.applyJudgment({ commandId: h.cid(), site: 'brief', actions: [{ op: 'brief', askId: a.askId, brief: sentence(searched) }] } as never)).results[0]).toMatchObject({ ok: true });
+  h.clock.advance(MIN);
+  return a;
+}
+
+async function review(h: H) {
   const t = await mk(h, { ack: 'user' });
   const runId = await start(h, t.id);
-  const art = await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, runId, kind: 'result', path: 'out/r.md', meta: lacks ? { lacks } : {} }));
+  const art = await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, runId, kind: 'result', path: 'out/r.md', meta: {} }));
   const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art.id as string }));
   return { id: t.id, askId: r.askId as string };
 }
@@ -77,18 +95,17 @@ describe('a question of a run (2198)', () => {
     expect(await file(h, 'nope', sentence(searched))).toMatchObject({ ok: false, reason: 'no-open-question' });
   });
 
-  it('a comment of the owner after the reading takes the question back; one of a worker does not; it is read for again after an hour', async () => {
-    const h = await on();
-    const a = await toAsking(h);
-    await file(h, a.askId, sentence((await read(h, a.askId)).searched));
-    h.clock.advance(60_000);
-    await say(h, a.id, 'still working', 'session:s1');
-    expect(await where(h, a)).toEqual(WITH_OWNER);
-    await say(h, a.id, 'go left, I said');
-    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
-    expect(await h.c.briefsDue({})).toEqual([]);
-    h.clock.advance(HOUR);
-    expect((await h.c.briefsDue({})).map((d) => d.askId)).toEqual([a.askId]);
+  it('a run that asks without the sentence is refused with what is missing, and may ask again; with it the owner has the question at once', async () => {
+    const h = await on({ limitWords: ['no code'] });
+    const t = await mk(h);
+    const runId = await start(h, t.id);
+    const ask = (brief?: unknown) => tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'decision', subject: 's', question: 'Which way?', options: ['a', 'b'], ...(brief ? { brief } : {}) } });
+    expect(await ask()).toMatchObject({ ok: false, reason: 'ask-brief-missing:what,options,recommend,recommendWhy,searched' });
+    expect(await ask(sentence([]))).toMatchObject({ ok: false, reason: `ask-brief-missing:searched #${t.id}` });
+    const searched = [{ taskId: t.id, upTo: 0 }];
+    expect(await ask(sentence(searched, { options: [{ id: 'a', label: 'Left', effect: 'No code is changed.' }, { id: 'b', label: 'Right', effect: 'It goes right.' }] }))).toMatchObject({ ok: false, reason: 'ask-brief-missing:limits' });
+    const r = await ok(ask(sentence(searched)));
+    expect(await where(h, { id: t.id, askId: r.askId as string })).toEqual(WITH_OWNER);
   });
 
   it('an answer that was found needs an entry of the owner with exactly these words, and stays with the coordinator with the quote', async () => {
@@ -147,21 +164,13 @@ describe('who may, and what is left out (2198)', () => {
     const quiet = await mk(h);
     const t = await mk(h, { blockedBy: [], state: 'ready' });
     const runId = await start(h, t.id);
-    const r = await ok(tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'direction', subject: 's', question: 'Which way?', options: ['a', 'b'] } }));
+    const r = await ok(tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'direction', subject: 's', question: 'Which way?', options: ['a', 'b'], brief: sentence([{ taskId: t.id, upTo: 0 }]) } }));
     await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', t.id, { blockedBy: [far.id, quiet.id] }));
     await say(h, far.id, 'left');
     const { searched } = await read(h, r.askId as string);
     expect(searched).toHaveLength(3);
     expect(await file(h, r.askId as string, sentence(searched.filter((s) => s.taskId !== far.id)))).toMatchObject({ ok: false, detail: [far.id] });
     expect(await file(h, r.askId as string, sentence(searched.filter((s) => s.taskId !== quiet.id)))).toMatchObject({ ok: true });
-  });
-
-  it('a second result a worker registered for its run does not hide that the first has no conclusion', async () => {
-    const h = await on();
-    const a = await review(h, ['conclusion']);
-    const runId = (await h.c.asks({ taskId: a.id }))[0]!.subject.slice('result-review:'.length);
-    await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: a.id, runId, kind: 'result', path: 'out/2.md', meta: { lacks: [] } }));
-    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
   });
 
   it('the list of the owner is not cut by questions that are held back; with the setting off a stored sentence is not shown', async () => {
@@ -178,25 +187,124 @@ describe('who may, and what is left out (2198)', () => {
   });
 });
 
-describe('a result to check (2198)', () => {
-  it('with a conclusion it is with the owner at once', async () => {
+describe('what a new comment does (2198)', () => {
+  const due = async (h: H) => (await h.c.briefsDue({})).length;
+
+  it('a comment of a coordinator does not hide the question: it stays with the owner, says so, and is read for again after an hour', async () => {
     const h = await on();
-    await expect(where(h, await review(h, ['evidence']))).resolves.toEqual(WITH_OWNER);
+    const a = await told(h);
+    await say(h, a.id, 'the build is fixed', 'coordinator:c1');
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    expect((await h.c.todo({ actor: OWNER }))[0]!.brief!.rereadSince).not.toBeNull();
+    expect(await due(h)).toBe(0);
+    h.clock.advance(HOUR);
+    expect(await due(h)).toBe(1);
+    // Until the reading finds something, however long that takes, the owner keeps it.
+    h.clock.advance(9 * HOUR);
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    await file(h, a.askId, sentence((await read(h, a.askId)).searched));
+    expect((await h.c.todo({ actor: OWNER }))[0]!.brief!.rereadSince).toBeNull();
   });
 
-  it('without a conclusion, or without the record of it, it is read for first', async () => {
+  it('a comment of the owner takes it off the list and has it read for at once; not read for within two hours it comes back', async () => {
     const h = await on();
-    await expect(where(h, await review(h, ['conclusion']))).resolves.toEqual(WITH_COORDINATOR);
-    await expect(where(h, await review(h))).resolves.toEqual(WITH_COORDINATOR);
-  });
-
-  it('a comment of the owner after it was opened takes it back', async () => {
-    const h = await on();
-    const a = await review(h, []);
-    h.clock.advance(60_000);
-    await say(h, a.id, 'fix the title first');
+    const a = await told(h);
+    await say(h, a.id, 'left, I said');
     expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+    expect(await due(h)).toBe(1);
+    h.clock.advance(2 * HOUR - 1);
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+    h.clock.advance(1);
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    expect((await h.c.todo({ actor: OWNER }))[0]!.brief!.rereadSince).not.toBeNull();
+    expect(await due(h)).toBe(1);
+  });
+
+  it('comments of workers, of the judgment and of the system start nothing', async () => {
+    const h = await on();
+    const a = await told(h);
+    for (const by of ['session:s1', 'judgment', 'dispatcher', 'worker:r1', 'unknown']) await say(h, a.id, 'left is better', by);
+    h.clock.advance(5 * HOUR);
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    expect(await due(h)).toBe(0);
+    expect((await h.c.todo({ actor: OWNER }))[0]!.brief!.rereadSince).toBeNull();
+  });
+
+  it('an entry somebody else wrote under the name of the owner is no comment of the owner', async () => {
+    const probe = await on();
+    const p = await told(probe);
+    const seq = (await say(probe, p.id, 'x')).seq as number;
+    const h = await on({ notByOwner: [seq] });
+    const a = await told(h);
+    expect((await say(h, a.id, 'go left')).seq).toBe(seq);
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    expect(await due(h)).toBe(0);
+    const r = await read(h, a.askId);
+    expect(r.comments).toEqual([]);
+    expect(await file(h, a.askId, { state: 'answered', answer: { taskId: a.id, seq, quote: 'go left' }, searched: r.searched })).toMatchObject({ ok: false, reason: 'quote-not-found' });
+  });
+
+  it('what a coordinator filed is read for again only when the owner said something', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    await file(h, a.askId, { state: 'not-for-owner', reason: 'it is being done', searched: (await read(h, a.askId)).searched });
+    h.clock.advance(MIN);
+    await say(h, a.id, 'my reason is above', 'coordinator:c1');
+    h.clock.advance(5 * HOUR);
+    expect(await due(h)).toBe(0);
+    await say(h, a.id, 'Recorded verbatim, the owner:\n"ask me again"', 'coordinator:c1');
+    expect(await due(h)).toBe(1);
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+  });
+
+  it('the answer of the owner always counts, also from an old sentence or a question that was taken back, and says what was not seen', async () => {
+    const h = await on();
+    const a = await told(h);
+    const seenAt = (await h.c.todo({ actor: OWNER }))[0]!.brief!.brief!.at;
+    await say(h, a.id, 'right is broken today', 'coordinator:c1');
+    await say(h, a.id, 'thinking');
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+    const { searched } = await read(h, a.askId);
+    await file(h, a.askId, { state: 'not-for-owner', reason: 'somebody decided', searched });
+    const r = await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', choice: 'b', seenAt }));
+    expect(r).toMatchObject({ outcome: 'answered', since: [{ taskId: a.id, text: 'right is broken today' }] });
+    expect((await h.c.asks({ taskId: a.id }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+  });
+
+  it('only words of the owner are an answer: a record word for word is, what a coordinator says about the owner is not; spaces and line breaks do not matter', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const e = await say(h, a.id, 'Verbatim, from the owner:\n"We go\nleft  now."\n\n- So the owner wants left.\n- Question for the owner: "Shall we go right?"', 'coordinator:c1');
+    const r = await read(h, a.askId);
+    expect(r.comments[0]).toMatchObject({ by: 'coordinator', ownerWords: ['We go\nleft  now.'] });
+    const found = (quote: string) => file(h, a.askId, { state: 'answered', answer: { taskId: a.id, seq: e.seq, quote }, searched: r.searched });
+    expect(await found('So the owner wants left.')).toMatchObject({ ok: false, reason: 'quote-not-found' });
+    expect(await found('Shall we go right?')).toMatchObject({ ok: false, reason: 'quote-not-found' });
+    expect(await found('We go left now.')).toEqual({ ok: true, state: 'answered' });
+  });
+});
+
+describe('a result to check (2198)', () => {
+  it('is read for first like every other question', async () => {
+    const h = await on();
+    const a = await review(h);
+    await expect(where(h, a)).resolves.toEqual(WITH_COORDINATOR);
     expect((await h.c.briefsDue({})).map((d) => d.askId)).toEqual([a.askId]);
+  });
+
+  it('says what it must show, one by one, and "all met" only when each has a page to open', async () => {
+    const h = await on();
+    const a = await review(h);
+    const { searched } = await read(h, a.askId);
+    const page = { name: 'news page', url: 'https://news.example/' };
+    const brief = (over: Record<string, unknown>) => ({ state: 'ready', what: 'Shall this be accepted?', options: ['approve', 'changes', 'continue'].map((id) => ({ id, label: id, effect: `It ends with ${id}.` })), recommend: 'approve', recommendWhy: 'The news is back.', searched, ...over });
+    const shown = { text: 'news every day', state: 'shown', page };
+    expect(await file(h, a.askId, brief({}))).toMatchObject({ reason: 'brief-flawed', detail: ['checks'] });
+    expect(await file(h, a.askId, brief({ checks: [{ ...shown, page: { name: 'feed', url: 'https://news.example/rss.xml' } }] }))).toMatchObject({ reason: 'brief-invalid' });
+    expect(await file(h, a.askId, brief({ checks: [{ text: 'news every day', state: 'shown' }] }))).toMatchObject({ reason: 'brief-invalid' });
+    expect(await file(h, a.askId, brief({ recommendWhy: 'All criteria are met.', checks: [shown, { text: 'no errors', state: 'said' }] }))).toMatchObject({ reason: 'brief-flawed', detail: ['all-met'] });
+    expect(await file(h, a.askId, brief({ recommendWhy: 'All criteria are met.', checks: [shown] }))).toMatchObject({ ok: true });
+    expect(await where(h, a)).toEqual(WITH_OWNER);
   });
 });
 

@@ -38,17 +38,18 @@ export const TODO_VIEW_SCRIPT = `
     if (changed) drawTodoNow();
   }
   /** Leaving the page or opening another item: ends an arm and a shown refusal. */
-  function todoLeave() { if (todoState.armed || todoState.name === 'refused' || todoDisarm) todoEvent({ type: 'leave' }); }
+  function todoLeave() { todoSince = []; if (todoState.armed || todoState.name === 'refused' || todoDisarm) todoEvent({ type: 'leave' }); }
 
   function todoRun(effect) {
     if (effect.call === 'todo') { refresh(); return; }
     var req = Object.assign({ actor: AUTHOR, by: AUTHOR }, effect.req);
     core.mod('ledger', effect.call, req).then(function (res) {
-      if (res && res.ok) { delete todoWords[effect.req.itemId]; todoEvent({ type: 'ok' }); } else todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: res && res.reason ? res.reason : 'refused' });
+      if (res && res.ok) { todoSince = res.since || []; delete todoWords[effect.req.itemId]; todoEvent({ type: 'ok' }); } else todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: res && res.reason ? res.reason : 'refused' });
     }, function (e) { todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: e.message }); });
   }
 
   var todoWords = {};
+  var todoSince = []; // what coordinators wrote after the sentence the last answer was given to (question-brief.md)
   function todoItemById(id) { var rows = (todoData && todoData.items) || []; for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i]; return null; }
 
   function todoButtons(item) {
@@ -111,13 +112,23 @@ export const TODO_VIEW_SCRIPT = `
     Object.keys(say.vals || {}).forEach(function (k) { vals[k] = T(say.vals[k]); });
     return (say.before || '') + T(say.key, vals);
   }
-  function cardLine(p) { return cardSay(p.head, p.say) + p.notes.map(function (n) { return ' | ' + T(n.word) + ': ' + cardSay(n.text, n.say); }).join(''); }
+  /** One entry of a list: its name, then each part on a line of its own; a page to read is a link with its name. */
+  function cardLine(p) {
+    var li = el('li', '', p.link ? '' : cardSay(p.head, p.say));
+    if (p.link) { var open = el('a', '', p.head); open.href = p.link; li.appendChild(open); }
+    p.notes.forEach(function (n) {
+      var row = el('div', 'kw-card-note', T(n.word) + (n.text === '' ? '' : ': '));
+      if (n.link) { var a = el('a', '', n.text); a.href = n.link; row.appendChild(a); } else if (n.text !== '') row.appendChild(document.createTextNode(cardSay(n.text, n.say)));
+      li.appendChild(row);
+    });
+    return li;
+  }
   function drawCard(card) {
     var box = el('div', 'kw-card');
     card.rows.forEach(function (r) {
       var row = el('div', 'kw-card-row' + (r.key === 'missing' ? ' bad' : ''));
       row.appendChild(el('strong', 'kw-card-label', T(r.label)));
-      if (r.list) { var ul = el('ul', 'kw-card-list'); (r.parts ? r.parts.map(cardLine) : r.list).forEach(function (l) { ul.appendChild(el('li', '', l)); }); row.appendChild(ul); }
+      if (r.list) { var ul = el('ul', 'kw-card-list'); (r.parts ? r.parts.map(cardLine) : r.list.map(function (l) { return el('li', '', l); })).forEach(function (l) { ul.appendChild(l); }); row.appendChild(ul); }
       else row.appendChild(el('span', 'kw-card-text', ' ' + (r.fixed ? T(r.text) : r.text || '')));
       box.appendChild(row);
     });
@@ -141,7 +152,7 @@ export const TODO_VIEW_SCRIPT = `
     var o = item.origin;
     var oc = todoCard(item);
     if (oc) card.appendChild(drawCard(oc)); else card.appendChild(el('p', '', originText(o)));
-    if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); line.appendChild(timeCell(modified)); line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
+    if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); if (modified) line.appendChild(timeCell(modified)); if (modified) line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
     var d = todoDue(item); if (d) card.appendChild(d);
     card.appendChild(todoButtons(item));
     var r = todoRefusal(item); if (r) card.appendChild(r);
@@ -229,7 +240,7 @@ export const TODO_VIEW_SCRIPT = `
   function drawTodoNow() {
     if (!todoData || !todoOnPage()) return; // a late answer or timer never draws into another page
     var box = $('page');
-    var sig = JSON.stringify([todoData, todoState]);
+    var sig = JSON.stringify([todoData, todoState, todoSince]);
     if (sig === todoDraw && box.querySelector('.kw-todo')) return;
     if (box.contains(document.activeElement) && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') && box.querySelector('.kw-todo')) return; // a field being typed in is not redrawn under the hand
     todoDraw = sig;
@@ -242,6 +253,12 @@ export const TODO_VIEW_SCRIPT = `
     page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null, actor: todoData.actor })));
     if (!todoData.arg) page.appendChild(todoPicker());
     if (todoState.name === 'failed') page.appendChild(el('p', 'bad', T('The list could not be read: {reason}', { reason: todoState.reason || '' })));
+    if (todoSince.length > 0) {
+      var news = el('div', 'card');
+      news.appendChild(el('p', '', T('Your answer was taken. This was written after the question you answered:')));
+      var newsList = el('ul', 'kw-card-list'); todoSince.forEach(function (x) { var nl = el('li', ''); var na = el('a', '', ref(x.taskId)); na.href = '#/item/' + encodeURIComponent(x.taskId); nl.appendChild(na); nl.appendChild(document.createTextNode(' ' + x.text)); newsList.appendChild(nl); });
+      news.appendChild(newsList); page.appendChild(news);
+    }
     if (!todoData.items) { if (todoState.name !== 'failed') page.appendChild(el('p', 'meta', T('Loading'))); box.appendChild(page); return; }
     if (todoData.arg) todoDetail(page, todoItemById(todoData.arg), todoData.arg);
     else {

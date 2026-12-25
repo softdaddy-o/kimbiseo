@@ -12,14 +12,38 @@ export const SearchedThread = z.object({ taskId: z.string().min(1), upTo: z.numb
 export type SearchedThread = z.infer<typeof SearchedThread>;
 
 export const BRIEF_WHAT_MAX = 120;
-export const BriefOption = z.object({ id: z.string().min(1), label: line(40), effect: line(160) });
+/** `effect` says what starts, ends or changes after the option; what stays forbidden or out of it goes into `limits`, on a line of its own. */
+export const BriefOption = z.object({ id: z.string().min(1), label: line(40), effect: line(160), limits: line(200).optional() });
+/** A page a person can open and read, with its name. A feed or a data file is none. */
+const DATA_FILE = /\.(?:xml|json|jsonl|csv|log|txt|gz|zip)(?:[?#].*)?$/i;
+export const isReadablePage = (url: string): boolean => (/^https?:\/\//i.test(url) || /^#\/doc\//.test(url)) && !DATA_FILE.test(url);
+/** The pages named in a text: its web addresses; a feed or a data file stands for the site it is on. */
+export function pagesIn(text: string): Array<{ name: string; url: string }> {
+  const out = new Map<string, string>();
+  for (const m of text.matchAll(/https?:\/\/[^\s)>\]"'`|]+/g)) {
+    let url = m[0].replace(/[.,;:]+$/, '');
+    try {
+      const u = new URL(url);
+      if (!isReadablePage(url)) url = `${u.origin}/`;
+      out.set(url, u.hostname + (url === `${u.origin}/` ? '' : u.pathname));
+    } catch { /* not an address */ }
+  }
+  return [...out].map(([url, name]) => ({ name, url }));
+}
+
+export const BriefPage = z.object({ name: line(80), url: z.string().max(500).refine(isReadablePage, 'a page a person can open (a web page or an attached report), not a feed or a data file') }).refine((p) => p.name !== p.url, 'name the page, do not repeat its address');
+/**
+ * One thing a finished result must show, for a result to check. `shown`: `page` shows it. `said`: only the text of the result says so. `open`: not reached.
+ * The card draws the state, so "all of them are met" can only be read where every one has its page.
+ */
+export const BriefCheck = z.object({ text: line(120), state: z.enum(['shown', 'said', 'open']), page: BriefPage.optional() }).refine((c) => (c.state === 'shown') === (c.page !== undefined), 'a page goes with `shown`, and only with it');
 
 const stamp = { searched: z.array(SearchedThread), source: z.string().nullable(), by: z.string(), at: z.string() };
 
 /** What is stored on a question (`asks.brief`). The state says what the reading found; a null brief is a question nobody has read for yet. */
 export const AskBrief = z.discriminatedUnion('state', [
   /** The owner has something to decide, and this is the sentence. */
-  z.object({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200), ...stamp }),
+  z.object({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200), checks: z.array(BriefCheck).max(8).default([]), ...stamp }),
   /** The owner has already answered: the entry and the words. */
   z.object({ state: z.literal('answered'), answer: z.object({ taskId: z.string().min(1), seq: z.number().int().positive(), quote: line(500) }), ...stamp }),
   /** There is nothing for the owner to decide. */
@@ -30,7 +54,7 @@ export type AskBrief = z.infer<typeof AskBrief>;
 /** What a writer gives: a brief without what code fills in (`source`, `by`, `at`). `searched` is required of every writer. */
 const given = <T extends z.ZodRawShape>(shape: T) => z.object({ ...shape, searched: z.array(SearchedThread) }).strict();
 export const AskBriefInput = z.discriminatedUnion('state', [
-  given({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200) }),
+  given({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200), checks: z.array(BriefCheck).max(8).default([]) }),
   given({ state: z.literal('answered'), answer: z.object({ taskId: z.string().min(1), seq: z.number().int().positive(), quote: line(500) }) }),
   given({ state: z.literal('not-for-owner'), reason: line(300) }),
 ]);
@@ -46,15 +70,56 @@ export interface BriefAsk {
   assignee?: string | null;
 }
 
-/** What the ledger knows now about the threads and the source of a question. */
-export interface BriefFacts {
-  /** The threads that must have been read, each with the last comment of the owner or a coordinator in it (0: none). */
-  required: readonly SearchedThread[];
-  /** The state the question was asked from (the revision of the specification, or of the task). */
-  source: string | null;
-  /** For a result to check: whether the result has a conclusion line for the page to show. */
-  concluded?: boolean;
+/**
+ * The setting of an installation (`owner-questions.json`). `notByOwner`: entries stored under the owner's name that somebody else wrote. The words are data of the installation, in the
+ * language of its owner: `ownerNames` and `verbatimWords` say how a coordinator marks a word-for-word record of the owner, `limitWords` belong in `limits`, `allMetWords` claim that nothing is left open.
+ */
+export const OwnerQuestions = z.object({
+  briefs: z.enum(['off', 'on']).default('off'),
+  notByOwner: z.array(z.number().int().positive()).default([]),
+  ownerNames: z.array(z.string().min(1)).default(['the owner']),
+  verbatimWords: z.array(z.string().min(1)).default(['verbatim', 'word for word']),
+  limitWords: z.array(z.string().min(1)).default(['must not', 'not allowed', 'forbidden']),
+  allMetWords: z.array(z.string().min(1)).default(['all criteria are met', 'every criterion is met']),
+}).strict();
+export type OwnerQuestions = z.infer<typeof OwnerQuestions>;
+export type BriefWords = Pick<OwnerQuestions, 'limitWords' | 'allMetWords'>;
+
+const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim();
+const QUOTED = /(?:^|[\s([:,.-])(?:"([^"]+)"|\u201C([^\u201D]+)\u201D|\u300C([^\u300D]+)\u300D)/g;
+/**
+ * The words of the owner that a coordinator recorded word for word in an entry: a quoted passage or a block of `>` lines whose label (the text before it on its line, else the line above it) says it is
+ * a record, with the owner named there or in the three lines above. Everything else in the entry is the coordinator's own text, a question quoted for the owner too. Pure.
+ */
+export function recordedWords(text: string, w: Pick<OwnerQuestions, 'ownerNames' | 'verbatimWords'>): string[] {
+  const has = (s: string, words: readonly string[]): boolean => words.some((x) => s.toLowerCase().includes(x.toLowerCase()));
+  const labelled = (before: string): boolean => {
+    const lines = before.split(/\r?\n/);
+    const own = lines.pop() as string;
+    const label = own.trim() !== '' ? own : (lines.reverse().find((l) => l.trim() !== '' && !/^\s*>/.test(l)) ?? '');
+    return has(label, w.verbatimWords) && has(before.split(/\r?\n/).filter((l) => l.trim() !== '' && !/^\s*>/.test(l)).slice(-4).join('\n'), w.ownerNames);
+  };
+  const out: string[] = [];
+  for (const m of text.matchAll(QUOTED)) {
+    const open = m.index + m[0].search(/["\u201C\u300C]/);
+    if (labelled(text.slice(0, open))) out.push((m[1] ?? m[2] ?? m[3]) as string);
+  }
+  for (const m of text.matchAll(/(?:^|\n)((?:[ \t]*>[^\n]*(?:\n|$))+)/g)) if (labelled(text.slice(0, m.index))) out.push((m[1] as string).replace(/^[ \t]*>[ \t]?/gm, ''));
+  return out;
 }
+/** Whether `quote` is in one of these passages, spaces and line breaks aside. */
+export const holdsQuote = (passages: readonly string[], quote: string): boolean => passages.some((p) => squeeze(p).includes(squeeze(quote)));
+
+/** What was said or changed near a question since the reading: when the first of each came. */
+export interface BriefNews {
+  /** A comment of the owner. Only this takes a question off the owner's list. */
+  owner: string | null;
+  /** A coordinator's word-for-word record of the owner: read for it at once, the question stays where it is. */
+  record: string | null;
+  /** A comment of a coordinator, or a change of what the question was asked from. */
+  other: string | null;
+}
+export const NO_NEWS: BriefNews = { owner: null, record: null, other: null };
 
 /**
  * Words of the machinery that mean nothing to the owner: an id of the ledger, a path of a specification, a wait or run status. A sentence with one of them is not a sentence for the owner.
@@ -66,8 +131,13 @@ const MACHINE_WORDS: readonly RegExp[] = [
 ];
 export const hasMachineWord = (s: string): boolean => MACHINE_WORDS.some((r) => r.test(s));
 
-/** The names `briefGaps` can return. `unread`: nobody has read for this question yet. `answered` and `not-for-owner`: the reading found that the owner is not to be asked. */
-export type BriefGap = 'unread' | 'answered' | 'not-for-owner' | 'options' | 'recommend' | 'machine-word' | 'unsearched' | 'stale' | 'overtaken';
+/** The names `briefGaps` can return. `unread`: nobody has read for this question yet. `answered` and `not-for-owner`: the reading found that the owner is not to be asked. `owner-commented`: the owner said something since. */
+export type BriefGap = 'unread' | 'answered' | 'not-for-owner' | 'options' | 'recommend' | 'machine-word' | 'limits' | 'checks' | 'all-met' | 'owner-commented';
+
+/** How long a comment of the owner keeps a question off the owner's list while it is read for again; after that it comes back with a line that says so. A judgment run that does not work must not swallow a question. */
+export const BRIEF_HIDE_MS = 2 * 60 * 60 * 1000;
+/** How long after a reading the comments of coordinators are let pile up before the question is read for again. */
+export const BRIEF_REREAD_MS = 60 * 60 * 1000;
 
 /** The required threads a reading leaves out, or did not read to the end. */
 export function unsearched(searched: readonly SearchedThread[], required: readonly SearchedThread[]): string[] {
@@ -75,43 +145,63 @@ export function unsearched(searched: readonly SearchedThread[], required: readon
   return required.filter((r) => (read.get(r.taskId) ?? -1) < r.upTo).map((r) => r.taskId);
 }
 
-/** What is wrong with the sentence of a `ready` brief for this question; empty for the other states. The same test on writing and on reading. */
-export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief): BriefGap[] {
+/** What is wrong with the sentence of a `ready` brief for this question; empty for the other states. `words`: also the rules that need the words of the installation (on writing). */
+export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief, words?: BriefWords): BriefGap[] {
   if (brief.state !== 'ready') return [];
   const out: BriefGap[] = [];
   // Every option of the question is explained and none is added: the buttons are the options of the question.
   const ids = brief.options.map((o) => o.id);
   if (ask.options.length === 0 || new Set(ids).size !== ids.length || ids.length !== ask.options.length || !ask.options.every((o) => ids.includes(o))) out.push('options');
   if (!ids.includes(brief.recommend)) out.push('recommend');
-  if ([brief.what, brief.recommendWhy, ...brief.options.flatMap((o) => [o.label, o.effect])].some(hasMachineWord)) out.push('machine-word');
+  if ([brief.what, brief.recommendWhy, ...brief.options.flatMap((o) => [o.label, o.effect, o.limits ?? '']), ...brief.checks.flatMap((c) => [c.text, c.page?.name ?? ''])].some(hasMachineWord)) out.push('machine-word');
+  if (words) {
+    const has = (s: string, list: readonly string[]): boolean => list.some((x) => s.toLowerCase().includes(x.toLowerCase()));
+    if (brief.options.some((o) => has(o.effect, words.limitWords))) out.push('limits');
+    // A result to check says what it must show, one by one; "all met" is only for a result whose every point has its page.
+    if (ask.kind === 'result_review' && brief.checks.length === 0) out.push('checks');
+    if ((brief.checks.length === 0 || brief.checks.some((c) => c.state !== 'shown')) && [brief.what, brief.recommendWhy, ...brief.checks.map((c) => c.text)].some((s) => has(s, words.allMetWords))) out.push('all-met');
+  }
   return out;
 }
 
-/**
- * Why this question is not put to the owner now; empty means it is. A question that names one actor has no gap, and a filed decision is not a question of this kind: it has the same fields already.
- * A result to check that has a conclusion is complete when it is opened: the page shows that conclusion with what each answer does, and no older comment can be the answer. It has a gap when
- * its result has no conclusion, or when the owner or a coordinator commented since (`facts.required` counts the comments after the question was opened when it has no brief).
- */
-export function briefGaps(ask: BriefAsk, brief: AskBrief | null, facts: BriefFacts): BriefGap[] {
-  if (ask.assignee || !BRIEF_KINDS.includes(ask.kind)) return [];
+/** What to tell a writer about a flaw. */
+export function flawText(f: BriefGap, ask: BriefAsk): string {
+  switch (f) {
+    case 'options': return `options must explain exactly: ${ask.options.join(', ')}`;
+    case 'recommend': return 'recommend must be one of the options';
+    case 'machine-word': return 'the sentence holds an internal id or a machine word';
+    case 'limits': return 'an effect says what starts, ends or changes; put what is forbidden or left out into `limits`';
+    case 'checks': return 'a result to check needs `checks`: what it must show, one by one';
+    case 'all-met': return 'do not say that everything is met while a check has no page: say what is confirmed';
+    default: return f;
+  }
+}
+
+/** Whether a question is one the owner is only asked with a brief. A question that names one actor, and a filed decision (it has the same fields already), are none. */
+export const wantsBrief = (ask: BriefAsk): boolean => !ask.assignee && BRIEF_KINDS.includes(ask.kind);
+
+/** Why this question is not put to the owner now; empty means it is. A question without a sentence never goes to the owner, however long it waits: a health signal tells a coordinator. */
+export function briefGaps(ask: BriefAsk, brief: AskBrief | null, news: BriefNews, nowMs: number): BriefGap[] {
+  if (!wantsBrief(ask)) return [];
   // An item without a proposed value: a session finds the value, so there is nothing to read for and nothing to ask the owner.
   if (ask.options.length === 0) return ['options'];
-  if (brief === null) {
-    if (ask.kind !== 'result_review' || !facts.concluded) return ['unread'];
-    return facts.required.some((r) => r.upTo > 0) ? ['overtaken'] : [];
-  }
-  const out: BriefGap[] = brief.state === 'ready' ? briefFlaws(ask, brief) : [brief.state];
-  if (brief.source !== facts.source) out.push('stale');
-  if (unsearched(brief.searched, facts.required).length > 0) out.push('unsearched');
+  if (brief === null) return ['unread'];
+  if (brief.state !== 'ready') return [brief.state];
+  const out = briefFlaws(ask, brief);
+  if (news.owner !== null && nowMs - Date.parse(news.owner) < BRIEF_HIDE_MS) out.push('owner-commented');
   return out;
 }
 
-/** Whether the question waits for a reading (the other gaps wait for a coordinator). */
-export const needsReading = (gaps: readonly string[]): boolean => gaps.some((g) => g === 'unread' || g === 'overtaken' || g === 'stale' || g === 'unsearched');
-
-/** Whether a judgment run should read for this question now: nobody has, or something changed since the last reading and that was at least `minGapMs` ago. */
-export function briefDue(gaps: readonly BriefGap[], brief: AskBrief | null, nowMs: number, minGapMs: number): boolean {
-  return needsReading(gaps) && (brief === null || nowMs - Date.parse(brief.at) >= minGapMs);
+/** Since when the question waits to be read for, and whether a judgment run should do it now. Null: there is nothing new to read. */
+export function briefReread(ask: BriefAsk & { createdAt: string }, brief: AskBrief | null, news: BriefNews, nowMs: number): { since: string; due: boolean } | null {
+  if (!wantsBrief(ask) || ask.options.length === 0) return null;
+  if (brief === null) return { since: ask.createdAt, due: true };
+  const first = (...at: (string | null)[]): string | undefined => at.filter((x): x is string => x !== null).sort()[0];
+  const words = first(news.owner, news.record);
+  if (words !== undefined) return { since: words, due: true };
+  // What a coordinator filed is a coordinator's judgment: another comment of a coordinator does not have it read for again, words of the owner do.
+  if (news.other === null || brief.by !== 'judgment') return null;
+  return { since: news.other, due: nowMs - Date.parse(brief.at) >= BRIEF_REREAD_MS };
 }
 
 /** The sentence the owner reads, when the question is put to them with one; else null (the text of the question itself is shown). */
@@ -122,11 +212,17 @@ export function heldBackText(s: BriefStanding): string {
   const b = s.brief;
   if (b?.state === 'answered') return `the owner has already answered: #${b.answer.taskId} entry ${b.answer.seq}: "${b.answer.quote}"`;
   if (b?.state === 'not-for-owner') return `nothing for the owner to decide: ${b.reason}`;
+  if (s.gaps.includes('owner-commented')) return 'the owner commented since; it is read for again and comes back within two hours';
   if (s.gaps.includes('options')) return 'there is nothing to choose from (no options, or an item without a proposed value): find the value, or file a decision with options';
   if (b === null) return 'nobody has read for an earlier answer yet';
-  return `it must be read for again (${s.gaps.join(', ')})`;
+  return `its sentence has a flaw (${s.gaps.join(', ')})`;
 }
 
 /** What a list shows about the brief of a question. */
-export const BriefStanding = z.object({ gaps: z.array(z.string()), brief: AskBrief.nullable() });
+export const BriefStanding = z.object({
+  gaps: z.array(z.string()),
+  brief: AskBrief.nullable(),
+  /** Since when there is something to read that the last reading does not know; null when there is nothing. */
+  rereadSince: z.string().nullable().default(null),
+});
 export type BriefStanding = z.infer<typeof BriefStanding>;

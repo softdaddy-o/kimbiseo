@@ -4,7 +4,7 @@
 import type { Ability } from '@kimbiseo/contracts';
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { wantsBrief, abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -21,6 +21,8 @@ export interface Env {
   ids: IdFactory;
   /** The specification templates (core-schema 5.3b); the shipped ones when absent. */
   templates: SpecTemplates;
+  /** Checks the brief a run gives with its question; absent when questions need none (question-brief.md). */
+  briefOfRun?: (ask: Rec, brief: unknown, by: string, at: string) => Promise<{ brief: Rec } | { lacks: string[] }>;
 }
 
 export interface Reject {
@@ -877,8 +879,16 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
     return p;
   }
   const id = env.ids();
+  const { brief: given, ...asked } = spec;
+  const newAsk: Rec = { id, taskId: task.id, decision: 'run-question', ...asked, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null };
+  // A run that asks the owner writes the sentence itself: what is missing is named, so the run can add it and ask again.
+  if (!o.policy && env.briefOfRun && wantsBrief(newAsk as never)) {
+    const r = await env.briefOfRun(newAsk, given, actor, iso(now));
+    if ('lacks' in r) return reject(`ask-brief-missing:${r.lacks.join(',')}`);
+    newAsk.brief = r.brief;
+  }
   const p = plan('V9', o.policy ? 'V9:policy' : 'V9', 'running', { runId: null, nextRunAt: null }, {
-    newAsk: { id, taskId: task.id, decision: 'run-question', ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
+    newAsk,
     extra: { askId: id },
   });
   if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-stopped', { subject: String(spec.subject) }), runId: task.runId });

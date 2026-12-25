@@ -329,14 +329,28 @@ ${reportSlots.toString()}
       if (ask.brief) {
         card.appendChild(el('p', '', ask.brief.what));
         var ways = el('ul', 'kw-card-list');
-        ask.brief.options.forEach(function (o) { ways.appendChild(el('li', '', o.label + ': ' + o.effect)); });
+        ask.brief.options.forEach(function (o) { var way = el('li', '', o.label + ': ' + o.effect); if (o.limits) way.appendChild(el('div', 'kw-card-note', T('limits') + ': ' + o.limits)); ways.appendChild(way); });
+        var checks = ask.brief.checks || [];
+        if (checks.length > 0) {
+          var shows = el('ul', 'kw-card-list');
+          checks.forEach(function (c) {
+            var li = el('li', '', c.text);
+            var how = el('div', 'kw-card-note', c.page ? T('open it here') + ': ' : c.state === 'said' ? T('only the result says so') : T('not reached'));
+            if (c.page) { var a = el('a', '', c.page.name); a.href = c.page.url; how.appendChild(a); }
+            li.appendChild(how); shows.appendChild(li);
+          });
+          card.appendChild(el('strong', 'kw-card-label', T('What it must show')));
+          card.appendChild(shows);
+        }
+        card.appendChild(el('strong', 'kw-card-label', T('Options')));
         card.appendChild(ways);
         card.appendChild(el('p', '', T('Recommended') + ': ' + labelOf(ask.brief.recommend, '') + '. ' + ask.brief.recommendWhy));
       }
-      if (review) {
+      // The points above say what the result shows; its own summary and files stay with the run below.
+      if (review && !(ask.brief && ask.brief.checks && ask.brief.checks.length > 0)) {
         if (ask.summary) card.appendChild(rich(clip(ask.summary, 12))); else card.appendChild(el('p', '', T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
-      } else if (!ask.brief) {
+      } else if (!review && !ask.brief) {
         // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
         card.appendChild(el('p', '', ask.headline ? (ask.decision === 'run-question' ? ask.headline : T(ask.headline)) : ask.question));
         if (ask.conclusion) card.appendChild(el('p', 'meta', T(ask.conclusion)));
