@@ -20,6 +20,8 @@ The audit looks for work that stands still, gaps in the roadmaps and instruction
 
 The facts get a stamp, which leaves the running clock out: an age counts by its step (2 and 6 hours, 1, 3, 7 and 30 days), and a time that passes is a step too. So waiting alone becomes a change, but not in every round.
 
+One judgment reads at most 64,000 bytes of facts with the open findings on them (`auditBrief`). When there are more, whole rows are left out: grants, runs, questions and projects are taken first, then tasks at work, then finished ones. What is left out is never silent: the run is told how many, the round keeps their names (`leftOut`), `kim audit list` says it, no finding on them counts as missed, and the next span of 6 hours judges again, also without a change, and reads them first.
+
 ## Schedule
 
 | When | Who | Condition | What |
@@ -51,4 +53,4 @@ Code refuses an answer that names a check that is not a heading of the instructi
 
 ## Records
 
-Evidence artifacts of the audit's own task (`body.kind` is `audit`, made in the backlog, so nobody is asked to work on it; one that was made before #2168 stays where it is): `path` `audit-finding` with the `id` as `hash`, written only when the finding changes, and `path` `audit-round` for each judgment that ended with an answer (time, source of the instruction, stamp, summary, counts, tokens). Records of the audit before #2168 have a path that begins with `audit:`. They are history: nothing reads them.
+Evidence artifacts of the audit's own task (`body.kind` is `audit`, made in the backlog, so nobody is asked to work on it; one that was made before #2168 stays where it is): `path` `audit-finding` with the `id` as `hash`, written only when the finding changes, and `path` `audit-round` for each judgment that ended with an answer (time, source of the instruction, stamp, summary, counts, what was left out, tokens). Records of the audit before #2168 have a path that begins with `audit:`. They are history: nothing reads them.

@@ -47,6 +47,8 @@ export interface AuditRound {
   reported: number;
   opened: number;
   resolved: number;
+  /** The subjects that did not fit into what the run read (`kind:id`). Nothing was said about them, and they come first in the next judgment. */
+  leftOut?: string[];
   tokens: { input: number; cachedInput: number; output: number } | null;
 }
 
@@ -255,12 +257,50 @@ export function auditFacts(rows: AuditRows, now: string): AuditFacts {
   return { context: { now, ...facts }, subjects, told, stamp: stampOf(facts) };
 }
 
+/** What one judgment reads of the facts, in bytes of JSON with the open findings on them. The first live audit read 56,000 (54,000 tokens in all with the prompt). */
+export const AUDIT_FACTS_BYTES = 64_000;
+const LISTS: Array<[list: string, kind: AuditSubjectKind]> = [['grants', 'grant'], ['runs', 'run'], ['questions', 'question'], ['projects', 'project'], ['tasks', 'task'], ['finishedLast3Days', 'task']];
+
+/**
+ * The facts and open findings that fit into `max`. Whole rows are left out, never a part of one: first come the rows that `before` names (left out of the last judgment), then the lists in the order above.
+ * What is left out is named, so that nobody takes silence about it for a good word, and no finding on it counts as missed.
+ */
+export function auditBrief(facts: AuditFacts, open: readonly AuditFinding[], before: readonly string[], max = AUDIT_FACTS_BYTES): { facts: Row; openFindings: Row[]; leftOut: string[] } {
+  const late = new Set(before);
+  const rows = LISTS.flatMap(([list, kind]) => (facts.context[list] as Row[]).map((row) => {
+    const keys = [subjectKey(kind, String(row.id)), ...((row.milestonesNow ?? []) as Row[]).map((m) => subjectKey('milestone', String(m.id)))];
+    const findings = open.filter((f) => keys.includes(subjectKey(f.subject.kind, f.subject.id))).map((f) => ({ check: f.check, subject: f.subject, severity: f.severity, reason: f.reason }));
+    return { row, keys, findings, late: keys.some((k) => late.has(k)) };
+  }));
+  const read = new Set<Row>();
+  const openFindings: Row[] = [];
+  const leftOut: string[] = [];
+  let left = max;
+  for (const r of [...rows.filter((x) => x.late), ...rows.filter((x) => !x.late)]) {
+    const size = Buffer.byteLength(JSON.stringify([r.row, r.findings]));
+    if (size > left) {
+      leftOut.push(...r.keys);
+      continue;
+    }
+    left -= size;
+    read.add(r.row);
+    openFindings.push(...r.findings);
+  }
+  const shown = Object.fromEntries(LISTS.map(([list]) => [list, (facts.context[list] as Row[]).filter((row) => read.has(row))]));
+  return { facts: { ...facts.context, ...shown }, openFindings, leftOut };
+}
+
+/** How many of each kind, as `{task: 12, project: 1}`. */
+const kindsOf = (keys: readonly string[]): Record<string, number> => keys.reduce<Record<string, number>>((n, k) => ({ ...n, [k.split(':')[0]!]: (n[k.split(':')[0]!] ?? 0) + 1 }), {});
+
 // ---- the answer --------------------------------------------------------------------------------------------------------------
 
 /** What an answer may name (`SiteFacts.audit`). */
 export interface AuditScope {
   checks: string[];
   subjects: ReadonlyMap<string, string | null>;
+  /** The subjects the run did not read: it may not name them, and its silence says nothing about them. */
+  leftOut?: ReadonlySet<string>;
 }
 
 /** What is wrong with one `finding` action, empty when it can be recorded. */
@@ -272,7 +312,8 @@ export function findingProblems(a: Row, scope: AuditScope): string[] {
   };
   if (!scope.checks.includes(String(a.check))) out.push('check must be one of the names in `checks`');
   const subject = obj(a.subject);
-  if (!scope.subjects.has(subjectKey(String(subject.kind), String(subject.id)))) out.push('subject must be {kind, id} of something in the facts');
+  const key = subjectKey(String(subject.kind), String(subject.id));
+  if (!scope.subjects.has(key) || scope.leftOut?.has(key)) out.push('subject must be {kind, id} of something in the facts');
   if (!(AUDIT_SEVERITIES as readonly unknown[]).includes(a.severity)) out.push(`severity must be ${AUDIT_SEVERITIES.join(', ')}`);
   if (!(AUDIT_ACTORS as readonly unknown[]).includes(a.who)) out.push(`who must be ${AUDIT_ACTORS.join(', ')}`);
   line('reason', 300);
@@ -290,7 +331,7 @@ export function auditChanges(stored: readonly AuditFinding[], reported: readonly
     if (f.state === 'resolved') continue;
     const gone = !scope.checks.includes(f.check) ? 'check-removed' : !scope.subjects.has(subjectKey(f.subject.kind, f.subject.id)) ? 'subject-closed' : null;
     if (gone) out.push({ ...f, state: 'resolved', note: gone, at: now });
-    else if (reported && !said.has(f.id)) out.push(f.missed + 1 >= MISSES ? { ...f, state: 'resolved', note: 'not-reported', at: now } : { ...f, missed: f.missed + 1, at: now });
+    else if (reported && !said.has(f.id) && !scope.leftOut?.has(subjectKey(f.subject.kind, f.subject.id))) out.push(f.missed + 1 >= MISSES ? { ...f, state: 'resolved', note: 'not-reported', at: now } : { ...f, missed: f.missed + 1, at: now });
   }
   for (const [id, a] of said) {
     const old = prior.get(id);
@@ -397,25 +438,28 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
     async question(key) {
       running = key;
       // The facts of the last collection are up to half an hour old; a judgment reads new ones.
+      let open: AuditFinding[];
       try {
         await collect();
+        open = (await d.findings()).filter((f) => f.state !== 'resolved');
+        if (last === undefined) last = await d.lastRound();
       } catch (e) {
         unread = true;
         failure = { at: now().toISOString(), why: `the facts could not be read: ${(e as Error).message}` };
         throw e;
       }
       const { facts, instruction } = current!;
-      const scope: AuditScope = { checks: instruction.checks, subjects: facts.subjects };
-      const known = (await d.findings()).filter((f) => f.state !== 'resolved');
+      const brief = auditBrief(facts, open, last?.leftOut ?? []);
+      const scope: AuditScope = { checks: instruction.checks, subjects: facts.subjects, leftOut: new Set(brief.leftOut) };
       return {
         scope,
-        context: { checks: instruction.checks, instruction: instruction.text, openFindings: known.map((f) => ({ check: f.check, subject: f.subject, severity: f.severity, reason: f.reason })), facts: facts.context },
+        context: { checks: instruction.checks, instruction: instruction.text, openFindings: brief.openFindings, facts: brief.facts, ...(brief.leftOut.length > 0 ? { leftOut: kindsOf(brief.leftOut) } : {}) },
         async answer(summary, reported, tokens) {
           const at = now().toISOString();
           const changes = auditChanges(await d.findings(), reported, scope, at);
           const saved = await record(changes, facts.told);
-          // A record that could not be stored is no finding yet: without its key the round counts as one before a change, so the next span judges again.
-          const round: AuditRound = { at, source: instruction.source, key: saved.length === changes.length ? roundKey({ facts, instruction }) : '', summary, reported: reported.length, opened: saved.filter((f) => f.state === 'open' && f.firstSeenAt === f.at).length, resolved: saved.filter((f) => f.state === 'resolved').length, tokens };
+          // A record that could not be stored is no finding yet: without its key the round counts as one before a change, so the next span judges again. So does one that did not read everything.
+          const round: AuditRound = { at, source: instruction.source, key: saved.length === changes.length && brief.leftOut.length === 0 ? roundKey({ facts, instruction }) : '', summary, reported: reported.length, opened: saved.filter((f) => f.state === 'open' && f.firstSeenAt === f.at).length, resolved: saved.filter((f) => f.state === 'resolved').length, leftOut: brief.leftOut, tokens };
           last = round;
           await d.saveRound(round);
           failure = null;
@@ -428,7 +472,11 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
     // A request that no run was started for is the same request, so asking again starts no further run.
     request: () => void (requested = requested !== null && requested !== running ? requested : `audit:asked:${now().toISOString()}`),
     findings: () => d.findings(),
-    lastRound: () => d.lastRound(),
+    // A round stored before there was a cap has no `leftOut`.
+    lastRound: async () => {
+      const r = await d.lastRound();
+      return r && { ...r, leftOut: r.leftOut ?? [] };
+    },
     lastFailure: () => failure,
     instruction: async () => auditInstruction(await d.instruction()),
     async acknowledge(id, by) {

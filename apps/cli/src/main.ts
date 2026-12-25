@@ -676,6 +676,18 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     'wait-note-too-long': 'the note of a wait is at most 500 characters',
     'wake-not-owner': 'only the owner or a coordinator puts a task on the list of the owner. Tell the coordinator what the owner has to do and when, with kim chat --task <n>; do not use --for task for it, the owner would not see it',
   };
+  /** The commands to type instead of a refused wait with a note, ready to copy; empty when the reason has no such form. `rest` is the command without its note. */
+  const waitInstead = (reason: string | null, id: string, when: string, note: string, rest: string): string[] => {
+    // Single quotes hold for sh and, but for a quote inside, for PowerShell.
+    const q = (t: string): string => `'${t.replace(/'/g, `'\\''`)}'`;
+    const n = note.trim();
+    if (reason === 'wake-for-required') return ['owner', 'task'].map((who) => `${rest} --note ${q(n)} --for ${who}`);
+    // Who may not name the owner tells the coordinator, and may still let the task wait.
+    if (reason === 'wake-not-owner') return [`kim chat --task ${id} ${q(`For the owner, at ${when}: ${n}`)}`, rest];
+    return [];
+  };
+  const flags = (o: Record<string, unknown>, names: Array<[key: string, flag: string]>): string => names.map(([k, flag]) => (o[k] === true ? ` ${flag}` : typeof o[k] === 'string' ? ` ${flag} '${o[k]}'` : '')).join('');
+  const sayInstead = (lines: string[]): void => lines.forEach((l, i) => io.err(`${i === 0 ? 'type instead: ' : '              '}${l}`));
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
   type WaitOpts = { until?: string; in?: string; every?: string; note?: string; for?: string; clear?: boolean; reason?: string; json?: boolean };
   const fail = (msg: string): void => {
@@ -713,7 +725,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (o.note !== undefined && o.note.trim().length > 500) return fail('--note must be at most 500 characters');
     if (o.for !== undefined && o.for !== 'owner' && o.for !== 'task') return fail('--for is owner or task');
     if (o.for !== undefined && o.until === undefined && o.in === undefined) return fail('--for goes with a time');
-    if (o.note !== undefined && o.note.trim() !== '' && o.for === undefined) return fail('--note needs --for: owner when the owner has to act (the task is then assigned to the owner), task when it is for whoever the task is assigned to');
+    const instead = (reason: string): string[] => waitInstead(reason, taskId.replace(/^#/, ''), o.until ?? `in ${o.in}`, o.note ?? '', `kim task wait ${taskId.replace(/^#/, '')}${flags(o, [['until', '--until'], ['in', '--in']])}`);
+    if (o.note !== undefined && o.note.trim() !== '' && o.for === undefined) {
+      fail('--note needs --for: owner when the owner has to act (the task is then assigned to the owner), task when it is for whoever the task is assigned to');
+      return sayInstead(instead('wake-for-required'));
+    }
     if (o.reason !== undefined && !o.clear) return fail('--reason goes with --clear');
     if (o.reason !== undefined && (o.reason.trim() === '' || o.reason.trim().length > 500)) return fail('--reason must be 1 to 500 characters');
     const at = wakeTime(o);
@@ -752,8 +768,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           ? await b.ledger.clearWait({ commandId: newCommandId('wait'), taskId: id, actor: 'user', reason: o.reason.trim() })
           : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.for !== undefined ? { for: o.for as 'owner' | 'task' } : {}), ...(o.clear ? { clear: true } : {}) });
         if (!r.ok) {
-          const hint = o.for === 'owner' && r.reason === 'not-owner' ? WAKE_HINTS['wake-not-owner'] : WAKE_HINTS[r.reason];
-          emit(io, o.json, r, () => io.err(`refused: ${r.reason}${hint ? ` (${hint})` : ''}`));
+          const reason = o.for === 'owner' && r.reason === 'not-owner' ? 'wake-not-owner' : r.reason;
+          const lines = instead(reason);
+          emit(io, o.json, { ...r, ...(lines.length > 0 ? { typeInstead: lines } : {}) }, () => {
+            io.err(`refused: ${r.reason}${WAKE_HINTS[reason] ? ` (${WAKE_HINTS[reason]})` : ''}`);
+            sayInstead(lines);
+          });
           process.exitCode = 2;
           return;
         }
@@ -1740,7 +1760,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           return;
         }
         const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, assignTo, force: o.force ?? false, usage: u.usage, waitFor, keepGrants: o.keepGrants ?? false });
-        emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
+        const lines = r.ok ? [] : waitInstead(r.reason, formatTaskId(id).replace(/^#/, ''), o.waitFor ?? '', o.note ?? '', `kim handback ${formatTaskId(id).replace(/^#/, '')}${flags(o, [['waitFor', '--wait-for'], ['to', '--to'], ['force', '--force'], ['keepGrants', '--keep-grants'], ['usage', '--usage'], ['transcript', '--transcript']])}`);
+        emit(io, o.json, { ...r, ...(lines.length > 0 ? { typeInstead: lines } : {}) }, () => {
+          if (r.ok) return io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`);
+          io.err(refusedText(r.reason));
+          sayInstead(lines);
+        });
         if (!r.ok) process.exitCode = 2;
         else sayClaimGrants(r.grants, o.json);
       },

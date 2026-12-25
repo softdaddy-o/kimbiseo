@@ -24,7 +24,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.21.0',
+  version: '1.22.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -162,7 +162,7 @@ export const dispatcherContract = defineContract({
       res: z.object({
         enabled: z.boolean(),
         instruction: z.object({ source: z.enum(['file', 'built-in']), checks: z.array(z.string()), text: z.string() }).nullable(),
-        lastRound: z.object({ at: z.string(), summary: z.string(), reported: z.number().int(), opened: z.number().int(), resolved: z.number().int(), tokens: z.object({ input: z.number(), cachedInput: z.number(), output: z.number() }).nullable() }).nullable(),
+        lastRound: z.object({ at: z.string(), summary: z.string(), reported: z.number().int(), opened: z.number().int(), resolved: z.number().int(), tokens: z.object({ input: z.number(), cachedInput: z.number(), output: z.number() }).nullable(), /** The subjects (`kind:id`) that did not fit into what it read: it says nothing about them. */ leftOut: z.array(z.string()).default([]) }).nullable(),
         /** A judgment that failed after the last good one, as long as the server runs. */
         lastFailure: z.object({ at: z.string(), why: z.string() }).nullable(),
         findings: z.array(

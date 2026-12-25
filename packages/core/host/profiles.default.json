@@ -43,7 +43,7 @@
       "timeoutSec": 600,
       "prefer": ["claude", "codex", "gemini"],
       "requires": { "structuredOutput": ["none", "validated", "native"] },
-      "estimateTokens": 55000,
+      "estimateTokens": 62000,
       "instructions": "none",
       "context": { "tools": [], "skills": "none", "mcp": "none" },
       "startBudget": 60000

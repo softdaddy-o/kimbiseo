@@ -1,3 +1,4 @@
+import { leftOutLine } from '../src/audit-commands.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -64,7 +65,18 @@ describe('kim task wait and kim wake', () => {
     expect((await kim(h, ['wake', 'no-such-task', '--in', '1h'])).code).toBe(2);
     expect((await kim(h, ['handback', id, '--for', 'owner'])).stderr).toMatch(/--for is owner or task, and goes with --wait-for/);
     expect((await kim(h, ['handback', id, '--wait-for', '1d', '--note', 'n'])).stderr).toMatch(/refused: wake-for-required \(say who the note is for/);
+    // the refusal prints the whole command, and that command works as it stands
+    const refused = await kim(h, ['handback', id, '--wait-for', '1d', '--to', 'inherit', '--note', "it's $5"]);
+    expect(refused.stderr).toContain(`type instead: kim handback ${id} --wait-for '1d' --to 'inherit' --note 'it'\\''s $5' --for owner\n`);
+    expect(JSON.parse((await kim(h, ['handback', id, '--wait-for', '1d', '--note', 'n', '--json'])).stdout).typeInstead).toEqual([`kim handback ${id} --wait-for '1d' --note 'n' --for owner`, `kim handback ${id} --wait-for '1d' --note 'n' --for task`]);
+    const line = (await kim(h, ['wake', id, '--in', '1h', '--note', 'look again'])).stderr.split('\n').find((l) => l.endsWith('--for task'))!.trim();
+    expect(line).toBe(`kim task wait ${id} --in '1h' --note 'look again' --for task`);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
+    expect((await kim(h, ['task', 'wait', id, '--in', '1h', '--note', 'look again', '--for', 'task'])).code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('waiting');
+  });
+  it('the line about what an audit did not read names the kinds', () => {
+    expect(leftOutLine(['task:1', 'task:2', 'project:p'])).toContain('NOT looked at in that judgment, because the facts were too many: 2 tasks, 1 project.');
   });
 });
 

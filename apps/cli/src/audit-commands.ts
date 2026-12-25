@@ -14,6 +14,13 @@ export interface AuditCommandDeps {
 
 const RANK = { critical: 0, warning: 1, info: 2 } as const;
 
+/** Says what the last judgment did not read, so that no finding on it is not taken for a good word. */
+export function leftOutLine(keys: readonly string[]): string {
+  const n = new Map<string, number>();
+  for (const k of keys) n.set(k.split(':')[0]!, (n.get(k.split(':')[0]!) ?? 0) + 1);
+  return `NOT looked at in that judgment, because the facts were too many: ${[...n].map(([kind, c]) => `${c} ${kind}${c === 1 ? '' : 's'}`).join(', ')}. No finding on them does not mean that they are fine; the next judgment reads them first (--json names them)`;
+}
+
 /** `kim audit`: what the audit found, the text it works by, and a judgment on request (docs/architecture/audit-persona.md). */
 export function registerAuditCommands(program: Command, d: AuditCommandDeps): void {
   const { io, emit } = d;
@@ -38,6 +45,7 @@ export function registerAuditCommands(program: Command, d: AuditCommandDeps): vo
           if (rows.length === 0) io.out('no open findings');
           const r = a.lastRound;
           io.out(r ? `last judgment ${r.at}: ${r.reported} reported, ${r.opened} new, ${r.resolved} resolved${r.tokens ? `; tokens ${r.tokens.input} in (${r.tokens.cachedInput} cached), ${r.tokens.output} out` : ''}` : 'no judgment yet');
+          if (r && r.leftOut.length > 0) io.out(leftOutLine(r.leftOut));
           if (a.lastFailure) io.out(`a later judgment failed ${a.lastFailure.at}: ${a.lastFailure.why.slice(0, 300)}`);
         });
       }, { ...(o.json ? { json: true } : {}) }),

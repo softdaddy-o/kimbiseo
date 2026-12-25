@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIT_JUDGE_EVERY_MS, auditChanges, auditFacts, auditInstruction, auditSchedule, createAudit, findingProblems, validateSiteActions } from '@kimbiseo/dispatcher';
+import { AUDIT_FACTS_BYTES, AUDIT_JUDGE_EVERY_MS, auditBrief, auditChanges, auditFacts, auditInstruction, auditSchedule, createAudit, findingProblems, validateSiteActions } from '@kimbiseo/dispatcher';
 import type { AuditAdapter, AuditFinding, AuditRound, AuditRows } from '@kimbiseo/dispatcher';
 
 const T0 = Date.parse('2030-01-10T00:00:00.000Z');
@@ -234,6 +234,49 @@ describe('the rounds of the audit', () => {
     w.nowMs += AUDIT_JUDGE_EVERY_MS; // nothing changed, and nobody asked
     expect(await judge([finding()])).not.toBeNull();
     expect([w.saved.length, w.told.length]).toEqual([1, 1]);
+  });
+
+  it('what does not fit is left out by whole rows, said, not counted as missed, refused in the answer, and read first in the next judgment', async () => {
+    const { w, audit, judge } = world();
+    const many = Array.from({ length: 400 }, (_, i) => task({ id: i + 1, title: `Task ${i + 1} ${'x'.repeat(80)}` }));
+    w.rows = { ...w.rows, tasks: many.slice(0, 5) };
+    await audit.collect();
+    await judge(many.slice(0, 5).map((t) => finding({ subject: { kind: 'task', id: String(t.id) } })));
+    expect(w.rounds.at(-1)).toMatchObject({ leftOut: [] });
+    delete w.rounds.at(-1)!.leftOut; // as a round before the cap was stored
+    expect(await audit.lastRound()).toMatchObject({ leftOut: [] });
+    w.rows = { ...w.rows, tasks: many };
+    const asked: Array<{ left: Set<string>; read: string[] }> = [];
+    for (let i = 0; i < 3; i++) {
+      w.nowMs += AUDIT_JUDGE_EVERY_MS; // nothing changes after the first of these: what was left out is the reason to judge again
+      await audit.collect();
+      const q = (await audit.question((await audit.due(() => 0))!));
+      const ctx = q.context as unknown as { facts: Facts; openFindings: Array<{ subject: { id: string } }>; leftOut: Record<string, number> };
+      const read = ctx.facts.tasks.map((t) => String(t.id));
+      const left = q.scope.leftOut as Set<string>;
+      expect(Buffer.byteLength(JSON.stringify([ctx.facts.tasks, ctx.openFindings]))).toBeLessThan(AUDIT_FACTS_BYTES + 1000);
+      expect(ctx.leftOut).toEqual({ task: 400 - read.length });
+      expect(ctx.openFindings.every((f) => read.includes(f.subject.id))).toBe(true);
+      expect(findingProblems(finding({ subject: { kind: 'task', id: [...left][0]!.slice(5) } }), q.scope).join()).toContain('subject must be');
+      const before = await audit.findings();
+      await q.answer('nothing', [], null);
+      for (const f of await audit.findings()) {
+        const old = before.find((x) => x.id === f.id)!;
+        if (left.has(`task:${f.subject.id}`)) expect(f).toEqual(old);
+        else if (old.state === 'open') expect(f.missed + (f.state === 'resolved' ? 1 : 0)).toBe(old.missed + 1);
+      }
+      expect(w.rounds.at(-1)!.leftOut).toEqual([...left]);
+      asked.push({ left, read });
+    }
+    expect([...asked[0]!.left].filter((k) => !asked[1]!.read.includes(k.slice(5)) && !asked[2]!.read.includes(k.slice(5)))).toEqual([]);
+  });
+
+  it('grants and questions are read before tasks, and a project is left out together with its milestones and their findings', () => {
+    const f = factsOf({ tasks: [task()], projects: [{ id: 'p', title: 'P', status: 'active' }], milestones: [{ id: 'p/M1', projectId: 'p', order: 1, status: 'active' }], leases: [{ id: 'l', state: 'granted', resourceId: 'pc', holder: 'h', grantedAt: ago(1) }] });
+    const open = [{ check: 'Still', subject: { kind: 'milestone', id: 'p/M1' }, severity: 'info', reason: 'x' }] as unknown as AuditFinding[];
+    const one = Buffer.byteLength(JSON.stringify([f.context.grants[0], []]));
+    expect(auditBrief(f as never, open, [], one)).toMatchObject({ facts: { grants: [{ id: 'l' }], projects: [], tasks: [] }, openFindings: [], leftOut: ['project:p', 'milestone:p/M1', 'task:7'] });
+    expect(auditBrief(f as never, open, ['task:7'], 10_000)).toMatchObject({ openFindings: [{ subject: { id: 'p/M1' } }], leftOut: [] });
   });
 
   it('a request is judged at once, one time; two runs that failed end the tries of a span or a request', async () => {
