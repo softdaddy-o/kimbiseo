@@ -2723,8 +2723,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const commandId = [req.commandId, ...(req.text === undefined ? [] : [createHash('sha256').update(JSON.stringify([req.choice ?? null, req.acceptRecommended === true, req.text])).digest('hex').slice(0, 16)])].join(':');
       // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
       const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
-      if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
       const ask = await storage.transaction((tx) => tx.get('asks', id));
+      const chosen = (a: unknown): Rec => (typeof (a as Rec | null)?.choice === 'string' && ask?.kind !== 'spec_gap' ? { choice: (a as Rec).choice } : {});
+      if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered', ...chosen(ask?.answer) } as never;
       // The answer counts whatever was said since the sentence was written; what the owner did not see comes back with it (question-brief.md).
       const since = !ask || !briefsOn ? [] : await storage.transaction((tx) => briefs.sinceOf(tx, askView(ask) as unknown as AskView, req.seenAt ?? null));
       const unseen = since.length > 0 ? { since } : {};
@@ -2761,7 +2762,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
       if (!task) return rej('no-such-task') as never;
       const r = await transitionCore({ commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
-      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered', ...unseen } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
+      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered', ...chosen(answer), ...unseen } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
     },
 
     async openNotice(req) {

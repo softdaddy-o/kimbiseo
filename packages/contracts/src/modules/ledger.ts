@@ -491,7 +491,7 @@ export const AnswerTodoReq = z.object({
   /** When the sentence the caller answers from was written (`brief.at`); what was said since then comes back in `since`. The answer counts either way. */
   seenAt: ts.optional(),
 });
-export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string(), /** Comments of coordinators the caller did not see when answering (question-brief.md). */ since: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })).optional() }), Rejected]);
+export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string(), /** The option that was recorded; with `acceptRecommended` the caller did not name it. */ choice: z.string().optional(), /** Comments of coordinators the caller did not see when answering (question-brief.md). */ since: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })).optional() }), Rejected]);
 /** AI-6 N1: opens a `notice` for a task. A repeat of the key (any status) answers `outcome: 'exists'` with the same ask and writes nothing. */
 export const OpenNoticeReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), key: z.string().min(1).max(200), text: z.string().min(1).max(4000), assignee: z.string().optional() });
 export const OpenNoticeRes = z.union([z.object({ ok: z.literal(true), askId: z.string(), outcome: z.enum(['opened', 'exists']) }), Rejected]);

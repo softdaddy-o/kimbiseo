@@ -8,7 +8,7 @@ Setting: `owner-questions.json` in the config folder. Missing, unreadable or `br
 |---|---|---|
 | `briefs` | `off` | `on`: the rules of this page hold |
 | `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
-| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label (the text between it and the passage before it on the line, else the line above) holds one of `verbatimWords`, with one of `ownerNames` in the label or in the three lines above |
+| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label (the text between it and the quotation before it: on its own line, else the line above when that ends with a colon) holds one of `verbatimWords`, with one of `ownerNames` in the label or in the three lines above |
 | `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
 | `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
 
@@ -28,7 +28,7 @@ One nullable column, `asks.brief` (ledger schema 21). The types and the judge ar
 | `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words |
 | `reason` (`not-for-owner`) | one line, up to 300 | why nothing is left to decide |
 | `searched` (always) | list of `taskId`, `upTo` | the threads that were read, each up to its last comment of the owner or a coordinator |
-| `source`, `by`, `at` (always) | `source` as the reading gave it (left out by a person: the one of now); `by`, `at` by code | the revision the brief was written from, who wrote it, when |
+| `source`, `by`, `at` (always) | `source` as the reading gave it (left out by a person: the one of now; null for the question of a run: only comments have it read for again); `by`, `at` by code | the revision the brief was written from, who wrote it, when |
 
 Who sees a question is derived on every read and never stored: `briefGaps` is empty, the owner; else `person:coordinator`. A question that names an actor (`assignee`), a stop of the installation's policy (subject `policy:...`, it has no options to explain) and something the owner does by hand (`user_action`) have no gap. A filed decision ([decision-requests.md](decision-requests.md)) is not in `asks`; it has these fields already.
 

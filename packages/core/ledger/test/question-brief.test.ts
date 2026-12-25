@@ -283,7 +283,7 @@ describe('what a new comment does (2198)', () => {
     expect(i!.input).toMatchObject({ options: expect.arrayContaining([{ id: 'changes', recommended: true }, { id: 'approve', recommended: false }]) });
     expect((await h.c.asks({ status: 'open', audience: 'owner' }))[0]).toMatchObject({ recommend: 'changes', rereadSince: null });
     await say(h, a.id, 'news', 'coordinator:c1');
-    await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', acceptRecommended: true, text: 'fix the open point' }));
+    await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', acceptRecommended: true, text: 'fix the open point' })).then((r) => expect(r).toMatchObject({ choice: 'changes' }));
     expect((await h.c.asks({ taskId: a.id }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'changes' } });
   });
 

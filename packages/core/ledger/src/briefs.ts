@@ -100,7 +100,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     const first = (of: (e: Rec) => boolean): string | null => { const e = fresh.find(of); return e ? String(e.at) : null; };
     const source = await sourceOf(tx, ask);
     // A milestone keeps no time of its last change; the time of the reading stands for it.
-    const changed = source !== null && source.key !== brief.source ? [source.at, brief.at].sort()[1]! : null;
+    const changed = source !== null && brief.source !== null && source.key !== brief.source ? [source.at, brief.at].sort()[1]! : null;
     const said = first((e) => byOf(e) === 'coordinator');
     return {
       owner: first((e) => byOf(e) === 'owner'),
@@ -219,7 +219,8 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     const { near, all } = await threadsOf(tx, ask);
     const missed = unsearched(parsed.data.searched, lastOf(all, await ownComments(tx, all)).filter((r) => near.includes(r.taskId) || r.upTo > 0));
     const lacks = [...briefFlaws(ask, parsed.data, d.settings), ...missed.map((id) => `searched #${id}`)];
-    return lacks.length > 0 ? { lacks } : { brief: { ...parsed.data, source: (await sourceOf(tx, ask))?.key ?? null, by, at } as AskBrief };
+    // Opening the question changes the task itself, so its revision says nothing here: only comments have this one read for again.
+    return lacks.length > 0 ? { lacks } : { brief: { ...parsed.data, source: null, by, at } as AskBrief };
   }
 
   return { standingOf, sinceOf, due, read, write, ofRun };

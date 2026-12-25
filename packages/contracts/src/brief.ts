@@ -87,31 +87,41 @@ export type OwnerQuestions = z.infer<typeof OwnerQuestions>;
 export type BriefWords = Pick<OwnerQuestions, 'limitWords' | 'allMetWords'>;
 
 const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim();
-const QUOTED = /(?:^|[\s([:,.-])(?:"([^"]+)"|\u201C([^\u201D]+)\u201D|\u300C([^\u300D]+)\u300D)/g;
+const CLOSES: Record<string, string> = { '"': '"', '\u201C': '\u201D', '\u300C': '\u300D' };
+const QUOTE_MARK = /["\u201C\u201D\u300C\u300D]/;
+/** The quoted passages and the blocks of `>` lines of a text, in order. A mark inside a word (5", a missing space) opens nothing. */
+function passagesOf(text: string): Array<{ start: number; end: number; words: string }> {
+  const out: Array<{ start: number; end: number; words: string }> = [];
+  const blocks = [...text.matchAll(/(^|\n)((?:[ \t]*>[^\n]*(?:\n|$))+)/g)].map((m) => ({ start: m.index + m[1]!.length, end: m.index + m[0].length, words: m[2]!.replace(/^[ \t]*>[ \t]?/gm, '') }));
+  for (let i = 0; i < text.length; i++) {
+    const block = blocks.find((x) => x.start === i);
+    const close = CLOSES[text[i]!];
+    const until = block || close === undefined || (i > 0 && !/[\s([:,.*_`-]/.test(text[i - 1]!)) ? -1 : text.indexOf(close, i + 1);
+    if (block) out.push(block);
+    else if (until > i + 1) out.push({ start: i, end: until + 1, words: text.slice(i + 1, until) });
+    else continue;
+    i = out.at(-1)!.end - 1;
+  }
+  return out;
+}
 /**
- * The words of the owner that a coordinator recorded word for word in an entry: a quoted passage or a block of `>` lines whose label (the text before it on its line, else the line above it) says it is
- * a record, with the owner named there or in the three lines above. Everything else in the entry is the coordinator's own text, a question quoted for the owner too. Pure.
+ * The words of the owner that a coordinator recorded word for word in an entry: a quoted passage or a block of `>` lines with a label that says it is a record, and the owner named there or in the three
+ * lines above. A label is the text between the passage and the quotation before it: what is on the passage's own line, else the line above when that ends with a colon. So one label counts for one passage,
+ * and everything else in the entry is the coordinator's own text, a question quoted for the owner too. Pure.
  */
 export function recordedWords(text: string, w: Pick<OwnerQuestions, 'ownerNames' | 'verbatimWords'>): string[] {
   const has = (s: string, words: readonly string[]): boolean => words.some((x) => s.toLowerCase().includes(x.toLowerCase()));
-  /** `from`: where the passage before it ends. A second passage on a line needs its own label: the first one's does not make the coordinator's next quotation a record. */
-  const labelled = (before: string, from = 0): boolean => {
-    const lines = before.split(/\r?\n/);
-    const line = lines.pop() as string;
-    const second = from > before.length - line.length;
-    const own = second ? before.slice(from) : line;
-    const label = second || own.trim() !== '' ? own : (lines.reverse().find((l) => l.trim() !== '' && !/^\s*>/.test(l)) ?? '');
-    return has(label, w.verbatimWords) && has(before.split(/\r?\n/).filter((l) => l.trim() !== '' && !/^\s*>/.test(l)).slice(-4).join('\n'), w.ownerNames);
-  };
-  const out: string[] = [];
-  let end = 0;
-  for (const m of text.matchAll(QUOTED)) {
-    const open = m.index + m[0].search(/["\u201C\u300C]/);
-    if (labelled(text.slice(0, open), end)) out.push((m[1] ?? m[2] ?? m[3]) as string);
-    end = m.index + m[0].length;
-  }
-  for (const m of text.matchAll(/(?:^|\n)((?:[ \t]*>[^\n]*(?:\n|$))+)/g)) if (labelled(text.slice(0, m.index))) out.push((m[1] as string).replace(/^[ \t]*>[ \t]?/gm, ''));
-  return out;
+  const bare = (s: string): string => s.replace(/[*_`]/g, '').trim();
+  let from = 0;
+  return passagesOf(text).flatMap(({ start, end, words }) => {
+    const between = text.slice(from, start).split(QUOTE_MARK).at(-1)!.split(/\r?\n/);
+    from = end;
+    const own = bare(between.pop()!);
+    const above = bare(between.reverse().find((l) => l.trim() !== '') ?? '');
+    const label = own !== '' ? own : above.endsWith(':') ? above : '';
+    const near = text.slice(0, start).split(/\r?\n/).filter((l) => l.trim() !== '' && !/^\s*>/.test(l)).slice(-4).join('\n');
+    return has(label, w.verbatimWords) && has(near, w.ownerNames) ? [words] : [];
+  });
 }
 /** Whether `quote` is in one of these passages, spaces and line breaks aside. */
 export const holdsQuote = (passages: readonly string[], quote: string): boolean => passages.some((p) => squeeze(p).includes(squeeze(quote)));

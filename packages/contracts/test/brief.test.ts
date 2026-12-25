@@ -75,6 +75,11 @@ describe('briefGaps', () => {
     expect(recordedWords('Verbatim (the owner): "do it". I suggest "close it now"', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner): "do it", "close it now"', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner): "do it", then verbatim: "today"', w)).toEqual(['do it', 'today']);
+    expect(recordedWords('Verbatim (the owner):\n> do it\n\n"close it now" is my proposal', w)).toEqual(['do it\n']);
+    expect(recordedWords('Verbatim (the owner): "do it"\n"close it now" is my proposal', w)).toEqual(['do it']);
+    expect(recordedWords('Verbatim (the owner) **"do it"**. I suggest "close it now"', w)).toEqual(['do it']);
+    expect(recordedWords('Verbatim (the owner)"do it". I suggest "close it now"', w)).toEqual([]);
+    expect(recordedWords('Verbatim (the owner): do it now\n\n"close it now" is my proposal', w)).toEqual([]);
   });
 
   it('gives pages a person can open; a feed stands for its site', () => {

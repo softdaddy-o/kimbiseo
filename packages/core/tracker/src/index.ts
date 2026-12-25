@@ -425,7 +425,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
   /** The current-state projection of a task for an external tracker: the mapped state value and the summary comment. */
   async function projectState(link: Pick<LinkRow, 'tracker'>, task: TaskView, _caps: unknown): Promise<{ mapped: string | null; summary: string }> {
     const plugin = pluginFor(link.tracker);
-    const asks = await ledger.asks({ taskId: task.id, status: 'open' });
+    const asks = await ledger.asks({ taskId: task.id, status: 'open', audience: 'owner' }); // not one that a coordinator still reads for (question-brief.md)
     const waits = task.state === 'waiting' ? await ledger.waits({ taskId: task.id, open: true }) : [];
     const ask = asks[0];
     const wait = waits[0];

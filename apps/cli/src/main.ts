@@ -1940,7 +1940,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             ...(o.text !== undefined ? { text: o.text } : {}),
           });
           emit(io, o.json, r, () => {
-            if (r.ok) io.out(`answered ${itemId}${r.taskId !== null ? `: task ${formatTaskId(r.taskId)} is now ${r.state}` : ` (${r.outcome})`}`);
+            if (r.ok) io.out(`answered ${itemId}${r.choice !== undefined ? ` with ${r.choice}` : ''}${r.taskId !== null ? `: task ${formatTaskId(r.taskId)} is now ${r.state}` : ` (${r.outcome})`}`);
             if (r.ok) for (const s of r.since ?? []) io.out(`  written after the question: ${formatTaskId(s.taskId)} entry ${s.seq}: ${s.text}`);
             else io.err(`refused: ${r.reason}`);
           });
