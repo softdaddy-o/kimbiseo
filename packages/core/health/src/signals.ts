@@ -18,6 +18,8 @@ export interface HealthInputs {
   unplaced?: Array<{ taskId: string; project: string | null; why: string }> | null;
   /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
   inbox?: Array<{ entryId: string; since: string }> | null;
+  /** The questions that are with a coordinator, not with the owner (question-brief.md): `toRead` ones wait for a reading, the others for the coordinator. `null`: not read. */
+  heldBackQuestions?: Array<{ askId: string; taskId: string | null; toRead: boolean; since: string }> | null;
   /** Active or dependency-ready next milestones with no non-done tasks. */
   milestoneIdle?: Array<{ milestoneId: string; projectId: string; status: 'active' | 'next'; taskCount: number }> | null;
   /** The change-authorship rollout (`ledger.changeAuthorship`, last 7 days); `null`: not read. */
@@ -211,6 +213,30 @@ export const SIGNALS: SignalDef[] = [
       if (i.inbox.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.inbox].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
       return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((e) => ({ note: `inbox entry ${e.entryId}` })) };
+    },
+  },
+  {
+    // A question that is held back must not be forgotten: one nobody could read for (limit 2 hours), or one a coordinator has not settled within a day. Yellow at most: it never goes to the owner.
+    id: 'ledger.held_back_questions',
+    module: 'ledger',
+    unit: 'h',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 2, red: 24 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => {
+      if (!i.heldBackQuestions) return NOT_MEASURED('the questions were not read');
+      const hours = (q: { since: string }): number => ageSec(i.now, q.since) / 3600;
+      const unread = i.heldBackQuestions.filter((q) => q.toRead).sort((a, b) => hours(b) - hours(a));
+      const late = i.heldBackQuestions.filter((q) => !q.toRead && hours(q) > 24);
+      const where = (q: { askId: string; taskId: string | null }): string => `question ${q.askId}${q.taskId === null ? '' : ` of task ${q.taskId}`}`;
+      return {
+        value: unread.length > 0 ? hours(unread[0]!) : 0,
+        reasons: top([...unread.map((q) => ({ note: `${where(q)} waits to be read for: kim todo brief ${q.askId}` })), ...late.map((q) => ({ note: `${where(q)} waits for a coordinator for more than a day: kim todo --actor person:coordinator` }))]),
+        ...(late.length > 0 ? { floor: 'yellow' as const } : {}),
+      };
     },
   },
   {

@@ -80,7 +80,7 @@ const ask = (id: string, over: Partial<AskView> = {}): AskView => ({
   answeredBy: null,
   fromWait: null,
   ...over,
-});
+}) as AskView;
 
 /** A ledger that keeps what the loop writes and lets the test add replies and questions while the loop runs. */
 function stub() {

@@ -26,10 +26,10 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
+async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; questionBriefs?: 'on' } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
-  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), ...(o.questionBriefs ? { questionBriefs: o.questionBriefs } : {}) });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(ledgerContract, ledger.handlers);
   const c = client(ledgerContract, t);
@@ -88,7 +88,7 @@ describe('SP1b: a milestone draft by the spec site', () => {
     expect(calls.map((x) => x.site)).toEqual(['spec']);
     const asks = await gaps(w.c);
     expect(asks).toHaveLength(1);
-    expect(asks[0]!.items!.map((x) => x.path)).toEqual(['budget', 'exceptions.other', 'scope.forbid', 'approve']);
+    expect(asks[0]!.items!.map((x) => x.path)).toEqual(['exceptions.other', 'scope.forbid', 'approve']);
     // Nobody is asked again, and the engine is not asked again while the question is open.
     await w.round();
     await w.round();
@@ -292,3 +292,42 @@ describe('SP1b review B1: J1 is given the open milestones and can only name one 
   });
 });
 
+
+describe('J5: reading for a question before the owner is asked (question-brief.md)', () => {
+  const drafted = (i: JudgmentInput): Step | null => (i.site === 'spec' ? { actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec: full }] } : null);
+  const question = (i: JudgmentInput) => i.bundle.context as unknown as { question: { askId: string; options: string[] }; searched: Array<{ taskId: string; upTo: number }>; comments: Array<{ taskId: string; seq: number; text: string }> };
+  const owners = async (w: Awaited<ReturnType<typeof world>>) => (await w.c.todo({ actor: 'person:owner' })).filter((x) => x.origin.source === 'ask');
+  const ready = (searched: unknown) => ({ state: 'ready', what: 'Shall the retry work start with these limits?', options: [{ id: 'accept-recommended', label: 'Start', effect: 'The milestone is approved and its tasks begin.' }], recommend: 'accept-recommended', recommendWhy: 'The goal and the check are written.', searched });
+
+  it('a new question is read for in the next round, and only then the owner has it, with the sentence', async () => {
+    const { engine, calls } = engineOf((i) => drafted(i) ?? { actions: [{ op: 'brief', askId: question(i).question.askId, brief: ready(question(i).searched) }] });
+    const w = await withMilestone(engine, { questionBriefs: 'on' });
+    await w.round();
+    expect(await owners(w)).toEqual([]);
+    await w.round();
+    expect(calls.map((x) => x.site)).toEqual(['spec', 'brief']);
+    expect((await owners(w))[0]!.brief).toMatchObject({ gaps: [], brief: { state: 'ready', by: 'judgment' } });
+    await w.round();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('an answer the owner gave on a task of the milestone is found: the owner is not asked', async () => {
+    const { engine } = engineOf((i) => drafted(i) ?? (() => { const q = question(i); const e = q.comments[0]!; return { actions: [{ op: 'brief', askId: q.question.askId, brief: { state: 'answered', answer: { taskId: e.taskId, seq: e.seq, quote: 'Not now.' }, searched: q.searched } }] }; })());
+    const w = await withMilestone(engine, { questionBriefs: 'on' });
+    const made = (await w.c.create({ commandId: 't', title: 'retry', project: 'alpha', actor: 'user', ack: 'user', state: 'backlog', blockedBy: [], origin: 'local', lane: 'normal', milestone: 'm1' } as never)) as unknown as { ok: true; id: string };
+    await w.c.addThread({ commandId: 'say', taskId: made.id, by: 'user', kind: 'comment', text: 'Not now. Later.' } as never);
+    for (let n = 0; n < 5; n++) await w.round();
+    expect(await owners(w)).toEqual([]);
+    expect((await gaps(w.c))[0]!.brief).toMatchObject({ state: 'answered', answer: { quote: 'Not now.' } });
+  });
+
+  it('a reply that leaves out `searched` is refused, and after its attempts the question stays with the coordinator', async () => {
+    const { engine, calls } = engineOf((i) => drafted(i) ?? { actions: [{ op: 'brief', askId: question(i).question.askId, brief: { ...ready([]), searched: undefined } }] });
+    const w = await withMilestone(engine, { questionBriefs: 'on', maxAttempts: 2 });
+    for (let n = 0; n < 12; n++) { await w.round(); w.advance(3_600_000); }
+    expect(await owners(w)).toEqual([]);
+    expect((await gaps(w.c))[0]).toMatchObject({ status: 'open', brief: null });
+    // Two attempts, each with one repair of the reply; then nothing more, however long it waits.
+    expect(calls.filter((x) => x.site === 'brief')).toHaveLength(4);
+  });
+});

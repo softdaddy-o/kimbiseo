@@ -151,6 +151,8 @@ export const ledgerSchema: CollectionSchema[] = [
       defaultOption: { type: 'string', nullable: true },
       // AI-6: the key of a `notice`. A key is spent once any question of the task carries it (unique with the task; a null never collides).
       noticeKey: { type: 'string', nullable: true },
+      // What the last reading for the question found (question-brief.md); null: nobody has read for it. Who sees the question is derived from it.
+      brief: { type: 'json', nullable: true },
     },
     indexes: [['taskId']],
     unique: [['taskId', 'noticeKey']],
@@ -663,6 +665,8 @@ export const JudgmentOps = {
   // J4 (SP1b): a model drafts the specification of a milestone, and proposes a split. Code gates the draft and asks the person.
   draft: z.object({ op: z.literal('draft'), ownerKind: z.literal('milestone'), ownerId: z.string().min(1), expectSpecRev: z.number().int().min(0), spec: z.record(z.string(), z.unknown()), recommend: z.record(z.string(), z.unknown()).default({}) }),
   'propose-split': z.object({ op: z.literal('propose-split'), ownerKind: z.literal('milestone'), ownerId: z.string().min(1), reason: z.string().min(1), parts: z.array(z.object({ title: z.string().min(1), goal: z.string().min(1) })).min(2).max(8) }),
+  // J5 (question-brief.md): what the reading for an open question found. The ledger checks the threads read, the sentence and the quote.
+  brief: z.object({ op: z.literal('brief'), askId: z.string().min(1), brief: z.record(z.string(), z.unknown()) }),
   assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
 } as const;
 

@@ -3,6 +3,7 @@ import { formatTaskId } from './task-id.js';
 import { ActorRef, actorMatches, kindOf } from './actors.js';
 import { RequestOp } from './request.js';
 import type { AskView } from './modules/ledger.js';
+import { BriefStanding } from './brief.js';
 
 /**
  * Action items (docs/architecture/action-items.md): what an actor must do, as one derived read model. Nothing here is stored and nothing reads
@@ -76,6 +77,9 @@ export const ALL_ACTORS = 'all';
 
 /** The owners of the installation. Until a setting says otherwise, the owner is one person. */
 export const DEFAULT_OWNERS: readonly ActorRef[] = ['person:owner'];
+
+/** Who gets a question the owner is not asked yet (question-brief.md): the coordinators, as one actor. It is only read; a coordinator answers for the owner as before. */
+export const COORDINATOR_ACTOR: ActorRef = 'person:coordinator';
 
 /** One list of actors in the settings: valid references, never empty, at most as many as an assignee set (a list that is absent means the default). */
 const ActorRefList = z.array(ActorRef).min(1).max(8);
@@ -155,6 +159,8 @@ export const ActionItem = z.object({
   reversible: z.boolean().default(true),
   /** The project of the task (or of the milestone) the item belongs to; null when it has none (AI-6a). */
   projectId: z.string().nullable().default(null),
+  /** What the last reading for this question found and why it is not put to the owner now (`gaps`; empty: it is); null for an item that needs no reading, or when the setting is off. */
+  brief: BriefStanding.nullable().default(null),
 });
 export type ActionItem = z.infer<typeof ActionItem>;
 
@@ -168,6 +174,8 @@ export interface TodoInput {
   /** `settings.actors` of each project by project id (AI-6a). An item resolves its actors through the project of its task, or of its milestone; none given means `settings`. */
   projectSettings?: Readonly<Record<string, ActorSettings>>;
   asks?: readonly AskView[];
+  /** By question id, when questions are held back until they were read for (question-brief.md). A question with a gap is an item of `COORDINATOR_ACTOR`, not of the owners. */
+  standings?: Readonly<Record<string, BriefStanding>>;
   submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
   /** Tasks that are `ready` or `running` with their effective assignees (AI-6c). The `work` items come from these; a task whose assignees are all autonomous gives none. */
   works?: ReadonlyArray<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }>;
@@ -202,7 +210,8 @@ export function todoOf(input: TodoInput): ActionItem[] {
       const kind = actionKindOfAsk(a.kind);
       const own = a.ownerKind === 'milestone' && a.ownerId !== null;
       const projectId = own ? (ms.get(a.ownerId as string)?.projectId ?? null) : a.taskId ? (projectOfTask.get(a.taskId) ?? null) : null;
-      const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : actorsOf({ audience: 'owner' }, settingsOf(projectId));
+      const brief = input.standings?.[a.id] ?? null;
+      const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : brief !== null && brief.gaps.length > 0 ? [COORDINATOR_ACTOR] : actorsOf({ audience: 'owner' }, settingsOf(projectId));
       if (kind === null || !mine(actors)) continue;
       asks.push({
         id: `ask:${a.id}`,
@@ -220,6 +229,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         defaultOption: a.defaultOption ?? null,
         reversible: a.reversible !== false,
         projectId,
+        brief,
       });
     }
     asks.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -247,7 +257,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
           onDue: null,
           defaultOption: null,
           reversible: true,
-          projectId: projectOfTask.get(s.taskId) ?? null,
+          projectId: projectOfTask.get(s.taskId) ?? null, brief: null,
           };
         })
         .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
@@ -275,7 +285,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         onDue: null,
         defaultOption: null,
         reversible: true,
-        projectId: projectOfTask.get(w.taskId) ?? null,
+        projectId: projectOfTask.get(w.taskId) ?? null, brief: null,
       });
     }
     rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -303,7 +313,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         onDue: null,
         defaultOption: null,
         reversible: true,
-        projectId,
+        projectId, brief: null,
       });
     }
     rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -331,7 +341,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         onDue: null,
         defaultOption: null,
         reversible: d.reversible,
-        projectId,
+        projectId, brief: null,
       });
     }
     rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));

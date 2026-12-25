@@ -55,9 +55,9 @@ describe('the specification on the real database', () => {
     const asks = (await c.asks({ status: 'open' })).filter((a) => a.kind === 'spec_gap');
     expect(asks).toHaveLength(1);
     expect(asks[0]).toMatchObject({ taskId: null, ownerKind: 'milestone', ownerId: 'm1' });
-    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['budget', 'exceptions.other', 'scope.forbid', 'approve']);
+    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['exceptions.other', 'scope.forbid', 'approve']);
     expect(await c.specDrafts({ limit: 5 })).toEqual([]);
     expect(await c.answerSpecGap({ commandId: 'a', askId: asks[0]!.id, answer: { choice: 'accept-recommended' }, actor: 'user' })).toMatchObject({ ok: true, specState: 'approved' });
-    expect((await c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ specState: 'approved', spec: { budget: { maxTurns: 30, maxMinutes: 120 }, basis: { budget: { source: 'user' } } } });
+    expect((await c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ specState: 'approved', spec: { budget: { maxTurns: 30, maxMinutes: 120 }, basis: { 'scope.forbid': { source: 'user' } } } });
   });
 });

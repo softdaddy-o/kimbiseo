@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
-import { actionKindOfAsk, formatTaskId, isHumanActor } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor, readySentence } from '@kimbiseo/contracts';
 
 /** The stop-gap's own send-only channel shape (the `channel` slot of 6.3 replaces it; see docs/architecture/notify-migration.md). */
 export interface ChannelMessage {
@@ -139,7 +139,9 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
   return {
     async poll() {
       let state = readState(stateFile);
-      const openAsks = (await ledger.asks({ status: 'open', limit: 200 })).filter((a) => a.taskId !== null);
+      const every = (await ledger.asks({ status: 'open', limit: 1000 })).filter((a) => a.taskId !== null);
+      // Only what the owner is asked is told; a question that was told, is read for again and comes back is not told twice (`every` keeps its key).
+      const openAsks = (await ledger.asks({ status: 'open', limit: 200, audience: 'owner' })).filter((a) => a.taskId !== null);
       if (!state) {
         // The first poll tells nothing old: it remembers where the log ends and which questions are open, and says how many wait.
         state = { version: 1, afterSeq: await maxSeq(), told: openAsks.map((a) => a.id) };
@@ -163,7 +165,7 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
         if (told.has(key)) continue;
         const head = actionKindOfAsk(a.kind) === 'review' ? t('Result waiting for your review') : t('A question for you');
         const name = await title(a.taskId as string);
-        todo.push({ key, message: { title: `${head}: ${name}`, body: (actionKindOfAsk(a.kind) === 'review' ? t('Open it to finish it as is or give feedback.') : a.question) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
+        todo.push({ key, message: { title: `${head}: ${name}`, body: (actionKindOfAsk(a.kind) === 'review' ? t('Open it to finish it as is or give feedback.') : (readySentence(a.brief)?.what ?? a.question)) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
       }
       let seq = state.afterSeq;
       for (;;) {
@@ -186,6 +188,8 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
           const name = await title(e.taskId);
           const key = `ev:${e.seq}`;
           if (told.has(key)) continue;
+          // The question of this escalation is with a coordinator first (question-brief.md); it is told above when the owner is asked.
+          if (p.rule === 'V11' && every.some((a) => a.taskId === e.taskId) && !openAsks.some((a) => a.taskId === e.taskId)) continue;
           todo.push(p.rule === 'V6'
             ? { key, message: { title: `${t('Finished')}: ${name}`, body: link(e.taskId).trim(), level: 'info', dedupeKey: key } }
             : { key, message: { title: `${t('Needs your decision')}: ${name}`, body: t('The work stopped and waits for a judgment.') + link(e.taskId), level: 'warn', dedupeKey: key } });
@@ -215,11 +219,11 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       if (blocked) {
         // A failed send keeps the cursor: the same items are tried at the next poll. One warning per streak, not one per poll.
         if (failures++ === 0) logger.warn('a notification could not be delivered; it is tried again', { event: 'notify.send_failed', channel: channel.id });
-        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: prune(told, openAsks, state.afterSeq) });
+        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: prune(told, every, state.afterSeq) });
         return delivered;
       }
       failures = 0;
-      writeState(stateFile, { version: 1, afterSeq: seq, told: prune(told, openAsks, seq) });
+      writeState(stateFile, { version: 1, afterSeq: seq, told: prune(told, every, seq) });
       return delivered;
     },
   };

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { LedgerEventRow as LedgerEventRowSchema } from '@kimbiseo/contracts';
 
 type LedgerEventRow = z.infer<typeof LedgerEventRowSchema>;
-import { formatTaskId, iso, isHumanActor } from '@kimbiseo/contracts';
+import { formatTaskId, iso, isHumanActor, readySentence } from '@kimbiseo/contracts';
 
 // ---- notify (core 4.13 `notify`, core-extensions 4.15.7, roadmap M6 6.3) -------------------------------------------------------------
 // Reads the ledger events from its own cursor, turns the ones a person should hear about into one message per event and channel, and
@@ -63,11 +63,13 @@ export const notifySchema: CollectionSchema[] = [
  * - `done`: the task reached `done` (V6, a run finished by itself; V14 approval is the user's own act).
  * - `result`: a result waits for review (V5 opens a result question).
  * - `question`: a question was opened (V9 run question, V13e escalation of an expired wait).
+ *   Also when a question that was held back got its sentence (`question.brief`, question-brief.md).
  * - `failed`: the runs failed and the task waits for a judgment (V11), or the dispatcher held it (V15 by `dispatcher`).
  */
 export function kindOf(e: Pick<LedgerEventRow, 'type' | 'actor' | 'payload'>): NotifyKind | null {
+  const p = (e.payload ?? {}) as { to?: unknown; rule?: unknown; state?: unknown };
+  if (e.type === 'question.brief') return p.state === 'ready' ? 'question' : null;
   if (e.type !== 'task.transitioned' || isHumanActor(e.actor)) return null;
-  const p = (e.payload ?? {}) as { to?: unknown; rule?: unknown };
   if (p.rule === 'V5') return 'result';
   if (p.rule === 'V9' || p.rule === 'V13e') return 'question';
   if (p.rule === 'V11' || (p.rule === 'V15' && e.actor === 'dispatcher')) return 'failed';
@@ -83,7 +85,7 @@ const plain: Translate = (en, values) => {
 };
 
 /** The text of one message. English keys; a translation map may replace them (the public repository holds no other language). */
-export function messageText(kind: NotifyKind, task: Pick<TaskView, 'id' | 'title'> | null, ask: Pick<AskView, 'question' | 'options'> | null, t: Translate = plain, link?: string): string {
+export function messageText(kind: NotifyKind, task: Pick<TaskView, 'id' | 'title'> | null, ask: (Pick<AskView, 'question' | 'options'> & { brief?: AskView['brief'] }) | null, t: Translate = plain, link?: string): string {
   const title = task?.title ?? '';
   const id = task ? formatTaskId(task.id) : '';
   const lines: string[] = [];
@@ -92,8 +94,9 @@ export function messageText(kind: NotifyKind, task: Pick<TaskView, 'id' | 'title
   else if (kind === 'failed') lines.push(t('The runs failed and the task waits for a decision: {title} ({id})', { title, id }));
   else lines.push(t('A question on {title} ({id})', { title, id }));
   if (ask) {
-    lines.push(ask.question);
-    ask.options.forEach((o, i) => lines.push(`${i + 1}) ${o}`));
+    const said = readySentence(ask.brief);
+    lines.push(said?.what ?? ask.question);
+    ask.options.forEach((o, i) => lines.push(`${i + 1}) ${said?.options.find((x) => x.id === o)?.label ?? o}`));
   }
   if (link) lines.push(link);
   return lines.join('\n');
@@ -178,14 +181,17 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
       const rows: Array<Record<string, unknown>> = [];
       for (const e of page) {
         const kind = kindOf(e);
-        if (!kind) continue;
+        if (!kind || e.taskId.startsWith('milestone:')) continue; // a question of a milestone has no task to tell about
         const chosen = await storage.transaction((tx) => tx.get('notify_task_channels', e.taskId));
         const to = new Set<string>();
         for (const c of channels) if (c.file.events.includes(kind)) to.add(c.id);
         if (chosen && channels.some((c) => c.id === chosen.channelId)) to.add(chosen.channelId as string);
         if (to.size === 0) continue;
         const task = await ledger.get({ id: e.taskId });
-        const ask = kind === 'question' || kind === 'result' ? ((await ledger.asks({ taskId: e.taskId, status: 'open', limit: 5 })).at(-1) ?? null) : null;
+        const asked = kind === 'question' || kind === 'result';
+        const ask = asked ? ((await ledger.asks({ taskId: e.taskId, status: 'open', limit: 5, audience: 'owner' })).at(-1) ?? null) : null;
+        // The only open question is one the owner is not asked yet: it is told when it is (question-brief.md).
+        if (asked && ask === null && (await ledger.asks({ taskId: e.taskId, status: 'open', limit: 1 })).length > 0) continue;
         const text = messageText(kind, task, ask, t, o.link?.(e.taskId));
         const at = iso(clock.now());
         for (const channelId of to) {

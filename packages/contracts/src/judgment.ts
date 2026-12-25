@@ -20,6 +20,8 @@ export const JUDGMENT_SITE_OPS = {
   wait: ['resolve-judgment', 'hold', 'close'],
   /** J4 (core-schema 5.3b): a model drafts a specification or proposes a split; code gates and asks. */
   spec: ['draft', 'propose-split'],
+  /** J5 (question-brief.md): reads for an earlier answer before the owner is asked, and writes the sentence. It answers nothing. */
+  brief: ['brief'],
 } as const satisfies Record<z.infer<typeof JudgmentSite>, readonly string[]>;
 
 /** The ops of a site; empty for a role (its ops come from its manifest). */

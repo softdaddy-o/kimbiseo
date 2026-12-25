@@ -132,7 +132,7 @@ describe('specRiskPaths', () => {
       successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'command', cmd: 'rm -rf build' } }],
       output: { artifactKind: 'change', target: ['docs/a.md'] },
     });
-    expect(specRiskPaths(s).sort()).toEqual(['budget', 'exceptions.x-other', 'output', 'scope.forbid', 'successCriteria.c1.check']);
+    expect(specRiskPaths(s).sort()).toEqual(['exceptions.x-other', 'output', 'scope.forbid', 'successCriteria.c1.check']);
   });
 
   it('does not list what a user wrote, an allow-listed command, or a change inside the allowed scope', () => {

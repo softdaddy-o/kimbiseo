@@ -4,6 +4,7 @@ import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
+import { AskBrief, SearchedThread } from '../brief.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
@@ -162,6 +163,8 @@ export const AskView = z.object({
   defaultOption: z.string().nullable().default(null),
   /** AI-6: the key of a `notice` (null for every other kind). A key is spent once any question of the task carries it, in any status; unique with the task. */
   noticeKey: z.string().nullable().default(null),
+  /** What the last reading for this question found (question-brief.md); null when nobody has read for it. */
+  brief: AskBrief.nullable().default(null),
 });
 export type AskView = z.infer<typeof AskView>;
 
@@ -613,7 +616,7 @@ export const ClearWaitReq = z.object({ commandId: z.string(), taskId: z.string()
 /** `kim task after`: the task waits until the others are done (all, or `any`), in one transition; `clear` drops the precedence. */
 export const WaitForReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), after: z.array(z.string()).max(100).default([]), mode: z.enum(['all', 'any']).default('all'), reason: z.string(), clear: z.boolean().default(false) });
 
-export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
+export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec', 'brief']);
 
 /**
  * One requested action. `op` stays a plain string so that an action outside the allowed set is rejected
@@ -702,7 +705,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.33.0',
+  version: '2.34.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -717,6 +720,11 @@ export const ledgerContract = defineContract({
     answerTodo: { req: AnswerTodoReq, res: AnswerTodoRes },
     /** AI-6 N1: opens a notice (a question that only asks to be seen) for a task; owner, coordinator and the host only. */
     openNotice: { req: OpenNoticeReq, res: OpenNoticeRes },
+    /** B3 (question-brief.md): a coordinator or the owner stores what a reading for an open question found. Refused with the names of what is missing. */
+    briefQuestion: {
+      req: z.object({ commandId: z.string().min(1), askId: z.string().min(1), brief: z.unknown(), actor: z.string() }),
+      res: z.union([z.object({ ok: z.literal(true), state: z.enum(['ready', 'answered', 'not-for-owner']) }), z.object({ ok: z.literal(false), reason: z.string(), detail: z.array(z.string()) })]),
+    },
     /** AI-4: T8. */
     assignTodo: { req: AssignTodoReq, res: AssignTodoRes },
     /** Sets or clears the milestone of a task (`rev` +1). */
@@ -1099,7 +1107,10 @@ export const ledgerContract = defineContract({
         items: z.array(
           z.object({
             askId: z.string().nullable(),
+            /** `owner`, or `coordinator` for a question the owner is not asked yet (question-brief.md). */
             audience: z.string(),
+            /** For a question whose audience is `coordinator`: why it is not put to the owner. */
+            heldBack: z.string().nullable().default(null),
             need: z.enum(['decide', 'read', 'work', 'review', 'wait', 'none']),
             decision: z.string().nullable(),
             headline: z.string(),
@@ -1126,7 +1137,9 @@ export const ledgerContract = defineContract({
     asks: {
       req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200),
         /** Notices (acknowledgements) are not questions and are left out unless this is true; only a reader of the todo items wants them (AI-6b). */
-        includeNotices: z.boolean().default(false) }),
+        includeNotices: z.boolean().default(false),
+        /** `owner`: without the open questions the owner is not asked yet (question-brief.md); every surface that puts questions to the owner reads with it. */
+        audience: z.literal('owner').optional() }),
       res: z.array(AskView),
     },
     /** `statuses` reads several statuses at once, oldest first: a judgment reads `['new', 'clarifying']`, so a follow-up entry arrives with the entry it answers. */
@@ -1217,6 +1230,28 @@ export const ledgerContract = defineContract({
           ownerWords: z.object({ askId: z.string(), text: z.string() }).nullable(),
         }),
       ),
+    },
+    /** The open questions a judgment run should read for now (site `brief`): nobody has read for them, or the owner or a coordinator commented, or the question's source changed, since. Computed, never stored; empty when the setting is off. */
+    briefsDue: {
+      req: z.object({ limit: z.number().int().min(1).max(200).default(50) }).default({ limit: 50 }),
+      res: z.array(z.object({ askId: z.string(), taskId: z.string().nullable(), key: z.string() })),
+    },
+    /** What there is to read before the owner is asked one question: the threads that must be read, with the comments of the owner and of coordinators in them. */
+    briefReading: {
+      req: z.object({ askId: z.string().min(1) }),
+      res: z
+        .object({
+          ask: AskView,
+          title: z.string(),
+          about: z.record(z.string(), z.unknown()),
+          searched: z.array(SearchedThread),
+          source: z.string().nullable(),
+          tasks: z.array(z.object({ id: z.string(), title: z.string(), state: z.string() })),
+          comments: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), by: z.enum(['owner', 'coordinator']), text: z.string() })),
+          cut: z.number().int(),
+          lastThread: z.array(z.object({ by: z.string(), at: z.string(), text: z.string() })),
+        })
+        .nullable(),
     },
     /** The specification tier of a task, what a worker is to follow (inherited, merged) and whether the gate passes (core-schema 5.3b). Computed, never stored. */
     spec: {

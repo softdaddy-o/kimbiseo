@@ -45,6 +45,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
     case 'policy':
       return `The policy needs a decision on ${facts.action ?? ''}.`;
     case 'spec-gap':
+      if (facts.items === 0) return `Specification of "${facts.title ?? ''}": nothing is open but the approval. Answer accept-recommended to approve it.`;
       return `Specification of "${facts.title ?? ''}": ${facts.items ?? 0} item(s) need your answer. Answer accept-recommended to take every recommended value and approve, or give a value for each path.`;
   }
 }

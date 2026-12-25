@@ -67,6 +67,14 @@ export const TODO_LOGIC_SCRIPT = String.raw`
    * path and "accept recommended", every question can also be answered in the owner's own words ("own" names what the words then do, see OWN_HINT), a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
    */
   function controls(item) {
+    // A question that was read for (question-brief.md) has a name for each option; the buttons carry it.
+    var b = item.brief && item.brief.gaps.length === 0 && item.brief.brief && item.brief.brief.state === 'ready' ? item.brief.brief : null;
+    var c = plainControls(item);
+    if (!b) return c;
+    var named = b.options.map(function (o) { return { id: o.id, label: o.label, recommended: o.id === b.recommend }; });
+    return c.kind === 'value' ? Object.assign({}, c, { kind: 'named', acceptLabel: named[0].label }) : Object.assign({}, c, { options: named, accept: false });
+  }
+  function plainControls(item) {
     if (item.origin && item.origin.source !== 'ask' && item.origin.source !== 'decision') return { kind: 'none', options: [], accept: false, ack: false };
     if (item.kind === 'read') return { kind: 'none', options: [], accept: false, ack: true };
     if (item.input && item.input.type === 'choice') {

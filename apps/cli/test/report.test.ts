@@ -60,7 +60,7 @@ function fake(w: Partial<World> = {}): ReportSource {
       find: async ({ states, limit }: Any) => q('find', () => world.tasks.filter((t) => states.includes(t.state)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit))(),
       asks: async ({ status }: Any) => q(status === 'answered' ? 'asksAnswered' : 'asks', () => world.asks.filter((a) => a.status === status))(),
       submitRequests: q('submitRequests', () => world.submits),
-      todo: async ({ actor }: Any) => q('todo', () => todoOf({ actor, tasks: world.tasks, milestones: world.milestones, asks: world.asks.filter((a) => a.status === 'open'), submits: world.submits }))(),
+      todo: async ({ actor }: Any) => q('todo', () => todoOf({ actor, tasks: world.tasks, milestones: world.milestones, asks: world.asks.filter((a) => a.status === 'open') as never, submits: world.submits }))(),
       waits: q('waits', () => world.waits),
       transitions: async ({ taskId }: Any) => q('transitions', () => world.transitions[taskId] ?? [])(),
       thread: async ({ taskId, limit }: Any) => q('thread', () => world.thread.filter((e) => e.taskId === taskId).sort((a, b) => b.seq - a.seq).slice(0, limit))(),

@@ -349,16 +349,16 @@ const inside = (target: string, allow: readonly string[]): boolean =>
   allow.some((a) => target === a || target.startsWith(a.endsWith('/') ? a : `${a}/`));
 
 /**
- * The paths whose value did not come from a user and that are risky: `scope.forbid`, `budget`, an irreversible exception row, a `command`
+ * The paths whose value did not come from a user and that are risky: `scope.forbid`, an irreversible exception row, a `command`
  * check that is not on the allow-list, and a `change` output whose target is not inside `scope.allow` (a write outside the scope; no declared
- * target or no allowed scope counts as outside). A path a user wrote is not listed.
+ * target or no allowed scope counts as outside). A path a user wrote is not listed. The budget is not one: turns and minutes can be raised later, so code takes the
+ * recommended value and records it (`spec.budget_set`), and the owner is not asked.
  */
 export function specRiskPaths(spec: Spec | null | undefined, opts: RiskOptions = {}): string[] {
   const s = spec ?? {};
   const out: string[] = [];
   const mine = (p: string): boolean => basisOf(s, p) !== 'user';
   if (s.scope && s.scope.forbid.length > 0 && mine('scope.forbid')) out.push('scope.forbid');
-  if (s.budget && mine('budget')) out.push('budget');
   for (const r of s.exceptions ?? []) if (!r.reversible && mine(`exceptions.${r.id}`)) out.push(`exceptions.${r.id}`);
   const allow = opts.allowCommands ?? [];
   for (const c of s.successCriteria ?? []) {

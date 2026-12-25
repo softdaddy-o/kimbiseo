@@ -38,27 +38,26 @@ describe('a milestone draft with gaps is asked once', () => {
     const asks = await gaps(h);
     expect(asks).toHaveLength(1);
     expect(asks[0]).toMatchObject({ taskId: null, ownerKind: 'milestone', ownerId: 'm1', status: 'open', options: ['accept-recommended'], recommend: 'accept-recommended' });
-    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['budget', 'exceptions.other', 'scope.forbid', 'approve']);
+    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['exceptions.other', 'scope.forbid', 'approve']);
     expect(await milestone(h)).toMatchObject({ specState: 'draft', specRev: 1 });
 
     const done = await answer(h, asks[0]!.id, { choice: 'accept-recommended' });
     expect(done).toMatchObject({ ok: true, ownerKind: 'milestone', ownerId: 'm1', specState: 'approved', outcome: 'approved' });
     const m = await milestone(h);
     expect(m).toMatchObject({ specState: 'approved' });
-    expect(m.spec).toMatchObject({ budget: { maxTurns: 30, maxMinutes: 120 }, scope: { forbid: ['secrets/**'] }, basis: { budget: { source: 'user' }, 'scope.forbid': { source: 'user' } } });
+    expect(m.spec).toMatchObject({ budget: { maxTurns: 30, maxMinutes: 120 }, scope: { forbid: ['secrets/**'] }, basis: { 'scope.forbid': { source: 'user' } } });
     expect((await gaps(h))[0]).toMatchObject({ status: 'answered', answeredBy: 'user' });
     expect(await events(h, 'spec.approved')).toHaveLength(1);
     // The draft of an owner that is approved is not accepted again.
     expect((await draft(h, 'milestone', 'm1', draftSpec(), 2)).results[0]).toMatchObject({ ok: false, reason: 'owner-not-draft' });
   });
 
-  it('a draft with nothing missing but a budget a model wrote is still asked, because the budget is to be approved by the person', async () => {
+  it('a draft with nothing missing but a budget a model wrote is asked for the approval alone: the budget is no item (2198)', async () => {
     const h = await world();
     const spec = draftSpec({ scope: undefined, budget: { maxTurns: 10, maxMinutes: 30 }, exceptions: [{ id: 'x-other', when: { kind: 'other' }, action: 'hold', reversible: true }] });
     expect((await draft(h, 'milestone', 'm1', spec)).results[0]).toMatchObject({ ok: true, outcome: 'asked' });
-    // `budget` written by a model is risky: it is the person's to approve, so the question is asked even though nothing is missing.
     const asks = await gaps(h);
-    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['budget', 'approve']);
+    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['approve']);
   });
 
   it('a stale draft, a draft of an unknown owner and a draft that is not a specification are refused', async () => {

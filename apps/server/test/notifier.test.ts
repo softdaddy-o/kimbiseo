@@ -9,7 +9,7 @@ const log = { warn: () => {}, info: () => {} };
 
 function fakeLedger(state: { asks: any[]; events: any[]; titles: Record<string, string>; ready?: any[] }) {
   return {
-    asks: async () => state.asks,
+    asks: async (q: { audience?: string } = {}) => (q.audience === 'owner' ? state.asks.filter((a) => !a.held) : state.asks),
     events: async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => state.events.filter((e) => e.seq > afterSeq).slice(0, limit),
     get: async ({ id }: { id: string }) => ({ id, title: state.titles[id] ?? id }),
     submitRequests: async () => state.ready ?? [],
@@ -46,6 +46,23 @@ describe('notifier', () => {
     st.events.push(ev(1, 'V6'), ev(2, 'V6', 'user'), ev(3, 'V11'), ev(4, 'V6'), ev(5, 'V6'));
     expect(await n.poll()).toBe(3);
     expect(sent.map((m) => m.title.split(':')[0])).toEqual(['Finished', 'Needs your decision', '2 more update(s)']);
+  });
+  it('a question that is with the coordinator is told when the owner is asked, with its sentence, and not as a stuck task', async () => {
+    const st: any = { asks: [], events: [], titles: { '1': 'T' } };
+    const { sent, ch } = fakeChannel();
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({}), logger: log });
+    await n.poll();
+    st.asks.push({ ...ask('a1', '1'), held: true });
+    st.events.push(ev(1, 'V11'));
+    expect(await n.poll()).toBe(0);
+    st.asks[0] = { ...ask('a1', '1'), brief: { state: 'ready', what: 'Shall it go on?' } };
+    expect(await n.poll()).toBe(1);
+    expect(sent[0].body).toContain('Shall it go on?');
+    // It is read for again and comes back: not told twice.
+    st.asks[0].held = true;
+    expect(await n.poll()).toBe(0);
+    st.asks[0].held = false;
+    expect(await n.poll()).toBe(0);
   });
   it('a failed send keeps the item for the next poll', async () => {
     const st: any = { asks: [], events: [], titles: {} };

@@ -90,7 +90,11 @@ type Candidate =
   | { site: 'inbox'; key: string; by: string; channel: string; rows: InboxView[] }
   | { site: 'thread'; key: string; taskId: string; entry: ThreadView }
   | { site: 'spec'; key: string; owner: SpecDraftView }
-  | { site: 'wait'; key: string; wait: WaitView; queuedAt: string };
+  | { site: 'wait'; key: string; wait: WaitView; queuedAt: string }
+  | { site: 'brief'; key: string; askId: string };
+
+/** What J5 is given to read for one question (`ledger.briefReading`). */
+type BriefReadingView = NonNullable<Awaited<ReturnType<ContractClient<typeof ledgerContract>['briefReading']>>>;
 
 /** What the ledger gave a run to read about a task, as one snapshot (`ledger.claimJudgment`). */
 type Claim = Extract<Awaited<ReturnType<ContractClient<typeof ledgerContract>['claimJudgment']>>, { ok: true }>;
@@ -353,6 +357,23 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return null;
   }
 
+  /** J5 (question-brief.md): the oldest open question that nobody has read for, or that something changed about since. A question that used its attempts stays with the coordinator until something new is said. */
+  async function briefCandidate(nowMs: number): Promise<Candidate | null> {
+    for (const q of await ledger.briefsDue({ limit: 200 })) {
+      if ((await standing(q.key, nowMs)) !== 'ready' || isCapped(q.key, nowMs)) continue;
+      return { site: 'brief', key: q.key, askId: q.askId };
+    }
+    return null;
+  }
+
+  /** The text of the result a review question waits on; null when it has none or cannot be read. */
+  async function resultTextOf(ask: BriefReadingView['ask']): Promise<string | null> {
+    const runId = /^result-review:(.+)$/.exec(ask.subject)?.[1];
+    if (runId === undefined) return null;
+    const r = (await sessions.get({ runId }).catch(() => null))?.result as { text?: unknown } | null | undefined;
+    return typeof r?.text === 'string' ? r.text.slice(0, 8000) : null;
+  }
+
   // ---- the run -------------------------------------------------------------------------------------------------------------
 
   async function gate(nowMs: number, site: Candidate['site']): Promise<string | null> {
@@ -372,12 +393,31 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   function entriesOf(c: Candidate): JudgmentEntry[] {
     if (c.site === 'inbox') return c.rows.map((r) => ({ id: r.id, by: r.by, text: r.text, at: r.at, taskId: null, status: r.status }));
+    if (c.site === 'brief') return [{ id: `ask:${c.askId}`, by: 'code', text: 'question', at: iso(clock.now()), taskId: null }];
     if (c.site === 'spec') return [{ id: `${c.owner.ownerKind}:${c.owner.ownerId}`, by: 'code', text: c.owner.title, at: iso(clock.now()), taskId: null }];
     if (c.site === 'wait') return [{ id: `wait:${c.wait.id}`, by: 'code', text: String((c.wait.on as { question?: unknown }).question ?? c.wait.label), at: c.queuedAt, taskId: c.wait.taskId }];
     return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
   }
 
   async function bundleOf(c: Candidate, claim: Claim | null): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
+    if (c.site === 'brief') {
+      const r = await ledger.briefReading({ askId: c.askId });
+      if (!r) throw new Error('the question is not open any more');
+      const { ask } = r;
+      return {
+        context: {
+          question: { askId: ask.id, kind: ask.kind, decision: ask.decision, text: ask.question, options: ask.options, recommend: ask.recommend, items: ask.items?.filter((x) => x.path !== 'budget') ?? null, // turns and minutes are never put to the owner
+             openedAt: ask.createdAt, title: r.title, about: r.about, result: await resultTextOf(ask) },
+          searched: r.searched,
+          tasks: r.tasks,
+          comments: r.comments,
+          olderCommentsNotShown: r.cut,
+          lastThread: r.lastThread,
+          now: iso(clock.now()),
+        },
+        facts: { projects: [], openTaskIds: [], entryIds: [], briefFor: { askId: ask.id, ask, searched: r.searched } },
+      };
+    }
     if (c.site === 'spec') {
       const o = c.owner;
       return {
@@ -547,7 +587,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     starts.push(clock.now().getTime());
     if (c.site === 'wait') waitStarts.push(clock.now().getTime());
     // The proof must be newer than the previous try on this entry, or, for a first try, than the arrival of the entry.
-    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'wait' ? c.queuedAt : c.site === 'spec' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
+    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'wait' ? c.queuedAt : c.site === 'spec' || c.site === 'brief' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
     if (isCapped(c.key, clock.now().getTime())) {
       lastProbeMs = clock.now().getTime();
       await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'probe', detail: c.key }));
@@ -645,10 +685,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (!c) c = await waitCandidate(nowMs);
       // A J3 entry held back by its own interval or cap does not hold back J4.
       if (c?.site === 'wait' && (await gate(nowMs, 'wait'))) {
-        const spec = await specCandidate(nowMs);
-        if (spec && !(await gate(nowMs, 'spec'))) c = spec;
+        const later = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs));
+        if (later && !(await gate(nowMs, later.site))) c = later;
       }
-      if (!c) c = await specCandidate(nowMs);
+      // J5 before J4: a question that is open now waits for it.
+      if (!c) c = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs));
       if (!c) return;
       const why = await gate(nowMs, c.site);
       if (why) {

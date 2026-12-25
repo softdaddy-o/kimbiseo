@@ -210,6 +210,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   'None active',
   'None.',
   'Not available without a server',
+  'Not put to the owner',
   'Not read (see warnings)',
   'Not read.',
   'Nothing for you',

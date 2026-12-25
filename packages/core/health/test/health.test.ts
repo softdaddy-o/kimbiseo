@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'ledger.held_back_questions', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'server.web_strings_missing', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -201,6 +201,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       unplaced: [],
       inbox: [],
       openWaits: [],
+      heldBackQuestions: [],
       rounds: [{ atMs: NOW.getTime(), ms: 100 }],
       traceOutbox: [],
       inconsistencies: [],
@@ -284,6 +285,19 @@ describe('ledger.change_would_refuse', () => {
     expect(lvl({ mode: 'warn', wouldRefuse: 5000000, registrations: 3 }).level).toBe('yellow');
     expect(lvl({ mode: 'on', wouldRefuse: 9, registrations: 3 }).level).toBe('green');
     expect(lvl(null).level).toBe('unknown');
+  });
+});
+
+describe('ledger.held_back_questions', () => {
+  const row = (over: Record<string, unknown>) => ({ askId: 'q1', taskId: 't1', toRead: true, since: ago(3600), ...over });
+  it('is yellow for a question nobody read for in two hours, and for one a coordinator left for a day; never red', () => {
+    const level = (rows: unknown[]) => signalsOf(evaluate({ inputs: base({ heldBackQuestions: rows as never }) })).find((s) => s.id === 'ledger.held_back_questions')!;
+    expect(level([]).level).toBe('green');
+    expect(level([row({})]).level).toBe('green');
+    expect(level([row({ since: ago(3 * 3600) })])).toMatchObject({ level: 'yellow' });
+    expect(level([row({ since: ago(90 * 3600) })]).level).toBe('yellow');
+    expect(level([row({ toRead: false, since: ago(20 * 3600) })]).level).toBe('green');
+    expect(level([row({ toRead: false, since: ago(25 * 3600) })]).level).toBe('yellow');
   });
 });
 

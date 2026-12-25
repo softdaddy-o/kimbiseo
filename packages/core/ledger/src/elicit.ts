@@ -2,7 +2,7 @@
 // of two questions, and the list of drafts a judgment run may fill in (J4). Code decides every step; a model only drafts and relays.
 // Only milestones are drafted and asked: individual tasks stay micro or light (follow-up SP1e).
 import type { IdFactory, Rec, Spec as SpecT, SpecGapItem, Tx } from '@kimbiseo/contracts';
-import { SPEC_GAP_QUESTION_LIMIT, questionText, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths } from '@kimbiseo/contracts';
+import { SPEC_GAP_QUESTION_LIMIT, SPEC_RECOMMENDED, questionText, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths } from '@kimbiseo/contracts';
 import type { Env } from './decide.js';
 import { assertMilestone } from './invariants.js';
 import { sameSpec } from './specs.js';
@@ -83,7 +83,7 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /**
-   * SV4, SV6 and SV3 in this order, for a draft milestone. A milestone with nothing missing and nothing risky is proposed by code; otherwise one
+   * SV4, SV6 and SV3 in this order, for a draft milestone. A milestone with nothing missing, nothing risky and a budget of a person is proposed by code; otherwise one
    * `spec_gap` question is opened for this `specRev` and never again for it, and a milestone that used its two questions is asked to be split,
    * with no third question.
    */
@@ -92,7 +92,8 @@ export function createElicitation(d: ElicitDeps) {
     if (!o || o.closed || o.specState !== 'draft') return { outcome: 'none' };
     const a = analyse(o);
     const at = stampOf(env);
-    if (a.missing.length === 0 && a.risk.length === 0) {
+    // The turns and minutes are no item, but a milestone whose budget no person wrote still needs a person's approval to start: it is asked with that one item, not left `proposed` where nobody is told.
+    if (a.missing.length === 0 && a.risk.length === 0 && o.spec?.basis?.budget?.source === 'user') {
       await tx.update('milestones', o.id, { specState: 'proposed' });
       await event(tx, o, env, 'spec.proposed', 'code', { by: 'gate' });
       return { outcome: 'proposed' };
@@ -137,6 +138,13 @@ export function createElicitation(d: ElicitDeps) {
     return { outcome: 'asked', askId };
   }
 
+  /** The budget is never a question (question-brief.md): code takes the recommended one when a specification has none. */
+  const withBudget = (spec: SpecT, recommend: Record<string, unknown> = {}): { spec: SpecT; set: boolean } => {
+    if (spec.budget) return { spec, set: false };
+    const given = Spec.safeParse({ budget: recommend.budget });
+    return { spec: { ...spec, budget: (given.success ? given.data.budget : undefined) ?? { ...SPEC_RECOMMENDED.budget } }, set: true };
+  };
+
   /** SV2: a judgment run wrote a draft. The draft is stored as the milestone's specification (what a model gives is marked `inferred`), then the gate runs. */
   async function draft(tx: Tx, env: Env, a: { ownerId: string; expectSpecRev: number; spec: unknown; recommend: Record<string, unknown> }): Promise<Rejected | ({ ok: true } & Gated)> {
     const o = await owner(tx, a.ownerId);
@@ -152,13 +160,15 @@ export function createElicitation(d: ElicitDeps) {
     if (words === null && (await splitWanted(tx, o, asks))) return { ok: false, reason: 'split-requested' };
     const parsed = Spec.safeParse(a.spec);
     if (!parsed.success) return { ok: false, reason: 'spec-invalid' };
-    const next = claimBasis(parsed.data, o.spec, false);
+    const budget = withBudget(claimBasis(parsed.data, o.spec, false), a.recommend);
+    const next = budget.spec;
     const changed = !sameSpec(o.spec, next);
     if (changed) {
       o.specRev += 1;
       o.spec = next;
       await tx.update('milestones', o.id, { spec: next, specRev: o.specRev, specState: 'draft', importedBy: null });
     }
+    if (budget.set) await event(tx, o, env, 'spec.budget_set', 'code', { budget: next.budget });
     await event(tx, o, env, 'spec.drafted', 'judgment', { changed, ...(words !== null ? { readWords: words.askId } : {}) });
     return { ok: true, ...(await gateEval(tx, env, o.id, a.recommend)) };
   }
@@ -200,7 +210,8 @@ export function createElicitation(d: ElicitDeps) {
       spec = w.spec;
       written.push(w.path);
     }
-    const next = markUser(spec ?? {}, written);
+    const budget = withBudget(markUser(spec ?? {}, written));
+    const next = budget.spec;
     const valid = Spec.safeParse(next);
     if (!valid.success) return { ok: false, reason: 'spec-invalid' };
     const at = stampOf(env);
@@ -210,6 +221,7 @@ export function createElicitation(d: ElicitDeps) {
     await tx.update('milestones', o.id, { spec: valid.data, specRev: o.specRev, specState: 'draft', importedBy: null });
     o.specState = 'draft';
     await tx.update('asks', req.askId, { status: 'answered', answeredAt: at, answer: ans as unknown as Rec, answeredBy: req.actor });
+    if (budget.set) await event(tx, o, env, 'spec.budget_set', 'code', { budget: next.budget });
     await event(tx, o, env, 'spec.set', req.actor, { changed, askId: req.askId, ...(req.via ? { via: req.via } : {}) });
     const a = analyse(o);
     let outcome: string;

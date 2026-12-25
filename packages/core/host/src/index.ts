@@ -77,6 +77,19 @@ function readAuthorshipMode(file: string, log: Logger): 'off' | 'warn' | 'on' {
   }
 }
 
+/** `owner-questions.json` of the config folder, `{"briefs": "on" | "off"}`: missing or unreadable means `off`, every question goes to the owner (fail open; question-brief.md). */
+function readQuestionBriefs(file: string, log: Logger): 'off' | 'on' {
+  try {
+    if (!existsSync(file)) return 'off';
+    const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as { briefs?: unknown };
+    if (v.briefs === 'off' || v.briefs === 'on') return v.briefs;
+    throw new Error('briefs must be "off" or "on"');
+  } catch (e) {
+    log.warn('the setting of the question briefs could not be read; off is used', { event: 'ledger.question_briefs_unreadable', error: (e as Error).message });
+    return 'off';
+  }
+}
+
 import { createMediaHost } from './media-host.js';
 import type { MediaHost } from './media-host.js';
 export * from './config.js';
@@ -225,6 +238,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       clock,
       ids,
       submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json'), logger),
+      questionBriefs: readQuestionBriefs(join(loaded.configDir, 'owner-questions.json'), logger),
       changeAuthorship: readAuthorshipMode(join(loaded.configDir, 'change-authorship.json'), logger),
       logger,
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },

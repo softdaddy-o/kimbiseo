@@ -1,6 +1,6 @@
-import { JudgmentRunResult, Spec, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
+import { AskBriefInput, JudgmentRunResult, Spec, briefFlaws, consultJudgment, unsearched, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
-import type { ContractClient, Guards, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import type { BriefAsk, ContractClient, Guards, SearchedThread, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { estimateTokens } from './persona.js';
 
 // ---- Asking a judgment engine at a site and checking what comes back (core-extensions 4.17.3) -----------------------
@@ -72,6 +72,8 @@ export interface SiteFacts {
   openWaitIds?: string[];
   /** The wait holds the owner's answer in own words (wait site J3): only then may the run hold or close the task. */
   ownerWords?: boolean;
+  /** The question a `brief` run reads for (J5), with the threads the code gave it: an answer without them is refused. */
+  briefFor?: { askId: string; ask: BriefAsk; searched: SearchedThread[] };
   /** The ids of the milestones of the projects (J1 `create` may name one). */
   milestones?: string[];
   /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
@@ -200,6 +202,18 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if (a.verdict !== 'extend' && a.until !== undefined && a.until !== null) bad('until is only for extend');
         break;
       }
+      case 'brief': {
+        const q = facts.briefFor;
+        if (!q || a.askId !== q.askId) return bad('askId must be the question the code gave');
+        if (used.has(q.askId)) return bad('the question already has a brief from another action');
+        used.add(q.askId);
+        const parsed = AskBriefInput.safeParse(a.brief);
+        if (!parsed.success) return void parsed.error.issues.slice(0, 5).forEach((i) => bad(`brief.${i.path.join('.')}: ${i.message}`));
+        const missed = unsearched(parsed.data.searched, q.searched);
+        if (missed.length > 0) bad(`brief.searched must hold every entry of \`searched\` as given; missing: ${missed.slice(0, 5).join(', ')}`);
+        for (const f of briefFlaws(q.ask, parsed.data)) bad(f === 'machine-word' ? 'the sentence holds an internal id or a machine word' : f === 'options' ? `brief.options must explain exactly: ${q.ask.options.join(', ')}` : 'brief.recommend must be one of the options');
+        break;
+      }
       case 'promote':
       case 'demote':
       case 'hold':
@@ -219,6 +233,7 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
     if (stops > 0 && facts.ownerWords !== true) problems.push('hold and close are only for a wait that holds the words of the owner');
     else if (stops > 0 && actions.length > 1) problems.push('give exactly one action');
   }
+  if (site === 'brief' && actions.length !== 1) problems.push('give exactly one `brief` action');
   // The owner answered in own words: an empty reply would leave the answer unread.
   if (site === 'spec' && (facts.specOwners ?? []).some((o) => o.ownerWords) && actions.length === 0) problems.push('the owner answered in own words: a draft is required');
   return problems;
@@ -324,7 +339,7 @@ export interface SettleSiteRequest {
   commandId: string;
   /** The key of the entry (`inbox:<id>`, `thread:<seq>`, `wait:<waitId>:<queueSeq>`, `spec:...`). */
   key: string;
-  site: 'inbox' | 'thread' | 'wait' | 'spec';
+  site: 'inbox' | 'thread' | 'wait' | 'spec' | 'brief';
   read?: JudgmentRead | null;
   tries?: number;
   limits: { attempts: number; runFailures: number };

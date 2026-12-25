@@ -70,8 +70,8 @@ export const TODO_VIEW_SCRIPT = `
       box.appendChild(b);
       return b;
     }
-    if (c.kind === 'choice') c.options.forEach(function (o) { press('choice:' + o.id, { choice: o.id }, o.id + (o.recommended ? ' (' + T('recommended') + ')' : ''), o.recommended); });
-    if (c.accept) press('accept', { acceptRecommended: true }, T('Accept the recommended answer'), false);
+    if (c.kind === 'choice') c.options.forEach(function (o) { press('choice:' + o.id, { choice: o.id }, (o.label || o.id) + (o.recommended ? ' (' + T('recommended') + ')' : ''), o.recommended); });
+    if (c.accept) press('accept', { acceptRecommended: true }, c.acceptLabel || T('Accept the recommended answer'), !!c.acceptLabel);
     if (c.own) {
       var hint = el('p', 'meta kw-own-hint');
       box.appendChild(wordsBox); box.appendChild(hint);

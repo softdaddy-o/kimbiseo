@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ALL_ACTORS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -165,6 +165,7 @@ function renderTask(s: Snapshot, io: Io): void {
   // What the owner must do is derived (workflow-config.md 5): the lines are rendered from the question's properties and the workflow definition.
   for (const it of s.attention) {
     if (it.need === 'none') continue;
+    if (it.heldBack !== null) { io.out(`  question ${it.askId} is with the coordinator, not put to the owner: ${it.heldBack}`); continue; }
     io.out(`  ${it.need === 'decide' ? 'your decision' : it.need === 'read' ? 'for you to read' : 'to do'}${it.askId ? ` (question ${it.askId})` : ''}:`);
     // The owner card (owner-card.md): the same rows as `kim todo show` and the web; the derived lines stay for a question that has no card.
     const ask = s.openAsks.find((a) => a.id === it.askId);
@@ -1791,7 +1792,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   const todoCmd = program.command('todo').description('what an actor has to do: questions, results to check, change lists to submit (default: you)');
   /** `me` is the caller as an actor (the owner unless KIM_SESSION_ID names a session). */
   const todoActor = (a: string | undefined): string | null => (a === undefined || a === 'me' ? actorOfCaller(callerName(), { declared: true }) : a);
-  const todoItems = async (b: Backend, actor: string) => b.ledger.todo({ actor, limit: 1000 });
+  /** The items of an actor. `me` of a coordinator is also what the owner is not asked yet (question-brief.md), listed first. */
+  const todoItems = async (b: Backend, actor: string, asked?: string) => [
+    ...((asked === undefined || asked === 'me') && callerName().startsWith('coordinator:') ? await b.ledger.todo({ actor: COORDINATOR_ACTOR, limit: 1000 }) : []),
+    ...(await b.ledger.todo({ actor, limit: 1000 })),
+  ];
   todoCmd
     .option('--actor <ref>', 'an actor reference (person:owner, session:<id>), me, or all (every actor: the owner and a coordinator only)', 'me')
     .option('--project <id>', 'only the items of one project')
@@ -1816,11 +1821,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const id = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
           const now = Date.now();
-          let items = (await todoItems(b, actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (o.project === undefined || i.projectId === o.project) && (!o.overdue || isOverdue(i, now)));
+          let items = (await todoItems(b, actor, o.actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (o.project === undefined || i.projectId === o.project) && (!o.overdue || isOverdue(i, now)));
           if (o.first) items = items.slice(0, 1);
           const cards = o.full && !o.json ? await readOwnerCards(b.ledger, items, undefined, b.sessions) : undefined;
           emit(io, o.json, items, () => {
-            for (const line of renderTodo(items, actor, now, cards)) io.out(line);
+            const held = actor === COORDINATOR_ACTOR ? [] : items.filter((i) => i.actors.includes(COORDINATOR_ACTOR) && actor !== ALL_ACTORS);
+            if (held.length > 0) for (const line of [...renderTodo(held, COORDINATOR_ACTOR, now, cards), '']) io.out(line);
+            for (const line of renderTodo(items.filter((i) => !held.includes(i)), actor, now, cards)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false },
@@ -1842,7 +1849,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const item = (await todoItems(b, actor)).find((i) => i.id === itemId);
+          const item = (await todoItems(b, actor, o.actor)).find((i) => i.id === itemId);
           if (!item) {
             io.err(`no open item ${itemId} for ${actor}`);
             process.exitCode = 2;
@@ -1853,6 +1860,46 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           emit(io, o.json, item, () => {
             for (const line of renderItem(item, Date.now(), card)) io.out(line);
           });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  todoCmd
+    .command('brief')
+    .argument('<itemId>', 'ask:<id>')
+    .option('--file <file>', 'the brief as JSON: state (ready, answered or not-for-owner), searched, and the fields of the state; without it, print what there is to read')
+    .option('--json', 'print one JSON document')
+    .description('read for an open question before the owner is asked (owner or coordinator): without --file the threads to read, with it what the reading found')
+    .action(async (itemId: string, o: { file?: string; json?: boolean }) => {
+      const askId = askIdOfItem(itemId) ?? itemId;
+      let brief: unknown;
+      if (o.file !== undefined) {
+        try {
+          brief = JSON.parse(readFileSync(o.file, 'utf8').replace(/^\uFEFF/, ''));
+        } catch (e) {
+          io.err(`error: ${o.file} is not JSON: ${(e as Error).message}`);
+          process.exitCode = 2;
+          return;
+        }
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          if (brief === undefined) {
+            const r = await b.ledger.briefReading({ askId });
+            if (!r) { io.err(`no open question ${askId}`); process.exitCode = 2; return; }
+            emit(io, o.json, r, () => {
+              io.out(`${r.title}: ${r.ask.question}`);
+              io.out(`options: ${r.ask.options.join(', ') || '(none)'}`);
+              for (const c of r.comments) io.out(`${formatTaskId(c.taskId)} entry ${c.seq} ${c.at} ${c.by}: ${c.text}`);
+              if (r.cut > 0) io.out(`${r.cut} older comment(s) are not shown: kim show <task>`);
+              io.out(`searched: ${JSON.stringify(r.searched)}`);
+            });
+            return;
+          }
+          const r = await b.ledger.briefQuestion({ commandId: `todo-brief:${askId}:${randomUUID()}`, askId, brief, actor: callerName() });
+          emit(io, o.json, r, () => (r.ok ? io.out(`stored: ${r.state}`) : io.err(`refused: ${r.reason}${r.detail.length > 0 ? ` (${r.detail.join('; ')})` : ''}`)));
+          if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },
       );

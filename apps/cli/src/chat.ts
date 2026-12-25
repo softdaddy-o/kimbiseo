@@ -248,7 +248,7 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
 
   /** Shows what is new since the last look: open questions, and the assistant's replies to the entries of this user. */
   const look = async (first: boolean): Promise<void> => {
-    for (const ask of await b.ledger.asks({ status: 'open', limit: 200 })) {
+    for (const ask of await b.ledger.asks({ status: 'open', limit: 200, audience: 'owner' })) {
       // A question owned by a milestone has no task: only a specification question (the kind of act `answer`) is answered here.
       if (ask.taskId === null && !isSpecQuestion(ask)) continue;
       if (shownAsks.has(ask.id)) continue;

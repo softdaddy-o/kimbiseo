@@ -183,7 +183,7 @@ ${reportSlots.toString()}
       var task = await call('get', { id: ask.taskId });
       var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
       var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
-      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, brief: ask.brief && ask.brief.state === 'ready' ? ask.brief : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
       if (isReview(ask)) {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
@@ -215,7 +215,7 @@ ${reportSlots.toString()}
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
     async function load() {
       var results = await Promise.all([
-        call('asks', { status: 'open', limit: 200 }),
+        call('asks', { status: 'open', limit: 200, audience: 'owner' }), // without the ones a coordinator still reads for (question-brief.md)
         call('inbox', { statuses: ['new', 'clarifying'], limit: 50 }),
         call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
         call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], summary: true, limit: 1000 }),
@@ -325,10 +325,18 @@ ${reportSlots.toString()}
       var review = isReview(ask);
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
+      var labelOf = function (id, other) { var o = ask.brief && ask.brief.options.filter(function (x) { return x.id === id; })[0]; return o ? o.label : other; };
+      if (ask.brief) {
+        card.appendChild(el('p', '', ask.brief.what));
+        var ways = el('ul', 'kw-card-list');
+        ask.brief.options.forEach(function (o) { ways.appendChild(el('li', '', o.label + ': ' + o.effect)); });
+        card.appendChild(ways);
+        card.appendChild(el('p', '', T('Recommended') + ': ' + labelOf(ask.brief.recommend, '') + '. ' + ask.brief.recommendWhy));
+      }
       if (review) {
         if (ask.summary) card.appendChild(rich(clip(ask.summary, 12))); else card.appendChild(el('p', '', T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
-      } else {
+      } else if (!ask.brief) {
         // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
         card.appendChild(el('p', '', ask.headline ? (ask.decision === 'run-question' ? ask.headline : T(ask.headline)) : ask.question));
         if (ask.conclusion) card.appendChild(el('p', 'meta', T(ask.conclusion)));
@@ -341,16 +349,16 @@ ${reportSlots.toString()}
         core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
       if (review) {
-        var ok = el('button', 'primary', T('Finish as is')); ok.type = 'button';
+        var ok = el('button', 'primary', labelOf('approve', T('Finish as is'))); ok.type = 'button';
         ok.addEventListener('click', function () { press('approve'); });
         var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
         var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the feedback'));
-        var ch = el('button', '', dr.open ? T('Send feedback') : T('Give feedback')); ch.type = 'button';
+        var ch = el('button', '', dr.open ? T('Send feedback') : labelOf('changes', T('Give feedback'))); ch.type = 'button';
         ch.addEventListener('click', function () {
           if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send feedback'); return; }
           press('changes', why.value);
         });
-        var go = el('button', '', T('Accept and continue')); go.type = 'button';
+        var go = el('button', '', labelOf('continue', T('Accept and continue'))); go.type = 'button';
         go.addEventListener('click', function () {
           if (why.hidden) { why.hidden = false; dr.open = true; why.placeholder = T('Say what to do next'); why.focus(); ch.textContent = T('Send feedback'); return; }
           if (String(why.value).trim() === '') { note(T('Say what to do next: Accept and continue needs your words.'), true); return; }
@@ -359,10 +367,10 @@ ${reportSlots.toString()}
         actions.appendChild(ok); actions.appendChild(go); actions.appendChild(ch);
         card.appendChild(actions);
         card.appendChild(why);
-        card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Accept and continue closes this result and goes on with the words you write as the next step. Give feedback sends the task back to work with your text.')));
+        if (!ask.brief) card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Accept and continue closes this result and goes on with the words you write as the next step. Give feedback sends the task back to work with your text.')));
       } else if (ask.options.length > 0) {
         ask.options.forEach(function (o) {
-          var b = el('button', ask.recommend === o ? 'primary' : '', o);
+          var b = el('button', (ask.brief ? ask.brief.recommend : ask.recommend) === o ? 'primary' : '', labelOf(o, o));
           b.type = 'button';
           b.addEventListener('click', function () { press(o); });
           actions.appendChild(b);

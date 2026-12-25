@@ -1,4 +1,4 @@
-import { ACTION_KINDS, ACTION_KIND_NAMES, renderOwnerCard } from '@kimbiseo/contracts';
+import { ACTION_KINDS, ACTION_KIND_NAMES, heldBackText, renderOwnerCard } from '@kimbiseo/contracts';
 import type { ActionItem, ActionKind, OwnerCard } from '@kimbiseo/contracts';
 
 /** `kim todo` (action-items.md 5.1): the text forms of the items. Pure; the command in main.ts reads the ledger and prints these. */
@@ -27,7 +27,7 @@ export function renderTodo(items: readonly ActionItem[], actor: string, nowMs: n
     const rows = items.filter((i) => i.kind === kind);
     if (rows.length === 0) continue;
     rows.sort((a, b) => Number(isOverdue(b, nowMs)) - Number(isOverdue(a, nowMs)));
-    out.push('', `${kind} (${rows.length})  ${ACTION_KINDS[kind].label}`, ...rows.flatMap((i) => [itemLine(i, nowMs), ...(cards?.has(i.id) ? renderOwnerCard(cards.get(i.id) as OwnerCard, '      ') : [])]));
+    out.push('', `${kind} (${rows.length})  ${ACTION_KINDS[kind].label}`, ...rows.flatMap((i) => [itemLine(i, nowMs), ...(i.brief && i.brief.gaps.length > 0 && !cards?.has(i.id) ? [`      not put to the owner: ${heldBackText(i.brief)}`] : []), ...(cards?.has(i.id) ? renderOwnerCard(cards.get(i.id) as OwnerCard, '      ') : [])]));
   }
   return out;
 }

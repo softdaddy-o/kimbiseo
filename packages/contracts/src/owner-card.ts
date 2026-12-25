@@ -1,4 +1,6 @@
 import { DecisionMeta, decisionFieldsMissing } from './decision.js';
+import { heldBackText, readySentence } from './brief.js';
+import type { AskBrief, BriefStanding } from './brief.js';
 
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
@@ -225,13 +227,32 @@ export function ownerCardOfAsk(item: { id: string; title: string; since: string 
   return { kind, rows, answerWith: [...ask.options.map((o) => `${o}  kim todo answer ${item.id} ${o}   [button: ${text(o)?.label ?? o}]`), ...(ask.kind === 'notice' ? [] : [ownWordsLine(`kim todo answer ${item.id}`)])], missing: [] };
 }
 
+/** The card of a question that was read for (question-brief.md): the sentence, what follows from each option, and the recommendation; a result to check keeps its conclusion, code and evidence rows. */
+export function ownerCardOfBrief(card: OwnerCard, itemId: string, ask: CardAsk, b: Extract<AskBrief, { state: 'ready' }>): OwnerCard {
+  const label = (id: string): string => b.options.find((o) => o.id === id)?.label ?? id;
+  const kept = card.rows.filter((r) => ['conclusion', 'landing', 'evidence'].includes(r.key));
+  const undo = card.rows.filter((r) => r.key === 'undo');
+  return {
+    kind: card.kind,
+    rows: [
+      { key: 'what', label: 'To decide', text: b.what },
+      ...kept,
+      { key: 'options', label: 'Options', ...listOf(b.options.map((o) => ({ head: o.label, notes: [{ word: 'then', text: o.effect }] }))) },
+      { key: 'recommend', label: 'Recommended', text: `${label(b.recommend)}: ${b.recommendWhy}` },
+      ...undo,
+    ],
+    answerWith: [...ask.options.map((id) => `${id}  kim todo answer ${itemId} ${id === 'accept-recommended' ? '--accept-recommended' : id}   [button: ${label(id)}]`), ownWordsLine(`kim todo answer ${itemId}`)],
+    missing: [],
+  };
+}
+
 /** The card of a change list to submit. */
 export function ownerCardOfChange(item: { title: string; since: string }, o: { ref: string; description: string }): OwnerCard {
   return { kind: 'submit', rows: [{ key: 'what', label: 'To submit', text: `${o.ref}: ${o.description}` }, { key: 'whyNow', label: 'Why now', text: `${item.title}: ready since ${when(item.since)}` }], answerWith: [], missing: [] };
 }
 
 /** The ordered rows of any owner item. Fail-open: what the source lacks shows as `missing`, never invented. */
-export function ownerCardOfItem(item: { id: string; taskId: string | null; title: string; since: string; origin: { source: string } & Record<string, unknown> }, src: CardSource = {}): OwnerCard | null {
+export function ownerCardOfItem(item: { id: string; taskId: string | null; title: string; since: string; origin: { source: string } & Record<string, unknown>; brief?: BriefStanding | null }, src: CardSource = {}): OwnerCard | null {
   const o = item.origin;
   if (o.source === 'decision') {
     const id = String(o.decisionId);
@@ -242,6 +263,14 @@ export function ownerCardOfItem(item: { id: string; taskId: string | null; title
   if (o.source === 'change') return ownerCardOfChange(item, { ref: String(o.ref), description: String(o.description) });
   if (o.source !== 'ask') return null;
   const ask: CardAsk = src.ask ?? { id: String(o.askId), kind: String(o.askKind), question: String(o.question), options: (o.options as string[]) ?? [], recommend: null, createdAt: item.since };
+  const plain = cardOfQuestion(item, ask, src);
+  const standing = item.brief ?? null;
+  if (standing !== null && standing.gaps.length > 0) return { ...plain, rows: [{ key: 'heldBack', label: 'Not put to the owner', text: heldBackText(standing) }, ...plain.rows] };
+  const ready = readySentence(standing?.brief);
+  return ready ? ownerCardOfBrief(plain, item.id, ask, ready) : plain;
+}
+
+function cardOfQuestion(item: { id: string; taskId: string | null; title: string; since: string }, ask: CardAsk, src: CardSource): OwnerCard {
   if (ask.kind === 'result_review') return ownerCardOfReview(item, ask, src.resultText ?? null, src.blocks, src.optionTexts, src.landings);
   if (ask.kind === 'spec_gap') return ownerCardOfSpecGap(item, ask);
   return ownerCardOfAsk(item, ask, ask.kind === 'decision' || ask.kind === 'direction' ? 'decide' : 'act', src.optionTexts);

@@ -7,7 +7,7 @@ import { buildAway, readOwnerCards, renderAway } from '@kimbiseo/reports';
 
 const SINCE = '2026-12-21T14:26:08.870Z';
 const item = (id: string, kind: ActionItem['kind'], taskId: string | null, origin: unknown): ActionItem =>
-  ({ id, kind, actors: ['person:owner'], taskId, title: `task ${taskId}`, targets: [], input: { type: 'none' }, since: SINCE, priority: 1, origin, dueAt: null, onDue: null, defaultOption: null, reversible: true, projectId: 'P-demo' }) as ActionItem;
+  ({ id, kind, actors: ['person:owner'], taskId, title: `task ${taskId}`, targets: [], input: { type: 'none' }, since: SINCE, priority: 1, origin, dueAt: null, onDue: null, defaultOption: null, reversible: true, projectId: 'P-demo', brief: null }) as ActionItem;
 
 const oldDecisionMeta = {
   v: 1,

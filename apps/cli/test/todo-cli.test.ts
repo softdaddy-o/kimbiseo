@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openBackend } from '../src/backend.js';
 import { openAsHost, kim, makeHome, seedTask } from './helpers.js';
@@ -26,6 +28,32 @@ async function seedAsk(h: TestHome): Promise<{ taskId: string; askId: string }> 
 }
 
 describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
+  it('a question nobody has read for is not in the list of the owner; `todo brief` gives what to read and stores the sentence (2198)', async () => {
+    const h = makeHome();
+    homes.push(h);
+    writeFileSync(join(h.home, 'config', 'owner-questions.json'), JSON.stringify({ briefs: 'on' }));
+    const { taskId, askId } = await seedAsk(h);
+    expect((await kim(h, ['todo'])).stdout).toMatch(/person:owner - 0 open/);
+    const held = (await kim(h, ['todo', '--actor', 'person:coordinator'])).stdout;
+    expect(held).toContain(`ask:${askId}`);
+    expect(held).toContain('not put to the owner: nobody has read for an earlier answer yet');
+    expect((await kim(h, ['show', taskId])).stdout).toContain(`question ${askId} is with the coordinator, not put to the owner`);
+    const reading = JSON.parse((await kim(h, ['todo', 'brief', `ask:${askId}`, '--json'])).stdout) as { searched: unknown; ask: { options: string[] } };
+    const file = join(h.home, 'brief.json');
+    const brief = { state: 'ready', what: 'Shall it go left or right?', options: reading.ask.options.map((id) => ({ id, label: `Way ${id}`, effect: `It goes ${id}.` })), recommend: 'b', recommendWhy: 'It is shorter.' };
+    writeFileSync(file, JSON.stringify(brief));
+    const refused = await kim(h, ['todo', 'brief', `ask:${askId}`, '--file', file]);
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain('searched');
+    writeFileSync(file, JSON.stringify({ ...brief, searched: reading.searched }));
+    expect((await kim(h, ['todo', 'brief', `ask:${askId}`, '--file', file])).stdout).toContain('stored: ready');
+    const shown = (await kim(h, ['todo', 'show', `ask:${askId}`])).stdout;
+    expect(shown).toContain('To decide: Shall it go left or right?');
+    expect(shown).toContain('Way a | then: It goes a.');
+    expect(shown).toContain('Recommended: Way b: It is shorter.');
+    expect((await kim(h, ['todo'])).stdout).toMatch(/person:owner - 1 open/);
+  });
+
   it('lists, shows, answers and then shows nothing', async () => {
     const h = makeHome();
     homes.push(h);

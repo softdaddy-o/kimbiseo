@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import { COORDINATOR_ACTOR, needsReading, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
 import { HealthRulesSchema, createMonitor, evaluate, signalsOf, trackerInputOf, unknownRuleKeys } from '@kimbiseo/health';
 import type { ExternalStore, HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
@@ -81,6 +81,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   });
   const milestones = await safe(() => host.ledger.milestones({ summary: true }));
   const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
+  const heldBack = await safe(() => host.ledger.todo({ actor: COORDINATOR_ACTOR, limit: 1000 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
   const queue = await safe(() => host.dispatcher.queue({ limit: 500 }));
@@ -125,6 +126,9 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
       return rows;
     })() : null,
     inbox: inbox ? inbox.map((e) => ({ entryId: e.id, since: e.at })) : null,
+    heldBackQuestions: heldBack
+      ? heldBack.flatMap((i) => (i.origin.source === 'ask' && i.brief ? [{ askId: i.origin.askId, taskId: i.taskId, toRead: needsReading(i.brief.gaps), since: i.brief.brief?.at ?? i.since }] : []))
+      : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
     inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,
     backup: { lastBackupAt: last ? last.toISOString() : null, lastRestoreTest: test ? { at: test.at, ok: test.ok, backup: test.backup } : null, disabled: d.backupDisabled() },
