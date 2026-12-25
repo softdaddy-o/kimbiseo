@@ -311,6 +311,45 @@ describe('what a new comment does (2198)', () => {
     expect(await found('We go left now.')).toEqual({ ok: true, state: 'answered' });
   });
 
+  it('words that a coordinator only reports keep a new question with the coordinator until they are recorded, in whichever thread', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const far = await mk(h);
+    const other = await mk(h);
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', a.id, { blockedBy: [far.id] }));
+    const { seq } = await say(h, far.id, 'The owner said "go left"', 'coordinator:c1');
+    const elsewhere = await say(h, other.id, 'The owner said "go left"', 'coordinator:c1');
+    const own = await say(h, far.id, 'hello');
+    const { searched } = await read(h, a.askId);
+    const unrecorded = (taskId: string, n: unknown) => file(h, a.askId, { state: 'unrecorded', entry: { taskId, seq: n }, searched });
+    for (const [t, n] of [[far.id, own.seq], [far.id, 9999], [other.id, elsewhere.seq]] as const) expect(await unrecorded(t, n)).toMatchObject({ ok: false, reason: 'not-an-unmarked-report' });
+    expect(await unrecorded(far.id, seq)).toEqual({ ok: true, state: 'unrecorded' });
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+    h.clock.advance(HOUR);
+    expect(await due(h)).toBe(0);
+    const marked = await say(h, far.id, 'The owner: go left', 'coordinator:c1', ['go left']);
+    expect(await due(h)).toBe(1);
+    const again = await read(h, a.askId);
+    expect(await unrecorded(far.id, marked.seq)).toMatchObject({ ok: false });
+    expect(await file(h, a.askId, { state: 'unrecorded', entry: { taskId: far.id, seq: marked.seq }, searched: again.searched })).toMatchObject({ ok: false, reason: 'not-an-unmarked-report' });
+    expect(await file(h, a.askId, { state: 'answered', answer: { taskId: far.id, seq: marked.seq, quote: 'go left' }, searched: again.searched })).toEqual({ ok: true, state: 'answered' });
+  });
+
+  it('a question the owner has is not taken back for a report of their words, and words of the owner in a far thread have it read for again', async () => {
+    const h = await on();
+    const a = await told(h);
+    const { seq } = await say(h, a.id, 'The owner said "go left"', 'coordinator:c1');
+    const { searched } = await read(h, a.askId);
+    expect(await file(h, a.askId, { state: 'unrecorded', entry: { taskId: a.id, seq }, searched })).toMatchObject({ ok: false, reason: 'brief-flawed', detail: ['shown'] });
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+    const far = await mk(h);
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', a.id, { blockedBy: [far.id] }));
+    expect(await due(h)).toBe(0);
+    await say(h, far.id, 'left');
+    expect(await due(h)).toBe(1);
+    expect(await where(h, a)).toEqual(WITH_OWNER);
+  });
+
   it('only a coordinator records words of the owner, and only words that stand in the entry', async () => {
     const h = await on();
     const a = await toAsking(h);

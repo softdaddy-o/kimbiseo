@@ -1872,7 +1872,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   todoCmd
     .command('brief')
     .argument('<itemId>', 'ask:<id>')
-    .option('--file <file>', 'the brief as JSON: state (ready, answered or not-for-owner), searched, and the fields of the state; without it, print what there is to read')
+    .option('--file <file>', 'the brief as JSON: state (ready, answered, not-for-owner or unrecorded), searched, and the fields of the state; without it, print what there is to read')
     .option('--json', 'print one JSON document')
     .description('read for an open question before the owner is asked (owner or coordinator): without --file the threads to read, with it what the reading found')
     .action(async (itemId: string, o: { file?: string; json?: boolean }) => {

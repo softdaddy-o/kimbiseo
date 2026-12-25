@@ -15,7 +15,7 @@ The words are data of the installation because they are in the language of its o
 
 ## The owner's words in a coordinator's entry
 
-Often the owner speaks to a coordinator, who writes it down. Whose words an entry holds is a mark on the entry, never read out of its text: `ref.ownerWords`, a list of passages, set with `kim chat --task <id> --owner-words "<words>" ["<text>"]`. `addThread` takes it from a coordinator only (`owner-words-not-coordinator`) and only when each passage stands in the text, spaces and line breaks aside (`owner-words-not-in-text`); the command puts a missing passage before the text. An entry without the mark records nothing, also an older one with a quotation in it: the reading then leaves the question with the coordinator, who records the words, and the new entry has it read for again at once.
+Often the owner speaks to a coordinator, who writes it down. Whose words an entry holds is a mark on the entry, never read out of its text: `ref.ownerWords`, a list of passages, set with `kim chat --task <id> --owner-words "<words>" ["<text>"]`. `addThread` takes it from a coordinator only (`owner-words-not-coordinator`) and only when each passage stands in the text, spaces and line breaks aside (`owner-words-not-in-text`); the command puts a missing passage before the text. An entry without the mark records nothing, also an older one with a quotation in it: the reading then gives `unrecorded` and names the entry, the question stays with the coordinator, who records the words in any thread that is read for it, and the new entry has it read for again at once. A question the owner already has is never taken back for such a report (`shown`): it stays on the list. An import keeps the entries of its source as they are, marks included.
 
 ## Schema
 
@@ -23,13 +23,14 @@ One nullable column, `asks.brief` (ledger schema 21). The types and the judge ar
 
 | Field | Values | Meaning |
 |---|---|---|
-| `state` | `ready`, `answered`, `not-for-owner` | what the reading found; a null brief is a question nobody has read for |
+| `state` | `ready`, `answered`, `not-for-owner`, `unrecorded` | what the reading found; a null brief is a question nobody has read for |
 | `what` (`ready`) | one line, up to 120 characters | what is to be decided |
 | `options[]` (`ready`) | the ids of the question, each with `label` (40), `effect` (160) and optionally `limits` (200) | the buttons; `effect` says what starts, ends or changes; `limits` says what is forbidden or left out |
 | `recommend`, `recommendWhy` (`ready`) | an option id; one line, up to 200 | the recommendation and the fact it rests on |
 | `checks[]` (`ready`, a result to check) | `text` (120), `state`: `shown`, `said`, `open`; `page` (`name`, `url`) with `shown` and only then | what the result must show, one by one: a page a person can open shows it, only the text of the result says so, not reached |
 | `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words: a whole passage, or a part of at least 6 characters |
 | `reason` (`not-for-owner`) | one line, up to 300 | why nothing is left to decide |
+| `entry` (`unrecorded`) | `taskId`, `seq` | an entry of a coordinator that reports words of the owner which would settle the question and does not mark them |
 | `searched` (always) | list of `taskId`, `upTo` | the threads that were read, each up to its last comment of the owner or a coordinator |
 | `source`, `by`, `at` (always) | `source` as the reading gave it (left out by a person: the one of now; null for the question of a run: only comments have it read for again); `by`, `at` by code | the revision the brief was written from, who wrote it, when |
 
@@ -42,7 +43,7 @@ Who sees a question is derived on every read and never stored: `briefGaps` is em
 | `recommend` | the recommendation is not one of the options |
 | `machine-word` | an internal id, a path of a specification or a status word is in the sentence |
 | `limits`, `checks`, `all-met` | only when it is written: an effect holds a word of `limitWords`; a result to check has no `checks`; "all met" is claimed while a check has no page |
-| `answered`, `not-for-owner` | the state of the brief |
+| `answered`, `not-for-owner`, `unrecorded` | the state of the brief |
 | `owner-commented` | the owner commented on a near thread after the reading, less than two hours ago |
 
 A question without a sentence never goes to the owner, however long it waits: the health signal tells a coordinator.
@@ -54,7 +55,7 @@ The recommendation is the one of the sentence (`recommendOf`), on every list and
 | Who said it | The question for the owner | Read for again |
 |---|---|---|
 | the owner | off the list; after two hours without a reading it comes back with a line that there are newer comments | at once |
-| a coordinator, with words of the owner (`ref.ownerWords`) | stays, with that line | at once |
+| a coordinator, with words of the owner (`ref.ownerWords`), in any thread that is read; or the owner in a far thread | stays, with that line | at once |
 | a coordinator; or the task or the milestone changed | stays, with that line | one hour after the reading |
 | the judgment run, a worker, the dispatcher, the audit, an entry of `notByOwner` | stays | no |
 
@@ -77,7 +78,7 @@ The reading also gives `pages`: the reports attached to the task and the web add
 |---|---|---|---|---|
 | B1 | a run asks a question with its sentence (`run-end:ask`, `ask.brief`) | with the owner | the run, through the ledger | the sentence passes the same checks as in B3; without it, or with a flaw, the question is refused as `ask-brief-missing:<names>`, so the run can correct it. This is the rule of the ledger; no run asks this way yet (runs file a decision, which has the same fields) |
 | B2 | any other question is opened (a result to check, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
-| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in the `ownerWords` of a coordinator's entry, spaces and line breaks aside (else `quote-not-found`): what an agent says the owner meant is no answer |
+| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in the `ownerWords` of a coordinator's entry, spaces and line breaks aside (else `quote-not-found`); for `unrecorded` the entry is one of a coordinator without a mark in a thread that is read (else `not-an-unmarked-report`) and the owner does not have the question yet: what an agent says the owner meant is no answer |
 | B4 | with the coordinator | answered or withdrawn | the coordinator | the answers of the question, unchanged |
 | B5 | with the owner | with the coordinator, and back after two hours | nobody writes, seen on read | `owner-commented` |
 | B6 | not read for (or not read for again) for 2 hours, or not settled by the coordinator for a day | unchanged | health signal `ledger.held_back_questions` | yellow at most; it tells the coordinator |

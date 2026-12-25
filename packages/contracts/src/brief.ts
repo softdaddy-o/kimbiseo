@@ -38,6 +38,7 @@ export const BriefPage = z.object({ name: line(80), url: z.string().max(500).ref
  */
 export const BriefCheck = z.object({ text: line(120), state: z.enum(['shown', 'said', 'open']), page: BriefPage.optional() }).refine((c) => (c.state === 'shown') === (c.page !== undefined), 'a page goes with `shown`, and only with it');
 
+const EntryRef = z.object({ taskId: z.string().min(1), seq: z.number().int().positive() });
 const stamp = { searched: z.array(SearchedThread), source: z.string().nullable(), by: z.string(), at: z.string() };
 
 /** What is stored on a question (`asks.brief`). The state says what the reading found; a null brief is a question nobody has read for yet. */
@@ -48,6 +49,8 @@ export const AskBrief = z.discriminatedUnion('state', [
   z.object({ state: z.literal('answered'), answer: z.object({ taskId: z.string().min(1), seq: z.number().int().positive(), quote: line(500) }), ...stamp }),
   /** There is nothing for the owner to decide. */
   z.object({ state: z.literal('not-for-owner'), reason: line(300), ...stamp }),
+  /** An entry of a coordinator reports words of the owner that would settle it, and does not record them as theirs: the coordinator records them (`ref.ownerWords`) and the question is read for again. */
+  z.object({ state: z.literal('unrecorded'), entry: EntryRef, ...stamp }),
 ]);
 export type AskBrief = z.infer<typeof AskBrief>;
 
@@ -57,6 +60,7 @@ export const AskBriefInput = z.discriminatedUnion('state', [
   given({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200), checks: z.array(BriefCheck).max(8).default([]) }),
   given({ state: z.literal('answered'), answer: z.object({ taskId: z.string().min(1), seq: z.number().int().positive(), quote: line(500) }) }),
   given({ state: z.literal('not-for-owner'), reason: line(300) }),
+  given({ state: z.literal('unrecorded'), entry: EntryRef }),
 ]);
 export type AskBriefInput = z.infer<typeof AskBriefInput>;
 
@@ -69,6 +73,8 @@ export interface BriefAsk {
   options: readonly string[];
   recommend: string | null;
   assignee?: string | null;
+  /** The brief that is stored now. */
+  brief?: AskBrief | null | undefined;
 }
 
 /**
@@ -108,7 +114,7 @@ export const holdsQuote = (passages: readonly string[], quote: string): boolean 
 export interface BriefNews {
   /** A comment of the owner. Only this takes a question off the owner's list. */
   owner: string | null;
-  /** A coordinator's word-for-word record of the owner: read for it at once, the question stays where it is. */
+  /** Words of the owner that a coordinator recorded, in any thread that is read for the question, or that the owner wrote in a far one: read for it at once, the question stays where it is. */
   record: string | null;
   /** A comment of a coordinator, or a change of what the question was asked from. */
   other: string | null;
@@ -125,8 +131,8 @@ const MACHINE_WORDS: readonly RegExp[] = [
 ];
 export const hasMachineWord = (s: string): boolean => MACHINE_WORDS.some((r) => r.test(s));
 
-/** The names `briefGaps` can return. `unread`: nobody has read for this question yet. `answered` and `not-for-owner`: the reading found that the owner is not to be asked. `owner-commented`: the owner said something since. */
-export type BriefGap = 'unread' | 'answered' | 'not-for-owner' | 'options' | 'recommend' | 'machine-word' | 'limits' | 'checks' | 'all-met' | 'owner-commented';
+/** The names `briefGaps` can return. `unread`: nobody has read for this question yet. `answered` and `not-for-owner`: the reading found that the owner is not to be asked. `unrecorded`: only an unmarked report of the owner's words settles it. `shown` (on writing only): the owner already has the question, so such a report does not take it back. `owner-commented`: the owner said something since. */
+export type BriefGap = 'unread' | 'answered' | 'not-for-owner' | 'unrecorded' | 'shown' | 'options' | 'recommend' | 'machine-word' | 'limits' | 'checks' | 'all-met' | 'owner-commented';
 
 /** How long a comment of the owner keeps a question off the owner's list while it is read for again; after that it comes back with a line that says so. A judgment run that does not work must not swallow a question. */
 export const BRIEF_HIDE_MS = 2 * 60 * 60 * 1000;
@@ -141,6 +147,7 @@ export function unsearched(searched: readonly SearchedThread[], required: readon
 
 /** What is wrong with the sentence of a `ready` brief for this question; empty for the other states. `words`: also the rules that need the words of the installation (on writing). */
 export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief, words?: BriefWords): BriefGap[] {
+  if (brief.state === 'unrecorded' && words && ask.brief?.state === 'ready') return ['shown'];
   if (brief.state !== 'ready') return [];
   const out: BriefGap[] = [];
   // Every option of the question is explained and none is added: the buttons are the options of the question.
@@ -167,6 +174,7 @@ export function flawText(f: BriefGap, ask: BriefAsk): string {
     case 'limits': return 'an effect says what starts, ends or changes; put what is forbidden or left out into `limits`';
     case 'checks': return 'a result to check needs `checks`: what it must show, one by one';
     case 'all-met': return 'do not say that everything is met while a check has no page: say what is confirmed';
+    case 'shown': return 'the owner has this question already, so a report without `ownerWords` does not take it back: write `ready` again';
     default: return f;
   }
 }
@@ -209,6 +217,7 @@ export function heldBackText(s: BriefStanding): string {
   const b = s.brief;
   if (b?.state === 'answered') return `the owner has already answered: #${b.answer.taskId} entry ${b.answer.seq}: "${b.answer.quote}"`;
   if (b?.state === 'not-for-owner') return `nothing for the owner to decide: ${b.reason}`;
+  if (b?.state === 'unrecorded') return `#${b.entry.taskId} entry ${b.entry.seq} reports words of the owner that may settle it: record them with kim chat --task ${b.entry.taskId} --owner-words "<words>"`;
   if (s.gaps.includes('owner-commented')) return 'the owner commented since; it is read for again and comes back within two hours';
   if (s.gaps.includes('options')) return 'there is nothing to choose from (no options, or an item without a proposed value): find the value, or file a decision with options';
   if (b === null) return 'nobody has read for an earlier answer yet';

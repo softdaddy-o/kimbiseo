@@ -58,6 +58,8 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
       for (const id of mentioned(m.goal)) if (await tx.get('tasks', id)) { near.add(id); all.add(id); }
       for (const dep of (m.dependsOn as string[] | null) ?? []) await ofMilestone(dep, [all]);
     }
+    // The thread that is to get the owner's words stays in the list until the question is read for again.
+    if (ask.brief?.state === 'unrecorded') all.add(ask.brief.entry.taskId);
     if (project !== null) for (const t of await tx.find('tasks', { where: { project, milestone: { isNull: true } }, orderBy: [{ field: 'updatedAt', dir: 'desc' }], limit: LOOSE_TASKS })) all.add(t.id as string);
     return { near: [...near], all: [...all] };
   }
@@ -95,16 +97,17 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     const brief = ask.brief;
     if (brief === null || !wantsBrief(ask)) return NO_NEWS;
     const read = new Map(brief.searched.map((s) => [s.taskId, s.upTo]));
-    const { near } = await threadsOf(tx, ask);
-    const fresh = (await ownComments(tx, near, { gte: brief.at })).filter((e) => Number(e.seq) > (read.get(e.taskId as string) ?? 0));
+    const { near, all } = await threadsOf(tx, ask);
+    const isNear = (e: Rec): boolean => near.includes(e.taskId as string);
+    const fresh = (await ownComments(tx, all, { gte: brief.at })).filter((e) => Number(e.seq) > (read.get(e.taskId as string) ?? 0));
     const first = (of: (e: Rec) => boolean): string | null => { const e = fresh.find(of); return e ? String(e.at) : null; };
     const source = await sourceOf(tx, ask);
     // A milestone keeps no time of its last change; the time of the reading stands for it.
     const changed = source !== null && brief.source !== null && source.key !== brief.source ? [source.at, brief.at].sort()[1]! : null;
-    const said = first((e) => byOf(e) === 'coordinator');
+    const said = first((e) => byOf(e) === 'coordinator' && isNear(e));
     return {
-      owner: first((e) => byOf(e) === 'owner'),
-      record: first((e) => byOf(e) === 'coordinator' && ownerWordsOf(e).length > 0),
+      owner: first((e) => byOf(e) === 'owner' && isNear(e)),
+      record: first((e) => ownerWordsOf(e).length > 0 && (byOf(e) === 'coordinator' || !isNear(e))),
       other: said !== null && changed !== null ? [said, changed].sort()[0]! : (said ?? changed),
     };
   }
@@ -152,9 +155,11 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     const order = [...found].sort((a, b) => Number(near.includes(b.taskId as string)) - Number(near.includes(a.taskId as string)) || Number(b.seq) - Number(a.seq));
     for (const e of order) {
       const text = String(e.text).slice(0, ENTRY_CHARS);
-      if (text.length > room) break;
-      room -= text.length;
-      comments.push({ taskId: e.taskId as string, seq: Number(e.seq), at: String(e.at), by: byOf(e)!, text, ...(byOf(e) === 'coordinator' && ownerWordsOf(e).length > 0 ? { ownerWords: ownerWordsOf(e).map((w) => w.slice(0, ENTRY_CHARS)) } : {}) });
+      const marked = byOf(e) === 'coordinator' ? ownerWordsOf(e).map((w) => w.slice(0, ENTRY_CHARS)) : [];
+      const size = text.length + marked.join('').length;
+      if (size > room) break;
+      room -= size;
+      comments.push({ taskId: e.taskId as string, seq: Number(e.seq), at: String(e.at), by: byOf(e)!, text, ...(marked.length > 0 ? { ownerWords: marked } : {}) });
     }
     const tasks: BriefReading['tasks'] = [];
     for (const id of all) {
@@ -196,8 +201,13 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     if (missed.length > 0) return { ok: false, reason: 'unsearched', detail: missed };
     const flaws = briefFlaws(ask, given, d.settings);
     if (flaws.length > 0) return { ok: false, reason: 'brief-flawed', detail: flaws };
+    const entry = async (r: { taskId: string; seq: number }): Promise<Rec | undefined> => ((await tx.find('thread', { where: { taskId: r.taskId, seq: r.seq }, limit: 1 })) as Rec[])[0];
+    if (given.state === 'unrecorded') {
+      const e = await entry(given.entry);
+      if (!e || !all.includes(given.entry.taskId) || byOf(e) !== 'coordinator' || ownerWordsOf(e).length > 0) return { ok: false, reason: 'not-an-unmarked-report', detail: [`${given.entry.taskId}:${given.entry.seq}`] };
+    }
     if (given.state === 'answered') {
-      const e = ((await tx.find('thread', { where: { taskId: given.answer.taskId, seq: given.answer.seq }, limit: 1 })) as Rec[])[0];
+      const e = await entry(given.answer);
       // The owner's own entry, or the words a coordinator's entry records as theirs (`ref.ownerWords`); what an agent says the owner meant is no answer.
       if (!e || !holdsQuote(ownerWordsOf(e), given.answer.quote)) return { ok: false, reason: 'quote-not-found', detail: [`${given.answer.taskId}:${given.answer.seq}`] };
     }

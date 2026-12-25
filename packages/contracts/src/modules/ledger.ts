@@ -727,7 +727,7 @@ export const ledgerContract = defineContract({
     /** B3 (question-brief.md): a coordinator or the owner stores what a reading for an open question found. Refused with the names of what is missing. */
     briefQuestion: {
       req: z.object({ commandId: z.string().min(1), askId: z.string().min(1), brief: z.unknown(), actor: z.string() }),
-      res: z.union([z.object({ ok: z.literal(true), state: z.enum(['ready', 'answered', 'not-for-owner']) }), z.object({ ok: z.literal(false), reason: z.string(), detail: z.array(z.string()) })]),
+      res: z.union([z.object({ ok: z.literal(true), state: z.enum(['ready', 'answered', 'not-for-owner', 'unrecorded']) }), z.object({ ok: z.literal(false), reason: z.string(), detail: z.array(z.string()) })]),
     },
     /** AI-4: T8. */
     assignTodo: { req: AssignTodoReq, res: AssignTodoRes },

@@ -411,6 +411,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         context: {
           question: { askId: ask.id, kind: ask.kind, decision: ask.decision, text: ask.question, options: ask.options, recommend: ask.recommend, items: ask.items?.filter((x) => x.path !== 'budget') ?? null, // turns and minutes are never put to the owner
              openedAt: ask.createdAt, title: r.title, about: r.about, result },
+          shown: ask.brief?.state === 'ready',
           searched: r.searched,
           source: r.source,
           tasks: r.tasks,

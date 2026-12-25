@@ -23,6 +23,7 @@ const cases: Array<[string, BriefAsk, AskBrief | null, BriefNews, BriefGap[]]> =
   ['a machine word in the sentence', ask, ready({ what: 'The run ended: not-retryable. What now?' }), facts, ['machine-word']],
   ['a machine word in an effect', ask, ready({ options: [{ id: 'hold', label: 'Hold', effect: 'scope.forbid stays open' }, { id: 'close', label: 'Close', effect: 'It ends.' }] }), facts, ['machine-word']],
   ['the owner has already answered', ask, { state: 'answered', answer: { taskId: 't1', seq: 3, quote: 'later' }, ...stamp }, facts, ['answered']],
+  ['an unmarked report of the owner', ask, { state: 'unrecorded', entry: { taskId: 't1', seq: 3 }, ...stamp }, facts, ['unrecorded']],
   ['nothing to decide', ask, { state: 'not-for-owner', reason: 'another session does the work', ...stamp }, facts, ['not-for-owner']],
   ['a comment of the owner an hour ago', ask, ready(), { ...facts, owner: '2030-01-01T04:00:00.000Z' }, ['owner-commented']],
   ['a comment of the owner two hours ago that nobody could read for', ask, ready(), { ...facts, owner: '2030-01-01T03:00:00.000Z' }, []],
