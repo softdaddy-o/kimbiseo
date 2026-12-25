@@ -73,67 +73,29 @@ export interface BriefAsk {
 
 /**
  * The setting of an installation (`owner-questions.json`). `notByOwner`: entries stored under the owner's name that somebody else wrote. The words are data of the installation, in the
- * language of its owner: `ownerNames` and `verbatimWords` say how a coordinator marks a word-for-word record of the owner, `linkWords` may stand in such a label, `paraphraseWords` say that it is none, `limitWords` belong in `limits`, `allMetWords` claim that nothing is left open.
+ * language of its owner: `limitWords` belong in `limits`, `allMetWords` claim that nothing is left open.
  */
 export const OwnerQuestions = z.object({
   briefs: z.enum(['off', 'on']).default('off'),
   notByOwner: z.array(z.number().int().positive()).default([]),
-  ownerNames: z.array(z.string().min(1)).default(['the owner']),
-  verbatimWords: z.array(z.string().min(1)).default(['verbatim', 'word for word']),
-  paraphraseWords: z.array(z.string().min(1)).default(['not ', 'summary', 'gist', 'paraphrase', 'verdict']),
-  linkWords: z.array(z.string().min(1)).default(['from', 'of', 'then', 'words']),
   limitWords: z.array(z.string().min(1)).default(['must not', 'not allowed', 'forbidden']),
   allMetWords: z.array(z.string().min(1)).default(['all criteria are met', 'every criterion is met']),
 }).strict();
 export type OwnerQuestions = z.infer<typeof OwnerQuestions>;
 export type BriefWords = Pick<OwnerQuestions, 'limitWords' | 'allMetWords'>;
-type RecordWords = Pick<OwnerQuestions, 'ownerNames' | 'verbatimWords' | 'paraphraseWords' | 'linkWords'>;
 
 const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim();
-const CLOSES: Record<string, string> = { '"': '"', '\u201C': '\u201D', '\u300C': '\u300D' };
-const QUOTE_MARK = /["\u201C\u201D\u300C\u300D]/;
-/** The quoted passages and the blocks of `>` lines of a text, in order. A mark inside a word (5", a missing space) opens nothing. */
-function passagesOf(text: string): Array<{ start: number; end: number; words: string }> {
-  const out: Array<{ start: number; end: number; words: string }> = [];
-  const blocks = [...text.matchAll(/(^|\n)((?:[ \t]*>[^\n]*(?:\n|$))+)/g)].map((m) => ({ start: m.index + m[1]!.length, end: m.index + m[0].length, words: m[2]!.replace(/^[ \t]*>[ \t]?/gm, '') }));
-  for (let i = 0; i < text.length; i++) {
-    const block = blocks.find((x) => x.start === i);
-    const close = CLOSES[text[i]!];
-    const until = block || close === undefined || (i > 0 && !/[\s([:,.*_`-]/.test(text[i - 1]!)) ? -1 : text.indexOf(close, i + 1);
-    if (block) out.push(block);
-    else if (until > i + 1) out.push({ start: i, end: until + 1, words: text.slice(i + 1, until) });
-    else continue;
-    i = out.at(-1)!.end - 1;
-  }
-  return out;
-}
-/** A label is a record of the owner only when nothing is left of it but what the installation knows: a name of the owner and a verbatim word, both needed, and link words, times, numbers and marks. */
-function isRecordLabel(label: string, w: RecordWords): boolean {
-  const low = (list: readonly string[]): string[] => [...list].sort((a, b) => b.length - a.length).map((x) => x.toLowerCase());
-  const [names, words, links] = [low(w.ownerNames), low(w.verbatimWords), low(w.linkWords)];
-  const has = (s: string, list: readonly string[]): boolean => list.some((x) => s.includes(x));
-  if (has(label, low(w.paraphraseWords))) return false;
-  // Of a parenthesis (a time, a channel) only the part that names the owner or holds a verbatim word belongs to the label.
-  const flat = label.replace(/\(([^()]*)\)?/g, (_, inside: string) => ` ${inside.split(',').filter((x) => has(x, names) || has(x, words)).join(' ')} `);
-  const said = flat.slice(Math.max(...['. ', '; ', '? ', '! '].map((x) => flat.lastIndexOf(x))) + 1);
-  if (!has(said, names) || !has(said, words)) return false;
-  return [...names, ...words, ...links].reduce((t, x) => t.replaceAll(x, ' '), said).replace(/[\d\s:,/#~+-]/g, '') === '';
-}
 /**
- * The words of the owner that a coordinator recorded word for word in an entry: a quoted passage or a block of `>` lines right after a label like `Verbatim (the owner, 10:00):`. The label is the text
- * between the passage and the quotation before it: what is on the passage's own line, else the line above when that ends with a colon. So one label counts for one passage, and everything else in the entry
- * is the coordinator's own text, a question quoted for the owner too. In doubt it is no record: the question then stays with the owner. Pure.
+ * The owner's own words in an entry of a coordinator, as the entry says it itself (`ref.ownerWords`, set with `kim chat --owner-words`): every passage stands in the text too. Null: the entry records none.
+ * Whose words a text holds is never read out of the text. The ledger takes the mark from a coordinator only. Pure.
  */
-export function recordedWords(text: string, w: RecordWords): string[] {
-  const bare = (s: string): string => s.replace(/[*_`[\]]/g, '').replace(/^\s*(?:-|\d+[.)])(?=\s|$)/, '').trim().toLowerCase();
-  let from = 0;
-  return passagesOf(text).flatMap(({ start, end, words }) => {
-    const between = text.slice(from, start).split(QUOTE_MARK).at(-1)!.split(/\r?\n/);
-    from = end;
-    const own = bare(between.pop()!);
-    const above = bare(between.reverse().find((l) => l.trim() !== '') ?? '');
-    return isRecordLabel(own !== '' ? own : above.endsWith(':') ? above : '', w) ? [words] : [];
-  });
+export function recordedWords(text: string, ref: unknown): { words: string[]; missing: string[] } | null {
+  const given = (ref as { ownerWords?: unknown } | null | undefined)?.ownerWords;
+  if (given === undefined || given === null) return null;
+  const words = (Array.isArray(given) ? given : [given]).map((x) => (typeof x === 'string' ? x : ''));
+  const whole = squeeze(text);
+  const missing = words.filter((x) => squeeze(x) === '' || !whole.includes(squeeze(x)));
+  return { words: words.filter((x) => !missing.includes(x)), missing };
 }
 const MIN_QUOTE = 6;
 /** Whether `quote` is in one of these passages, spaces and line breaks aside. A part of a passage must be long enough to say something: a single word stands in almost every text. */

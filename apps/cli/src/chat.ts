@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, readySentence, sleep } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, readySentence, recordedWords, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -29,7 +29,7 @@ const AUTHOR = 'user';
 const CHANNEL = 'cli';
 const NO_JUDGMENT = 'no judgment plugin is installed, so the entry stays new until one is';
 /** Options that take a value, so that the bare form can tell the text from an option value. */
-const VALUE_OPTIONS = new Set(['--task', '--wait', '--command-id']);
+const VALUE_OPTIONS = new Set(['--task', '--wait', '--command-id', '--owner-words']);
 
 /**
  * The bare form `kim "<text>" [--task <id>]`: when the only positional argument is not a command name, it is the text of
@@ -113,12 +113,18 @@ type Sent = { ok: true; entry: 'inbox'; id: string } | { ok: true; entry: 'threa
 /** The longest sentence that is sent as one entry. It goes into a judgment prompt, so it is bounded here, at the entrance. */
 export const MAX_ENTRY_CHARS = 4000;
 
-async function sendEntry(b: Backend, commandId: string, text: string, taskId: string | null): Promise<Sent> {
+/** The text of an entry that records words of the owner: the passages it does not hold yet come first, in quotation marks. */
+export function withOwnerWords(text: string | undefined, words: readonly string[]): string {
+  const missing = recordedWords(text ?? '', { ownerWords: words })!.missing;
+  return [...missing.filter((w) => w.trim() !== '').map((w) => `"${w.trim()}"`), ...(text === undefined ? [] : [text])].join('\n\n');
+}
+
+async function sendEntry(b: Backend, commandId: string, text: string, taskId: string | null, ownerWords: string[] = []): Promise<Sent> {
   if (text.length > MAX_ENTRY_CHARS) return { ok: false, reason: `the text is ${text.length} characters; at most ${MAX_ENTRY_CHARS} are sent as one entry. Shorten it or split it.` };
   const reused = { ok: false as const, reason: `command id ${commandId} was already used for another kind of entry; nothing was written` };
   try {
     if (taskId) {
-      const r = await b.ledger.addThread({ commandId, taskId, by: AUTHOR, kind: 'comment', text, runId: null, ref: null });
+      const r = await b.ledger.addThread({ commandId, taskId, by: AUTHOR, kind: 'comment', text, runId: null, ref: ownerWords.length > 0 ? { ownerWords } : null });
       if (!r.ok) return { ok: false, reason: r.reason };
       // A repeated command id gives back the first answer as it was; one of another kind has no `seq`, and nothing was written here.
       return typeof r.seq === 'number' ? { ok: true, entry: 'thread', taskId, seq: r.seq, by: r.by ?? AUTHOR } : reused;
@@ -406,18 +412,24 @@ export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
     .argument('[text]', 'the text to send; `-` reads standard input (without any text, an interactive conversation opens in this terminal)')
     .option('--file <path>', 'send the text of this file (`-`: standard input); the safe way to send more than one line')
     .option('--task <id>', 'send the sentence as a comment on this task (123 or #123; quote #123 in a shell, a bare # starts a comment) instead of as a new request')
+    .option('--owner-words <words>', 'with --task, for a coordinator: the exact words of the owner that this entry records (again for more passages); put before the text when it does not hold them', (v: string, all: string[]) => [...all, v], [] as string[])
     .option('--wait <seconds>', 'one-shot: wait up to this long for the assistant\'s reply', '0')
     .option('--command-id <id>', 'one-shot: the command id, so that a repeat writes nothing')
     .option('--json', 'one-shot: print one JSON document')
     .description('talk to KimBiseo in plain sentences: `kim chat "<text>"` sends one and exits, `kim chat` opens a conversation; `kim "<text>"` is the same as the first form. ' + FILE_HELP)
-    .action(async (given: string | undefined, o: { task?: string; wait: string; commandId?: string; json?: boolean; file?: string }) => {
+    .action(async (given: string | undefined, o: { task?: string; wait: string; commandId?: string; json?: boolean; file?: string; ownerWords: string[] }) => {
       const got = textFrom(given, o.file);
       if (!got.ok) {
         io.err(`error: ${got.reason}`);
         process.exitCode = 2;
         return;
       }
-      const text = got.text;
+      if (o.ownerWords.length > 0 && o.task === undefined) {
+        io.err('error: --owner-words is for a comment on a task; give --task');
+        process.exitCode = 2;
+        return;
+      }
+      const text = o.ownerWords.length > 0 ? withOwnerWords(got.text, o.ownerWords) : got.text;
       const pollMs = Number(process.env.KIM_CHAT_POLL_MS ?? '2000');
       if (text === undefined) {
         if (o.json || o.commandId) {
@@ -451,7 +463,7 @@ export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
         io,
         async (b) => {
           const commandId = o.commandId ?? d.newCommandId('chat');
-          const sent = await sendEntry(b, commandId, text, o.task === undefined ? null : (parseTaskId(o.task.trim()) ?? o.task));
+          const sent = await sendEntry(b, commandId, text, o.task === undefined ? null : (parseTaskId(o.task.trim()) ?? o.task), o.ownerWords);
           if (!sent.ok) {
             d.emit(io, o.json, { ok: false, reason: sent.reason, commandId }, () => io.err(`refused: ${sent.reason}`));
             process.exitCode = 1;

@@ -143,6 +143,26 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     ]);
   });
 
+  it('--owner-words marks the exact words of the owner in the entry of a coordinator, and nobody else can set the mark', async () => {
+    const h = home();
+    const taskId = await seedTask(h, 'say hello');
+    const marks = async () => (await inLedger(h, (be) => be.ledger.thread({ taskId }))).filter((e) => e.kind === 'comment').map((e) => [e.text, e.ref]);
+    expect(await kim(h, ['chat', '--owner-words', 'go left', '--task', taskId])).toMatchObject({ code: 1, stderr: expect.stringContaining('owner-words-not-coordinator') });
+    const issued = openCredentialStore(h.home).issue(USER, 'user', { kind: 'coordinator', subject: '0f8fad5b-d9cb-469f-a165-70867728950e' });
+    if (!('token' in issued)) throw new Error(issued.refusal);
+    h.env.KIM_TOKEN = issued.token;
+    expect((await kim(h, ['chat', '--owner-words', 'go left', '--task', taskId])).code).toBe(0);
+    expect((await kim(h, ['chat', 'The owner said go left, then stop. So we start.', '--owner-words', 'go left', '--owner-words', 'not today', '--task', taskId])).code).toBe(0);
+    expect((await kim(h, ['chat', 'nothing marked', '--task', taskId])).code).toBe(0);
+    expect(await kim(h, ['chat', 'a request', '--owner-words', 'go left'])).toMatchObject({ code: 2 });
+    expect(await kim(h, ['chat', 'empty', '--owner-words', ' ', '--task', taskId])).toMatchObject({ code: 1, stderr: expect.stringContaining('owner-words-not-in-text') });
+    expect(await marks()).toEqual([
+      ['"go left"', { ownerWords: ['go left'] }],
+      ['"not today"\n\nThe owner said go left, then stop. So we start.', { ownerWords: ['go left', 'not today'] }],
+      ['nothing marked', null],
+    ]);
+  });
+
   it('without a server: worker credentials alone leave the one user the owner; a credentials file that cannot be read makes nobody the owner', async () => {
     const h = home();
     const taskId = await seedTask(h, 'say hello');

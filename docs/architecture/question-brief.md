@@ -8,12 +8,14 @@ Setting: `owner-questions.json` in the config folder. Missing, unreadable or `br
 |---|---|---|
 | `briefs` | `off` | `on`: the rules of this page hold |
 | `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
-| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines right after a label such as `Verbatim (the owner, 10:00):`. The label is the text between it and the quotation before it: on its own line, else the line above when that ends with a colon. Both a name and a verbatim word are needed |
-| `linkWords`, `paraphraseWords` | `from`, `of`, `then`, `words`; `not `, `summary`, `gist`, `paraphrase`, `verdict` | what else may stand in a label (with times, numbers and a parenthesis); any other word makes it no record, and so does a paraphrase word in its parenthesis. In doubt the question stays with the owner |
 | `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
 | `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
 
 The words are data of the installation because they are in the language of its owner.
+
+## The owner's words in a coordinator's entry
+
+Often the owner speaks to a coordinator, who writes it down. Whose words an entry holds is a mark on the entry, never read out of its text: `ref.ownerWords`, a list of passages, set with `kim chat --task <id> --owner-words "<words>" ["<text>"]`. `addThread` takes it from a coordinator only (`owner-words-not-coordinator`) and only when each passage stands in the text, spaces and line breaks aside (`owner-words-not-in-text`); the command puts a missing passage before the text. An entry without the mark records nothing, also an older one with a quotation in it: the reading then leaves the question with the coordinator, who records the words, and the new entry has it read for again at once.
 
 ## Schema
 
@@ -52,7 +54,7 @@ The recommendation is the one of the sentence (`recommendOf`), on every list and
 | Who said it | The question for the owner | Read for again |
 |---|---|---|
 | the owner | off the list; after two hours without a reading it comes back with a line that there are newer comments | at once |
-| a coordinator, with a word-for-word record of the owner | stays, with that line | at once |
+| a coordinator, with words of the owner (`ref.ownerWords`) | stays, with that line | at once |
 | a coordinator; or the task or the milestone changed | stays, with that line | one hour after the reading |
 | the judgment run, a worker, the dispatcher, the audit, an entry of `notByOwner` | stays | no |
 
@@ -75,7 +77,7 @@ The reading also gives `pages`: the reports attached to the task and the web add
 |---|---|---|---|---|
 | B1 | a run asks a question with its sentence (`run-end:ask`, `ask.brief`) | with the owner | the run, through the ledger | the sentence passes the same checks as in B3; without it, or with a flaw, the question is refused as `ask-brief-missing:<names>`, so the run can correct it. This is the rule of the ledger; no run asks this way yet (runs file a decision, which has the same fields) |
 | B2 | any other question is opened (a result to check, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
-| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in a coordinator's word-for-word record of the owner, spaces and line breaks aside (else `quote-not-found`): what an agent says the owner meant is no answer |
+| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in the `ownerWords` of a coordinator's entry, spaces and line breaks aside (else `quote-not-found`): what an agent says the owner meant is no answer |
 | B4 | with the coordinator | answered or withdrawn | the coordinator | the answers of the question, unchanged |
 | B5 | with the owner | with the coordinator, and back after two hours | nobody writes, seen on read | `owner-commented` |
 | B6 | not read for (or not read for again) for 2 hours, or not settled by the coordinator for a day | unchanged | health signal `ledger.held_back_questions` | yellow at most; it tells the coordinator |

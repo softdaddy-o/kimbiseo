@@ -76,8 +76,8 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
   const others = new Set(d.settings.notByOwner);
   /** Who a comment is by: the owner, a coordinator, or nobody that counts (a worker, a judgment run, or somebody else under the owner's name). */
   const byOf = (e: Rec): 'owner' | 'coordinator' | null => (e.by === 'user' ? (others.has(Number(e.seq)) ? null : 'owner') : isOwnerActor(String(e.by)) ? 'coordinator' : null);
-  /** The words of the owner in an entry: all of it when the owner wrote it, the word-for-word records in it when a coordinator did. */
-  const ownerWordsOf = (e: Rec): string[] => (byOf(e) === 'owner' ? [String(e.text)] : byOf(e) === 'coordinator' ? recordedWords(String(e.text), d.settings) : []);
+  /** The words of the owner in an entry: all of it when the owner wrote it, what it records as theirs when a coordinator did. */
+  const ownerWordsOf = (e: Rec): string[] => (byOf(e) === 'owner' ? [String(e.text)] : byOf(e) === 'coordinator' ? (recordedWords(String(e.text), e.ref)?.words ?? []) : []);
 
   /** The comments of the owner and of coordinators in these threads (`since`: only the ones from then on), oldest first. */
   async function ownComments(tx: Tx, ids: readonly string[], since?: { gte: string }): Promise<Rec[]> {
@@ -198,7 +198,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     if (flaws.length > 0) return { ok: false, reason: 'brief-flawed', detail: flaws };
     if (given.state === 'answered') {
       const e = ((await tx.find('thread', { where: { taskId: given.answer.taskId, seq: given.answer.seq }, limit: 1 })) as Rec[])[0];
-      // The owner's own entry, or a coordinator's word-for-word record of the owner; what an agent says the owner meant is no answer.
+      // The owner's own entry, or the words a coordinator's entry records as theirs (`ref.ownerWords`); what an agent says the owner meant is no answer.
       if (!e || !holdsQuote(ownerWordsOf(e), given.answer.quote)) return { ok: false, reason: 'quote-not-found', detail: [`${given.answer.taskId}:${given.answer.seq}`] };
     }
     // What the writer read counts: a change of the task or the milestone while it was read has the question read for again.

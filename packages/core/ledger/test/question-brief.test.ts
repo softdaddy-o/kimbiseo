@@ -9,7 +9,7 @@ import type { H } from './helpers.js';
 const OWNER = 'person:owner';
 const on = (over: Record<string, unknown> = {}) => boot({ questionBriefs: OwnerQuestions.parse({ briefs: 'on', ...over }) });
 const MIN = 60_000;
-const say = async (h: H, taskId: string, text: string, by = 'user') => ok(h.c.addThread({ commandId: h.cid(), taskId, by, kind: 'comment', text } as never));
+const say = async (h: H, taskId: string, text: string, by = 'user', ownerWords?: string[]) => ok(h.c.addThread({ commandId: h.cid(), taskId, by, kind: 'comment', text, ref: ownerWords ? { ownerWords } : null } as never));
 const list = async (h: H, actor: string) => (await h.c.todo({ actor })).map((i) => i.id);
 /** Where the question is on every surface: the owner's list, the owner's questions, the audience of the page. */
 async function where(h: H, a: { id: string; askId: string }) {
@@ -252,7 +252,7 @@ describe('what a new comment does (2198)', () => {
     await say(h, a.id, 'my reason is above', 'coordinator:c1');
     h.clock.advance(5 * HOUR);
     expect(await due(h)).toBe(0);
-    await say(h, a.id, 'Verbatim, the owner:\n"ask me again"', 'coordinator:c1');
+    await say(h, a.id, 'The owner: ask me again', 'coordinator:c1', ['ask me again']);
     expect(await due(h)).toBe(1);
     expect(await where(h, a)).toEqual(WITH_COORDINATOR);
   });
@@ -299,16 +299,25 @@ describe('what a new comment does (2198)', () => {
     expect((await h.c.briefsDue({})).map((x) => x.askId)).toEqual([a.askId]);
   });
 
-  it('only words of the owner are an answer: a record word for word is, what a coordinator says about the owner is not; spaces and line breaks do not matter', async () => {
+  it('only words of the owner are an answer: what a coordinator marks as theirs is, what a coordinator says about the owner is not; spaces and line breaks do not matter', async () => {
     const h = await on();
     const a = await toAsking(h);
-    const e = await say(h, a.id, 'Verbatim, from the owner:\n"We go\nleft  now."\n\n- So the owner wants left.\n- Question for the owner: "Shall we go right?"', 'coordinator:c1');
+    const e = await say(h, a.id, 'Verbatim, from the owner:\n"We go\nleft  now."\n\n- So the owner wants left.\n- Verbatim, from the owner: "Shall we go right?"', 'coordinator:c1', ['We go\nleft  now.']);
     const r = await read(h, a.askId);
     expect(r.comments[0]).toMatchObject({ by: 'coordinator', ownerWords: ['We go\nleft  now.'] });
     const found = (quote: string) => file(h, a.askId, { state: 'answered', answer: { taskId: a.id, seq: e.seq, quote }, searched: r.searched });
     expect(await found('So the owner wants left.')).toMatchObject({ ok: false, reason: 'quote-not-found' });
     expect(await found('Shall we go right?')).toMatchObject({ ok: false, reason: 'quote-not-found' });
     expect(await found('We go left now.')).toEqual({ ok: true, state: 'answered' });
+  });
+
+  it('only a coordinator records words of the owner, and only words that stand in the entry', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const add = (by: string, ownerWords: unknown) => h.c.addThread({ commandId: h.cid(), taskId: a.id, by, kind: 'comment', text: 'The owner said: go left', ref: { ownerWords } } as never);
+    for (const by of ['user', 'unknown', 'session:s1', 'declared:s1', 'worker:r1']) expect(await add(by, ['go left'])).toMatchObject({ ok: false, reason: 'owner-words-not-coordinator' });
+    for (const words of [['go right'], ['go left', 'go right'], [''], []]) expect(await add('coordinator:c1', words)).toMatchObject({ ok: false, reason: 'owner-words-not-in-text' });
+    expect(await add('coordinator:c1', ['go left'])).toMatchObject({ ok: true });
   });
 });
 

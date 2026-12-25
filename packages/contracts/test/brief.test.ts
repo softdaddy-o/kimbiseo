@@ -64,39 +64,13 @@ describe('briefGaps', () => {
     expect(briefReread(q, ready({ by: 'coordinator:c1' }), { ...NO_NEWS, other: at }, now + 1_800_000)).toBeNull();
   });
 
-  it('finds the recorded words of the owner and nothing a coordinator says', () => {
-    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'], paraphraseWords: ['summary'], linkWords: ['from', 'of', 'then'] };
-    expect(recordedWords('Verbatim (the owner, 10:00):\n> do it\n> today\n\n- so we start', w)).toEqual(['do it\ntoday\n']);
-    expect(recordedWords('Checked. Order of the owner "look at all of them", 22:46', w)).toEqual(['look at all of them']);
-    expect(recordedWords('Checked (order of the owner "look at all of them", 22:46)', w)).toEqual([]);
-    // The label itself names the owner: a name in the lines above does not say whose words these are.
-    expect(recordedWords('The owner asked for a review.\n- verbatim: "PASS, close it now"', w)).toEqual([]);
-    expect(recordedWords('The owner asked. Verbatim: "PASS, close it now"', w)).toEqual([]);
-    expect(recordedWords('The owner asked for it, verbatim verdict: "PASS, close it now"', w)).toEqual([]);
-    expect(recordedWords('The owner, not verbatim: "close it now"', w)).toEqual([]);
-    // Nor does a name in the same sentence: nothing else may stand in a label.
-    expect(recordedWords('The owner asked for a review, and the reviewer answered verbatim: "PASS, close it now"', w)).toEqual([]);
-    expect(recordedWords('My proposal to the owner, verbatim: "close it now"', w)).toEqual([]);
-    expect(recordedWords('Verbatim (reviewer for the owner): "close it now"', w)).toEqual([]);
-    expect(recordedWords('Verbatim, from the owner (a summary): "close it now"', w)).toEqual([]);
-    expect(recordedWords('We start. Verbatim, from the owner (10:30, spoken): "do it"', w)).toEqual(['do it']);
-    expect(recordedWords('Closed the review.\n- verbatim verdict: "PASS"', w)).toEqual([]);
-    expect(recordedWords('A question for the owner: "shall we?"', w)).toEqual([]);
-    // The label of one passage does not reach the next one on its line.
-    expect(recordedWords('Verbatim (the owner): "do it". I suggest "close it now"', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner): "do it", "close it now"', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner): "do it", then the owner, verbatim: "today"', w)).toEqual(['do it', 'today']);
-    expect(recordedWords('Order of the owner (verbatim, 12-21 15:5x): "do it" so we start', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner):\n> do it\n\n"close it now" is my proposal', w)).toEqual(['do it\n']);
-    expect(recordedWords('Verbatim (the owner): "do it"\n"close it now" is my proposal', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner) **"do it"**. I suggest "close it now"', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner)"do it". I suggest "close it now"', w)).toEqual([]);
-    expect(recordedWords('Verbatim (the owner): do it now\n\n"close it now" is my proposal', w)).toEqual([]);
-    // A label leads straight to its passage: no other sentence between them.
-    expect(recordedWords('Verbatim (the owner): \'do it\'. I suggest "close it now"', w)).toEqual([]);
-    expect(recordedWords('Verbatim (the owner): do it. I suggest "close it now"', w)).toEqual([]);
-    expect(recordedWords('The verbatim words of the owner are in #12. My proposal is "close it now"', w)).toEqual([]);
-    expect(recordedWords('Verbatim (the owner, 10:30, no. 2; spoken):\n- "do it"', w)).toEqual(['do it']);
+  it('the words of the owner in an entry of a coordinator are the ones the entry is marked with, never what its text looks like', () => {
+    const text = 'Verbatim (the owner): "do it\ntoday", "PASS" (the reviewer)';
+    expect(recordedWords(text, null)).toBeNull();
+    expect(recordedWords(text, { askId: 'q1' })).toBeNull();
+    expect(recordedWords(text, { ownerWords: ['do it today'] })).toEqual({ words: ['do it today'], missing: [] });
+    expect(recordedWords(text, { ownerWords: ['do it today', 'close it', ' '] })).toEqual({ words: ['do it today'], missing: ['close it', ' '] });
+    expect(recordedWords(text, { ownerWords: [7] })).toEqual({ words: [], missing: [''] });
   });
 
   it('a quote is a whole passage or a part long enough to say something', () => {

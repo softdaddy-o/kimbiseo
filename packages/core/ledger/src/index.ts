@@ -1,7 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
-import { OwnerQuestions, recommendOf } from '@kimbiseo/contracts';
+import { OwnerQuestions, recommendOf, recordedWords } from '@kimbiseo/contracts';
 import type { ActorSettings, AskView, BriefStanding, ImportProfile, JudgmentMark, JudgmentRead, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf, heldBackText } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1768,6 +1768,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev;
         if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
+        const record = recordedWords(req.text, req.ref);
+        if (record && (req.by === 'user' || !isOwnerActor(req.by))) return { ok: false as const, reason: 'owner-words-not-coordinator', state: null, rev: null };
+        if (record && (record.missing.length > 0 || record.words.length === 0)) return { ok: false as const, reason: 'owner-words-not-in-text', state: null, rev: null };
         const env = mkEnv(tx);
         const at = stamp(env);
         // A post never changes the task (09 5.3): no rev bump, no transition.
