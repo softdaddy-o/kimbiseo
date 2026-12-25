@@ -77,6 +77,8 @@ export const ALL_ACTORS = 'all';
 
 /** The owners of the installation. Until a setting says otherwise, the owner is one person. */
 export const DEFAULT_OWNERS: readonly ActorRef[] = ['person:owner'];
+/** Any person: as the actor of a to-do query it gives the ready tasks that are open to any person and do not name the owner. */
+export const ANY_PERSON: ActorRef = 'person:*';
 
 /** Who gets a question the owner is not asked yet (question-brief.md): the coordinators, as one actor. It is only read; a coordinator answers for the owner as before. */
 export const COORDINATOR_ACTOR: ActorRef = 'person:coordinator';
@@ -270,11 +272,13 @@ export function todoOf(input: TodoInput): ActionItem[] {
     const asked = new Set((input.asks ?? []).filter((a) => a.status === 'open' && a.kind !== 'notice' && a.taskId).map((a) => a.taskId as string));
     for (const w of input.works) {
       if (asked.has(w.taskId)) continue;
-      // A running task has somebody on it already, so it is no work for the owner to take.
-      if (w.state === 'running' && DEFAULT_OWNERS.includes(input.actor)) continue;
       // W1: the actors that are not autonomous; a task served by KimBiseo itself gives no item.
       const actors = w.assignees.filter((e) => kindOf(e)?.autonomous !== true);
-      if (actors.length === 0 || !mine(actors)) continue;
+      const owner = DEFAULT_OWNERS.includes(input.actor);
+      // A running task has somebody on it already, so it is no work for the owner to take.
+      if (w.state === 'running' && (owner || input.actor === ANY_PERSON)) continue;
+      // The owner's list holds the work given to the owner by name. Work open to any person is the list of `ANY_PERSON`, where a task that names the owner is left out.
+      if (owner ? !actors.includes(input.actor) : actors.length === 0 || !mine(actors) || (input.actor === ANY_PERSON && actors.some((e) => DEFAULT_OWNERS.includes(e)))) continue;
       rows.push({
         id: `work:${w.taskId}`,
         kind: 'work',

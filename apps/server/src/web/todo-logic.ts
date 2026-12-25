@@ -46,9 +46,10 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /** The "Same in the CLI" commands of what is on screen. */
   function cli(view) {
+    var whose = !view || !view.actor || view.actor === 'me' ? '' : view.actor === 'all' ? ' --actor all' : ' --actor "' + view.actor + '"';
     if (view && view.itemId && view.itemId.indexOf('decision:') === 0) return ['kim decision show ' + view.itemId.slice(9)];
-    if (view && view.itemId) return ['kim todo show ' + view.itemId + (view.actor === 'all' ? ' --actor all' : '')];
-    return [view && view.actor === 'all' ? 'kim todo --actor all' : 'kim todo'];
+    if (view && view.itemId) return ['kim todo show ' + view.itemId + whose];
+    return ['kim todo' + whose];
   }
 
   /** The address of the page: the list, or one item. */

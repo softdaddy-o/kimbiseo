@@ -12,10 +12,13 @@
 //
 // `load(key, call)` takes `call(module, op, request)` from the page; a test gives it a fake.
 
+import { ANY_PERSON } from '@kimbiseo/contracts';
+
 /** The script of the page logic: defines `KimPages` on the root object. */
 export const PAGES_LOGIC_SCRIPT = String.raw`
 (function (root) {
   'use strict';
+  var ANY_PERSON = ${JSON.stringify(ANY_PERSON)};
   var STATES = ['backlog', 'ready', 'running', 'waiting', 'held'];
   var TASK_STATES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'];
   var PAGES = [
@@ -155,9 +158,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   /** Percent as text: one decimal, or a dash. */
   function pct(x) { return x === null || x === undefined ? '-' : (Math.round(x * 10) / 10) + '%'; }
 
-  /** Whose items the todo page lists: me (the owner) or all (every actor; the owner and a coordinator may). */
+  /** Whose items the todo page lists: me (the owner), all (every actor; the owner and a coordinator may) or any person (the ready tasks open to any person that do not name the owner). */
   var todoActor = 'me';
-  function setTodoActor(a) { todoActor = a === 'all' ? 'all' : 'me'; }
+  var OPEN_WORK = { actor: ANY_PERSON, kinds: ['work'], limit: 1000 };
+  function setTodoActor(a) { todoActor = a === 'all' || a === ANY_PERSON ? a : 'me'; }
 
   /** Reads what a page shows. call(module, op, request) answers like a contract query. A part that cannot be read is null, so one failing query does not blank the page. */
   async function load(key, call, arg) {
@@ -210,14 +214,19 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
     if (key === 'todo') {
-      var tdata = { items: await call('ledger', 'todo', { actor: todoActor, limit: 1000 }), actor: todoActor };
+      // The page of one item is the owner's: a question or a decision is answered there also while the work open to any person is the chosen list.
+      var who = arg && todoActor === ANY_PERSON ? 'me' : todoActor;
+      var tdata = { items: await call('ledger', 'todo', who === ANY_PERSON ? OPEN_WORK : { actor: who, limit: 1000 }), actor: who };
+      // Ready tasks open to any person are not on the owner's list: the page says how many there are, and opens them as the list of any person.
+      var open = who === ANY_PERSON ? tdata.items : arg ? null : await soft(call('ledger', 'todo', OPEN_WORK));
+      tdata.anyone = open ? open.length : null;
       // the page of one decision (#/decision/<id>) also reads the stored decision: it shows the options and, once decided, how it ended (the call kim decision show makes)
       if (arg && arg.indexOf('decision:') === 0) tdata.decision = await soft(call('ledger', 'artifactsGet', { id: arg.slice(9) }));
       var reports = {};
       await Promise.all(tdata.items.map(function (item) { var key = item.taskId || item.projectId; if (!key) return null; var req = item.taskId ? { taskId: item.taskId, kind: 'report', limit: 1000 } : { projectId: item.projectId, kind: 'report', limit: 1000 }; return call('ledger', 'artifactsList', req).then(function (a) { reports[key] = a; }); }));
       tdata.reports = reports;
       // The owner cards (owner-card.md 6b) of the owner's own items: the rows kim todo --full prints, built by the server with the code of the command. A server that cannot answer shows the items without cards.
-      if (todoActor === 'me') { var oc = await soft(call('server', 'ownerCards', {})); tdata.cards = oc && oc.cards ? oc.cards : null; tdata.cardNotes = oc && oc.notes ? oc.notes : []; }
+      if (who === 'me') { var oc = await soft(call('server', 'ownerCards', {})); tdata.cards = oc && oc.cards ? oc.cards : null; tdata.cardNotes = oc && oc.notes ? oc.notes : []; }
       return tdata;
     }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
@@ -247,7 +256,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
-  root.KimPages = { setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
+  root.KimPages = { ANY_PERSON: ANY_PERSON, setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
 

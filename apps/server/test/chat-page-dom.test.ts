@@ -898,12 +898,30 @@ describe('the todo page in a DOM', () => {
     expect(fake.calls.filter((c) => c.op === 'todo' && c.req.actor === 'me').length).toBeGreaterThan(0);
     byText(d, 'Everyone').click();
     await tick(80);
-    expect(fake.calls.filter((c) => c.op === 'todo').pop()!.req).toMatchObject({ actor: 'all' });
+    expect(fake.calls.filter((c) => c.op === 'todo' && c.req.actor === 'all')).not.toHaveLength(0);
     expect(d.getElementById('page')!.textContent).toContain('kim todo --actor all');
     expect(byText(d, 'Everyone').getAttribute('aria-pressed')).toBe('true');
+    fake.calls.length = 0;
     byText(d, 'Me').click();
     await tick(80);
-    expect(fake.calls.filter((c) => c.op === 'todo').pop()!.req).toMatchObject({ actor: 'me' });
+    expect(fake.calls.filter((c) => c.op === 'todo').map((c) => c.req.actor)).toContain('me');
+  });
+
+  it('says how many ready tasks are open to any person, and opens them as a list of their own; a title opens the task', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1'), item('ask:q2')];
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    byText(d, 'Ready for anyone (2)').click();
+    await tick(80);
+    expect(fake.calls.filter((c) => c.op === 'todo').pop()!.req).toMatchObject({ actor: 'person:*' });
+    expect(d.getElementById('page')!.textContent).toContain('kim todo --actor "person:*"');
+    expect(byText(d, 'Ready for anyone (2)').getAttribute('aria-pressed')).toBe('true');
+    fake.todoItems = [item('work:t1', { kind: 'work', input: { type: 'none' }, origin: { source: 'task', taskId: 't1', state: 'ready' } })];
+    byText(d, 'Me').click();
+    await tick(80);
+    expect(d.querySelector('#page a.q')!.getAttribute('href')).toBe('#/item/t1');
   });
 
   it('the disarm timer belongs to the page: leaving the page or opening another item removes it and the arm', async () => {

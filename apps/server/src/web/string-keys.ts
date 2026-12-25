@@ -148,6 +148,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   'own words',
   'pros',
   'Put the task on hold',
+  'Ready for anyone ({n})',
   'ready to run',
   'reopen the task with a new instruction',
   'Roadmap write request',

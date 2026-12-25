@@ -219,6 +219,27 @@ describe('notify: review follow-ups', () => {
     expect(results.sent).toHaveLength(1);
   });
 
+  it('a question whose notice failed for good is told when it comes back, and then not a second time', async () => {
+    const flaky = await fakeChannel({ fail: [{ retryable: false }] });
+    const w = await world([{ id: 'q', file: file({ events: ['question'] }), channel: flaky.channel }], 'on');
+    await w.n.tick();
+    const t = await w.mk('one');
+    const brief = { state: 'ready', what: 'Shall it go on?', options: ['left', 'right'].map((id) => ({ id, label: id, effect: `It goes ${id}.` })), recommend: 'left', recommendWhy: 'It works.', searched: [{ taskId: t, upTo: 0 }] };
+    await w.ask(t, brief);
+    expect(await w.n.tick()).toBe(0);
+    expect(flaky.sent).toHaveLength(0);
+    const askId = (await w.c.asks({ taskId: t, status: 'open' }))[0]!.id;
+    const again = async (n: number) => {
+      const r = (await w.c.briefReading({ askId }))!;
+      expect(await w.c.briefQuestion({ commandId: `again${n}`, askId, actor: 'user', brief: { ...brief, searched: r.searched } as never })).toMatchObject({ ok: true });
+    };
+    await again(1);
+    expect(await w.n.tick()).toBe(1);
+    expect(flaky.sent).toHaveLength(1);
+    await again(2);
+    expect(await w.n.tick()).toBe(0);
+  });
+
   it('a restart sends nothing twice; a new notifier on the same state goes on from its cursor', async () => {
     const ch = await fakeChannel();
     const w = await world([{ id: 'c', file: file({ events: ['done'] }), channel: ch.channel }]);

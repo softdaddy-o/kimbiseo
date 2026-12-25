@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ALL_ACTORS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -1803,7 +1803,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     ...(await b.ledger.todo({ actor, limit: 1000 })),
   ];
   todoCmd
-    .option('--actor <ref>', 'an actor reference (person:owner, session:<id>), me, or all (every actor: the owner and a coordinator only)', 'me')
+    .option('--actor <ref>', 'an actor reference (person:owner, session:<id>, or person:* for the ready tasks open to any person), me, or all (every actor: the owner and a coordinator only)', 'me')
     .option('--project <id>', 'only the items of one project')
     .option('--kind <list>', `only these kinds, comma separated (${ACTION_KIND_NAMES.join(', ')})`)
     .option('--task <n>', 'only the items of one task')
@@ -1829,10 +1829,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           let items = (await todoItems(b, actor, o.actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (o.project === undefined || i.projectId === o.project) && (!o.overdue || isOverdue(i, now)));
           if (o.first) items = items.slice(0, 1);
           const cards = o.full && !o.json ? await readOwnerCards(b.ledger, items, undefined, b.sessions) : undefined;
+          // The owner's plain list leaves out the ready tasks open to any person; it says how many there are, as the page does. The list is shown also when they cannot be counted.
+          const plain = DEFAULT_OWNERS.includes(actor) && !o.json && !o.first && !o.overdue && kinds === undefined && id === undefined && o.project === undefined;
+          const anyone = plain ? await b.ledger.todo({ actor: ANY_PERSON, kinds: ['work'], limit: 1000 }).then((l) => l.length, () => 0) : 0;
           emit(io, o.json, items, () => {
             const held = actor === COORDINATOR_ACTOR ? [] : items.filter((i) => i.actors.includes(COORDINATOR_ACTOR) && actor !== ALL_ACTORS);
             if (held.length > 0) for (const line of [...renderTodo(held, COORDINATOR_ACTOR, now, cards), '']) io.out(line);
             for (const line of renderTodo(items.filter((i) => !held.includes(i)), actor, now, cards)) io.out(line);
+            if (anyone > 0) io.out(`\nready for anyone: ${anyone} (kim todo --actor "${ANY_PERSON}")`);
           });
         },
         { quiet: true, json: o.json ?? false },

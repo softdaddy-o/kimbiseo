@@ -55,6 +55,23 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     expect((await kim(h, ['todo'])).stdout).toMatch(/person:owner - 1 open/);
   });
 
+  it('the owner sees the number of ready tasks open to any person, and a task given to the owner by name as work', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'open to any person');
+    expect((await kim(h, ['task', 'assign', id, 'session:*', 'person:*', '--reason', 'anyone'])).code).toBe(0);
+    const mine = (await kim(h, ['todo'])).stdout;
+    expect(mine).toContain('person:owner - 0 open');
+    expect(mine).toContain('ready for anyone: 1 (kim todo --actor "person:*")');
+    expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
+    expect((await kim(h, ['todo', '--kind', 'work'])).stdout).not.toContain('ready for anyone');
+    expect((await kim(h, ['todo', '--actor', 'person:*'])).stdout).toContain('open to any person');
+    expect((await kim(h, ['task', 'assign', id, 'person:owner', '--reason', 'by name'])).code).toBe(0);
+    const named = (await kim(h, ['todo'])).stdout;
+    expect(named).toContain('person:owner - 1 open');
+    expect(named).not.toContain('ready for anyone');
+  });
+
   it('lists, shows, answers and then shows nothing', async () => {
     const h = makeHome();
     homes.push(h);

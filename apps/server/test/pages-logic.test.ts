@@ -16,7 +16,7 @@ describe('the decision page reads the stored decision', () => {
     const call = async (m: string, op: string, req: any) => { seen.push(`${m}.${op}${req?.id ? ':' + req.id : ''}`); return op === 'todo' ? [] : { id: req.id }; };
     await P.load('todo', call, '');
     // the owner cards come with the list of the owner's own items, and only then
-    expect(seen).toEqual(['ledger.todo', 'server.ownerCards']);
+    expect(seen).toEqual(['ledger.todo', 'ledger.todo', 'server.ownerCards']);
     seen.length = 0;
     const d = await P.load('todo', call, 'decision:d1');
     expect(seen).toEqual(['ledger.todo', 'ledger.artifactsGet:d1', 'server.ownerCards']);
@@ -24,10 +24,23 @@ describe('the decision page reads the stored decision', () => {
     expect((await P.load('todo', async (_m: string, op: string) => { if (op === 'todo') return []; throw new Error('x'); }, 'decision:d1')).decision).toBeNull();
     // a server that cannot give cards shows the list without them; and the list of everyone's items asks for none
     expect((await P.load('todo', async (_m: string, op: string) => { if (op === 'todo') return []; throw new Error('x'); }, '')).cards).toBeNull();
+    // when only the number cannot be read the list is still there, without the number
+    expect(await P.load('todo', async (_m: string, op: string, req: any) => { if (op === 'todo' && req.actor === 'me') return []; throw new Error('x'); }, '')).toMatchObject({ items: [], anyone: null });
     P.setTodoActor('all');
     seen.length = 0;
     await P.load('todo', call, '');
+    expect(seen).toEqual(['ledger.todo', 'ledger.todo']);
+    // the list of any person is its own number: it is not read twice
+    P.setTodoActor('person:*');
+    seen.length = 0;
+    expect((await P.load('todo', call, '')).anyone).toBe(0);
     expect(seen).toEqual(['ledger.todo']);
+    // one question or decision opened while that list is chosen is read as the owner's, with its card, so it can be answered
+    const asked: string[] = [];
+    const one = await P.load('todo', async (m: string, op: string, req: any) => { if (op === 'todo') asked.push(req.actor); return call(m, op, req); }, 'decision:d1');
+    expect(asked).toEqual(['me']);
+    expect(one).toMatchObject({ actor: 'me', decision: { id: 'd1' } });
+    expect(seen).toContain('server.ownerCards');
     P.setTodoActor('me');
   });
 });

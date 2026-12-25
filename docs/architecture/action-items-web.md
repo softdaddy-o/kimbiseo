@@ -32,7 +32,7 @@ Draft for review (units AI-5a to AI-5c of action-items.md). Written against 1843
 
 ## 2. Screen parts
 
-- Header: title, "Same in the CLI: `kim todo`" (and `kim todo show <id>` in the detail), refresh time, actor picker (only `me` until AI-6; shown read-only).
+- Header: title, "Same in the CLI: `kim todo`" (and `kim todo show <id>` in the detail), refresh time, actor picker (`me`, everyone, the ready tasks open to any person with their number).
 - List: groups in the order of `ACTION_KINDS` (decide, answer, review, submit, act, read, work); inside a group overdue first, then the order of `todoOf`. One line per item: task tag, prompt (question or "change <ref> <title>"), option buttons for a short choice, since, due with the action that follows ("then default: later").
 - Detail (`#/todo/<itemId>`): the question, the options with the recommended one marked, targets as links (`#/item/<task>`, change link), due and action, and the answer controls of 3.
 - States drawn: empty ("nothing waits for you", with the time of the last read), loading, failed (names the page and the reason).

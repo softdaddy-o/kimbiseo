@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_KINDS, DEFAULT_OWNERS, actionKindOfAsk, actorsOf, ownerBuckets, todoOf } from '../src/index.js';
+import { ACTION_KINDS, ANY_PERSON, DEFAULT_OWNERS, actionKindOfAsk, actorsOf, ownerBuckets, todoOf } from '../src/index.js';
 import type { AskView } from '../src/index.js';
 
 const ask = (id: string, o: Partial<AskView> = {}): AskView =>
@@ -94,6 +94,17 @@ describe('todoOf: the work source (W1, W2)', () => {
     const running = { works: [{ ...works[0]!, state: 'running' as const }, works[1]!] };
     expect(ids('person:owner', running)).toEqual(['work:2']);
     expect(ids('person:alice', running)).toContain('work:1');
+  });
+  it('the owner has the work that names the owner; ready work open to any person is the list of person:*, and no task is in both', () => {
+    const works = [w('1', ['session:*', 'person:*']), w('2', ['person:owner', 'person:*'])];
+    const ids = (actor: string, over: typeof works = works) => todoOf({ actor, tasks: two, works: over }).map((i) => i.id);
+    expect(ids('person:owner')).toEqual(['work:2']);
+    expect(ids(ANY_PERSON)).toEqual(['work:1']);
+    expect(ids(ANY_PERSON, [w('1', ['session:*'])])).toEqual([]);
+    expect(ids(ANY_PERSON, [{ ...works[0]!, state: 'running' as never }])).toEqual([]);
+    expect(todoOf({ actor: ANY_PERSON, tasks: two, works, asks: [ask('q')] })).toEqual([]);
+    expect(ids('person:alice').sort()).toEqual(['work:1', 'work:2']);
+    expect(ids('all').sort()).toEqual(['work:1', 'work:2']);
   });
   it('matches a class entry such as session:*', () => {
     expect(todoOf({ actor: 'session:abc', tasks: two, works: [w('1', ['session:*', 'llm:*'])] }).map((i) => i.id)).toEqual(['work:1']);

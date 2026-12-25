@@ -148,8 +148,9 @@ export const TODO_VIEW_SCRIPT = `
   function todoRow(item) {
     var card = el('li', 'card');
     card.appendChild(el('p', 'meta', (item.taskId ? ref(item.taskId) + ' - ' : '') + when(item.since) + (item.reversible === false ? ' - ' + T('cannot be taken back') : '')));
-    var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); card.appendChild(link);
     var o = item.origin;
+    // Work has nothing to answer here: its title opens the task, which is there whichever list was chosen.
+    var link = el('a', 'q', item.title); link.href = o.source === 'task' ? '#/item/' + encodeURIComponent(o.taskId) : TD.routeOf(item.id); card.appendChild(link);
     var oc = todoCard(item);
     if (oc) card.appendChild(drawCard(oc)); else card.appendChild(el('p', '', originText(o)));
     if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); if (modified) line.appendChild(timeCell(modified)); if (modified) line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
@@ -223,11 +224,13 @@ export const TODO_VIEW_SCRIPT = `
     }
   }
 
-  /** Whose items are listed: the owner's, or everyone's (the actor all; the server allows it to the owner and a coordinator). A change reads the list again. */
+  /** Whose items are listed: the owner's, everyone's (the actor all; the server allows it to the owner and a coordinator), or the ready tasks open to any person, with their number. A change reads the list again. */
   function todoPicker() {
     var box = el('div', 'kw-todo-actions');
     box.appendChild(el('span', 'meta', T('For')));
-    [['me', T('Me')], ['all', T('Everyone')]].forEach(function (o) {
+    var picks = [['me', T('Me')], ['all', T('Everyone')]];
+    if (typeof todoData.anyone === 'number') picks.push([PG.ANY_PERSON, T('Ready for anyone ({n})', { n: todoData.anyone })]);
+    picks.forEach(function (o) {
       var on = (todoData.actor || 'me') === o[0];
       var b = UI.button({ variant: on ? 'primary' : 'ghost', label: o[1], onClick: function () { if (!on) { PG.setTodoActor(o[0]); todoLeave(); refresh(); } } });
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -275,8 +278,8 @@ export const TODO_VIEW_SCRIPT = `
   /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
   function renderTodo(data, arg) {
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
-    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision, reports: todoData.reports }; drawTodoNow(); return; }
-    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports, cards: data.cards || null };
+    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision, reports: todoData.reports, anyone: todoData.anyone }; drawTodoNow(); return; }
+    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports, cards: data.cards || null, anyone: data.anyone };
     todoEvent({ type: 'response' });
     drawTodoNow();
   }

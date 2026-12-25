@@ -98,7 +98,7 @@ What is built is the `ActionItem` interface in `packages/contracts/src/action-it
 | `submit` | hand a deliverable into a shared system | `none` | `observed` (`change-state` is `submitted`) | change artifact | none (derived) |
 | `act` | do something outside the system and say it is done | `choice` (`done`, `cannot`) | `answered` | ask | `user_action` |
 | `read` | take note of a result that blocks nothing | `none` | `acked` | a stored ask of the new kind `notice`, opened by code when a workflow ask with `need: read` first holds (AI-6) | `notice` |
-| `work` | perform a task assigned to an actor that does not start by itself; not when the task has an open question (the question is the item), and for the owner not while the task is running | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
+| `work` | perform a task assigned to an actor that does not start by itself; not when the task has an open question (the question is the item), and for the owner only when the task names the owner and is not running: the ready tasks open to any person that do not name the owner are the list of the actor `person:*`, which the page and `kim todo` give as a number | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
 
 Each row also carries: the label key, the sort order inside `todoOf`, the default `dueAt` offset (null for none), and whether `onDue = default` is allowed. `ask.kind` stays the stored discriminator; `actionKindOfAsk(askKind)` is the one mapping and is exhaustive over `AskKind` at compile time (a missing row is a type error); it replaces the places in section 1 that classify asks themselves; a kind this build does not know (a newer row read by an older build) gives no item, as the owner report always left such a row out. The enum `AskKind` gains one value, `notice`, in AI-6.
 
@@ -201,7 +201,7 @@ act (1)
 
 ### 5.2 Web `#/todo`
 
-- Reads one query, `ledger.todo({actor})`; the header has an actor picker (default `me`) and the "Same in the CLI: `kim todo`" line (web.md 1.1).
+- Reads one query, `ledger.todo({actor})`; the header has an actor picker (`me`, the default; everyone; the ready tasks open to any person, with their number) and the "Same in the CLI: `kim todo`" line (web.md 1.1).
 - Grouped by kind in the order of the `ACTION_KINDS` rows, overdue first; each row is one line (task tag, prompt, due). A row opens at `#/todo/<itemId>` (shareable, reloadable; web.md 1.2).
 - **Answer in place.** A `choice` item shows its options as buttons with the consequence under each (`consequence.toStatus`, `assignees`) and the recommended one marked; one tap calls `ledger.answerTodo`. An irreversible ask (`reversible = false`) needs a second tap. A `value` item shows one field per `item.path` with the recommended value filled and a single "accept recommended" button. A `submit` item shows the change links and no button (completion is observed); an `observe-failed` note shows "I submitted it" as the manual answer. A `read` item has one "seen" button.
 - Phone width, light and dark, empty, loading and failed states as web.md section 1. A refresh that changes nothing does not redraw.
