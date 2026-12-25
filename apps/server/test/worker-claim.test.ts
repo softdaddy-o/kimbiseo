@@ -553,9 +553,22 @@ describe('review fixes', () => {
     expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: false, reason: 'nothing-to-wait-for' });
     expect(await h.handback(COORD, id, { force: true, waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } })).toMatchObject({ ok: false, reason: 'wait-excludes-to-and-force' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
-    const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } });
+    const at = '2030-01-02T00:00:00.000Z';
+    // a note says who it is for, and only the owner or a coordinator names the owner; a refusal keeps the claim (2198)
+    expect(await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at } } })).toMatchObject({ ok: false, reason: 'wake-for-required' });
+    expect(await h.handback(S1, id, { note: 'ask the owner', waitFor: { kind: 'time', on: { at }, for: 'owner' } })).toMatchObject({ ok: false, reason: 'wake-not-owner' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at }, for: 'task' } });
     expect(r).toMatchObject({ ok: true, state: 'waiting' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null });
+  });
+
+  it('a hand-back with a wait for the owner assigns the task to the owner in the step that ends the run (2198)', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.claim(USER, id, { workerKind: 'owner' })).toMatchObject({ ok: true });
+    expect(await h.handback(USER, id, { note: 'ask the vendor', waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' }, for: 'owner' } })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null, assignees: ['person:owner'] });
   });
 
   it('a task wait with an open blocker parks the task; a wait with a bad shape is refused before the run ends', async () => {

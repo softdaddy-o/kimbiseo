@@ -268,6 +268,21 @@ async function enterWait(env: Env, task: TaskView, actor: string, rule: string, 
 /** The English wording of a wait for a thread entry (`stateLabel` without the leading state). */
 const waitWords = (blockedBy: readonly string[], kind: string, on: unknown): string => stateLabel({ task: { state: 'waiting', blockedBy }, openWait: { kind, on }, hold: null }).text.replace(/^waiting \u2014 /, '');
 
+/** A5: a step that also names the next assignees (`assignTo`) sets them in the same transition; the owner check was made by the caller. The same set again changes nothing. */
+function withAssignees(p: Plan, task: TaskView, actor: string, ev: Rec, reason?: string): Plan | Reject {
+  const assignTo = ev.assignTo as { assignees: string[] | null } | undefined;
+  if (!assignTo) return p;
+  const to = assignTo.assignees;
+  const flaw = to === null ? null : assigneesFlaw(to);
+  if (flaw) return reject(flaw);
+  const from = (task.assignees ?? null) as string[] | null;
+  if (JSON.stringify(from && [...from].sort()) === JSON.stringify(to && [...to].sort())) return p;
+  p.patch.assignees = to;
+  p.events.push({ type: 'task.assignees.changed', payload: { from, to, reason: reason ?? '' } });
+  p.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from && from.join(', '), to: to && to.join(', '), reason: reason || undefined }) });
+  return p;
+}
+
 /** V16 caller rule (held-and-waiting.md 1): the owner, a coordinator, or the hold's decider when it is a session principal. */
 async function mayResume(tx: Tx, task: TaskView, actor: string): Promise<boolean> {
   if (isOwnerActor(actor)) return true;
@@ -359,20 +374,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const patch: Rec = { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, next.text, actor, now) };
       if (next.tier) patch.tier = next.tier;
       // A5: the hand-back names the next assignees; they are set with the end of the run, in this one step (the owner check was made by the caller).
-      const assignTo = ev.assignTo as { assignees: string[] | null } | undefined;
-      if (assignTo) {
-        if (assignTo.assignees !== null) {
-          const flaw = assigneesFlaw(assignTo.assignees);
-          if (flaw) return reject(flaw);
-        }
-        patch.assignees = assignTo.assignees;
-      }
-      const p7 = plan('V7', 'V7', 'ready', patch, assignTo ? { events: [{ type: 'task.assignees.changed', payload: { from: (task.assignees ?? null) as string[] | null, to: assignTo.assignees, reason: next.text } }] } : {});
-      if (assignTo) {
-        const from = (task.assignees ?? null) as string[] | null;
-        p7.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: assignTo.assignees === null ? null : assignTo.assignees.join(', '), reason: next.text || undefined }) });
-      }
-      return p7;
+      return withAssignees(plan('V7', 'V7', 'ready', patch), task, actor, ev, next.text);
     }
 
     case 'run-end:wait': {
@@ -381,7 +383,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (gate) return reject(gate);
       const built = await buildWait(env, task, ev.wait as WaitSpec, task.rev + 1);
       if (!built.ok) return reject(built.reason);
-      return plan('V8', 'V8', 'waiting', { runId: null }, { newWait: built.row, extra: { waitId: built.row.id as string } });
+      return withAssignees(plan('V8', 'V8', 'waiting', { runId: null }, { newWait: built.row, extra: { waitId: built.row.id as string } }), task, actor, ev);
     }
 
     case 'run-end:ask':
@@ -485,14 +487,8 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // The assignee is the owner's or a coordinator's to set (V25), so nobody else does it through a wake either.
       if (ev.for === 'owner' && !isOwnerActor(actor)) return reject('not-owner');
       const on: Rec = { at: when, ...(note ? { note } : {}) };
-      const from = (task.assignees ?? null) as string[] | null;
-      const assign = ev.for === 'owner' && !(from?.length === 1 && from[0] === DEFAULT_OWNERS[0]);
-      const p = await enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { ...(assign ? { patch: { assignees: [...DEFAULT_OWNERS] } } : {}), note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
-      if (p.ok && assign) {
-        p.events.push({ type: 'task.assignees.changed', payload: { from, to: [...DEFAULT_OWNERS], reason: 'wake' } });
-        p.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: DEFAULT_OWNERS.join(', ') }) });
-      }
-      return p;
+      const p = await enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+      return p.ok ? withAssignees(p, task, actor, ev.for === 'owner' ? { assignTo: { assignees: [...DEFAULT_OWNERS] } } : {}) : p;
     }
 
     case 'set-wait': {
@@ -508,8 +504,10 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         const when = Date.parse(String(on.at));
         if (when <= now) return reject('wake-in-past');
         const tOn: Rec = { ...(tp.data as Rec), at: iso(when) };
+        // A reminder with a note says who it is for: that is `set-wake` (V26).
+        if (tOn.note !== undefined) return reject('wake-for-required');
         const words = waitWords(task.blockedBy, 'time', tOn);
-        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: (tOn.note as string | undefined) ?? '' }, { note: stepText('wait-set', { subject: words, reason }), event: { type: 'task.wait.set', payload: { kind, reason } }, ...(tOn.note ? { work: tOn.note as string } : {}) });
+        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: '' }, { note: stepText('wait-set', { subject: words, reason }), event: { type: 'task.wait.set', payload: { kind, reason } } });
       }
       if (!WAIT_ON.task.safeParse(on).success) return reject('wait-on-invalid');
       const added = [...new Set((ev.blockedBy as string[] | undefined) ?? [])];

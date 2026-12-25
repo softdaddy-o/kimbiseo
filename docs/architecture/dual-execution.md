@@ -252,7 +252,7 @@ Idempotency: command ids are `claim:<taskId>:<rev>:<workerId>` and the step ids 
 
 Renewal and lapse are two writes of one row and the first writer wins: a renewal that is written before the lapse keeps the run alive even when the lease had already run out; the lapse is decided inside its own transaction from the row as it is then. `sessions.openExternal` answers a repeated run key only for the same task, claimer and worker while the run is live (`run-key-used` otherwise), and `endExternal` keeps a receipt per command id, so a retried submit is told "ended" and not "a lapse won".
 
-A reminder for a silent person is a **wake** (V26): `kim wake <id> --in 3d` puts the task into the owner's attention. The wake does not touch a running task (V27 refuses `running-task` and tries again), so for a delegated task it only becomes visible once the run ends; the report line (`overdue`) is the reminder while it runs. This is stated so nobody builds a second reminder.
+A reminder for a silent person is a **wake** (V26): `kim task wait <id> --in 3d --note <text> --for owner` puts the task on the owner's list when the time comes. The wake does not touch a running task (V27 refuses `running-task` and tries again), so for a delegated task it only becomes visible once the run ends; the report line (`overdue`) is the reminder while it runs. This is stated so nobody builds a second reminder.
 
 ### 13.5 Listing, filters, reports, web (all read-only, derived)
 

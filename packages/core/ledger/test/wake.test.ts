@@ -191,7 +191,8 @@ describe('V34 set-wait, V35 clear-wait, waitFor (held-and-waiting.md)', () => {
     expect(await get(h, t.id)).toMatchObject({ blockedBy: [a.id] });
     expect((await h.c.thread({ taskId: t.id })).at(-1)!.text).toMatch(/: r$/);
     const u = await mk(h);
-    expect(await setWait(h, u.id, { kind: 'time', on: { at: h.iso(HOUR), note: 'n' } })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await setWait(h, u.id, { kind: 'time', on: { at: h.iso(HOUR), note: 'n' } })).toMatchObject({ ok: false, reason: 'wake-for-required' });
+    expect(await setWait(h, u.id, { kind: 'time', on: { at: h.iso(HOUR) } })).toMatchObject({ ok: true, state: 'waiting' });
     const v = await mk(h);
     // the contract takes only time and task
     await expect(h.c.setWait({ commandId: h.cid(), taskId: v.id, actor: 'user', reason: 'r', kind: 'lease' as never, on: {} })).rejects.toThrow(/expected one of/);

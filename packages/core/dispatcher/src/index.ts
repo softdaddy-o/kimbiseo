@@ -5,7 +5,7 @@ import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient,
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, DEFAULT_OWNERS, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -422,7 +422,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
       // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
       event = 'run-end:wait';
-      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? stepText('handed-back-to-wait') } };
+      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? stepText('handed-back-to-wait') }, ...('assignTo' in run.result && run.result.assignTo ? { assignTo: run.result.assignTo } : {}) };
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'text' in run.result) {
       // A wait outcome without its wait: the task is given back with the note.
       event = 'run-end:next';
@@ -2263,6 +2263,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const who = callerClass(actor);
       const owner = who === 'user' || who === 'coordinator';
       if (req.waitFor && (req.to === 'kim' || req.force)) return { ok: false, reason: 'wait-excludes-to-and-force', state: task.state, rev: task.rev };
+      // Who a reminder is for is said, never read from the note (held-and-waiting.md, V26).
+      if (req.waitFor?.kind === 'time' && req.note.trim() && !req.waitFor.for) return { ok: false, reason: 'wake-for-required', state: task.state, rev: task.rev };
+      if (req.waitFor?.for === 'owner' && !owner) return { ok: false, reason: 'wake-not-owner', state: task.state, rev: task.rev };
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
       // A5: `assignTo` and the old `to: 'kim'` are two spellings of one step; a wait parks the task and so excludes both.
       if (req.assignTo && (req.to !== null || req.waitFor || !owner)) return { ok: false, reason: req.to !== null ? 'to-conflict' : req.waitFor ? 'wait-excludes-to-and-force' : 'not-owner', state: task.state, rev: task.rev };
@@ -2324,7 +2327,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           if (cancelled.run) await applyRun(cancelled.run);
         }
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}), ...(req.assignTo ? { assignTo: req.assignTo } : {}) } as never, usage: req.usage });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: { kind: waitFor.kind, on: waitFor.on, ...(waitFor.until ? { until: waitFor.until } : {}), ...(waitFor.label ? { label: waitFor.label } : {}) } } : {}), ...(waitFor?.for === 'owner' ? { assignTo: { assignees: [...DEFAULT_OWNERS] } } : req.assignTo ? { assignTo: req.assignTo } : {}) } as never, usage: req.usage });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;

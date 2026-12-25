@@ -671,6 +671,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         );
       });
   }
+  const WAKE_HINTS: Record<string, string> = {
+    'wake-for-required': 'say who the note is for: --for owner when the owner has to act, --for task when it is for whoever the task is assigned to',
+    'wake-not-owner': 'only the owner or a coordinator puts a task on the list of the owner. Tell the coordinator what the owner has to do and when, with kim chat --task <n>; do not use --for task for it, the owner would not see it',
+  };
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
   type WaitOpts = { until?: string; in?: string; every?: string; note?: string; for?: string; clear?: boolean; reason?: string; json?: boolean };
   const fail = (msg: string): void => {
@@ -747,7 +751,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           ? await b.ledger.clearWait({ commandId: newCommandId('wait'), taskId: id, actor: 'user', reason: o.reason.trim() })
           : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.for !== undefined ? { for: o.for as 'owner' | 'task' } : {}), ...(o.clear ? { clear: true } : {}) });
         if (!r.ok) {
-          emit(io, o.json, r, () => io.err(`refused: ${r.reason}`));
+          const hint = o.for === 'owner' && r.reason === 'not-owner' ? WAKE_HINTS['wake-not-owner'] : WAKE_HINTS[r.reason];
+          emit(io, o.json, r, () => io.err(`refused: ${r.reason}${hint ? ` (${hint})` : ''}`));
           process.exitCode = 2;
           return;
         }
@@ -1491,6 +1496,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
    * holds KIM_TOKEN is the credential's principal whatever KIM_SESSION_ID says, so it can neither claim (a long-lived coordinator would renew the claim for ever) nor submit another identity's claim.
    */
   const CLAIM_HINTS: Record<string, string> = {
+    ...WAKE_HINTS,
     'claimer-must-be-a-session': 'a claim is made by a session. A coordinator that does the work itself runs the claim and the submit with KIM_TOKEN unset and KIM_SESSION_ID set to its own session id; the owner claims with --as person:owner',
     'autonomous-task': 'the dispatcher runs this task. To work it yourself, first set kim task executor <id> external (owner or coordinator), then claim it',
     'not-assignee': 'the claimer is not among the assignees of the task (kim task assign shows and sets them)',
@@ -1690,8 +1696,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
-  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; waitFor?: string; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }): Promise<void> => {
-    let waitFor: { kind: 'time' | 'task'; on: Record<string, unknown> } | null = null;
+  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; waitFor?: string; for?: string; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }): Promise<void> => {
+    let waitFor: { kind: 'time' | 'task'; on: Record<string, unknown>; for?: 'owner' | 'task' } | null = null;
+    if (o.for !== undefined && ((o.for !== 'owner' && o.for !== 'task') || o.waitFor === undefined || o.waitFor === 'task')) {
+      io.err('error: --for is owner or task, and goes with --wait-for <time>');
+      process.exitCode = 2;
+      return;
+    }
     if (o.waitFor !== undefined) {
       if (o.waitFor === 'task') waitFor = { kind: 'task', on: { mode: 'all' } };
       else {
@@ -1701,7 +1712,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           process.exitCode = 2;
           return;
         }
-        waitFor = { kind: 'time', on: { at } };
+        waitFor = { kind: 'time', on: { at }, ...(o.for !== undefined ? { for: o.for as 'owner' | 'task' } : {}) };
       }
     }
     // --to: `kim` (the old spelling of kimbiseo:auto), `inherit`, or a comma list of actors (A5).
@@ -1743,7 +1754,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
-    .option('--wait-for <when>', 'park the task instead of giving it back: it waits until a time (2h, an ISO time) or, with task, until the tasks it is blocked by are done')
+    .option('--wait-for <when>', 'park the task instead of giving it back: it waits until a time (2h, an ISO time) or, with task, until the tasks it is blocked by are done; a time with --note needs --for')
+    .option('--for <who>', 'who the note is for when the time comes: owner (assigns the task to the owner; owner or coordinator only), or task (whoever the task is assigned to)')
     .option('--json', 'print one JSON document')
     .description('give a claimed task back: it is ready again with your note as its next step')
     .action(handbackAction);

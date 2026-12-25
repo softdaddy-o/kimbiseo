@@ -607,7 +607,7 @@ export const SetWakeReq = z.object({
   clear: z.boolean().optional(),
 });
 
-/** V34 (held-and-waiting.md): the owner or a coordinator puts a task in a `time` wait (`on = {at, note?}`) or a wait on other tasks (`on = {mode}`, `blockedBy` adds them). Without `rev` the current one is used. */
+/** V34 (held-and-waiting.md): the owner or a coordinator puts a task in a `time` wait (`on = {at}`; a reminder with a note is `setWake`) or a wait on other tasks (`on = {mode}`, `blockedBy` adds them). Without `rev` the current one is used. */
 export const SetWaitReq = z.object({
   commandId: z.string(),
   taskId: z.string(),
