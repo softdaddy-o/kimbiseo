@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createHost } from '@kimbiseo/host';
+import { USER } from '@kimbiseo/contracts';
+import { createHost, openCredentialStore } from '@kimbiseo/host';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { openBackend } from '../src/backend.js';
 import { openAsHost, kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
@@ -120,7 +121,7 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
       expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, queued: true });
       const box = JSON.parse((await kim(home, ['outbox', '--json'])).stdout);
       expect(box.items).toHaveLength(1);
-      expect(box.items[0].item).toMatchObject({ formatVersion: 1, event: 'hold', taskId: id });
+      expect(box.items[0].item).toMatchObject({ formatVersion: 2, event: 'hold', taskId: id, actor: 'user' });
     } finally {
       await holder.close();
     }
@@ -129,6 +130,45 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
     const show = JSON.parse((await kim(home, ['show', id, '--json'])).stdout);
     expect(show.task.state).toBe('held');
     expect(JSON.parse((await kim(home, ['outbox', '--json'])).stdout).items).toHaveLength(0);
+  });
+
+  it('a queued command keeps its caller: another caller leaves it, and it is recorded for the one who queued it', async () => {
+    const home = fresh();
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const issued = openCredentialStore(home.home).issue(USER, 'user', { kind: 'user' });
+    if (!('token' in issued)) throw new Error(issued.refusal);
+    const as = (o: { token?: string; session?: string }) => {
+      delete home.env.KIM_TOKEN;
+      delete home.env.KIM_SESSION_ID;
+      if (o.token) home.env.KIM_TOKEN = o.token;
+      if (o.session) home.env.KIM_SESSION_ID = o.session;
+    };
+    const holder = await createHost({ home: home.home, env: home.env });
+    let id = '';
+    try {
+      const c = await holder.ledger.create({ commandId: 'seed', title: 'park me', lane: 'normal', actor: 'user', ack: 'user', state: 'backlog' });
+      if (!c.ok) throw new Error('seed failed');
+      id = c.id;
+      const h = await holder.ledger.transition({ commandId: 'seed-hold', taskId: id, event: 'hold', rev: c.rev, actor: 'user', evidence: { reason: 'r', decider: 'owner' } });
+      if (!h.ok) throw new Error(h.reason);
+      as({ token: issued.token });
+      expect((await kim(home, ['resume', id])).stderr).toContain('queued for user');
+    } finally {
+      await holder.close();
+    }
+    const state = async () => (JSON.parse((await kim(home, ['show', id, '--json'])).stdout) as { task: { state: string } }).task.state;
+    const queue = async () => (JSON.parse((await kim(home, ['outbox', '--json'])).stdout) as { items: unknown[] }).items.length;
+    // The session may not resume what the owner decides: sent by it, the command would be refused and lost.
+    as({ session: guid });
+    expect([await state(), await queue()]).toEqual(['held', 1]);
+    as({ token: issued.token });
+    expect([await state(), await queue()]).toEqual(['ready', 0]);
+    const after = await createHost({ home: home.home, env: home.env });
+    try {
+      expect((await after.ledger.transitions({ taskId: id })).at(-1)).toMatchObject({ event: 'resume', actor: 'user' });
+    } finally {
+      await after.close();
+    }
   });
 
   it('leaves a queued item of a newer version in place and does not send it', async () => {

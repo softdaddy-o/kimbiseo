@@ -1,6 +1,6 @@
 // The server's part of media (docs/architecture/media.md): the calls of the socket, the http entrance's upload and download, and the sweep.
-import { MediaStoreError, parseMediaPath, principalString } from '@kimbiseo/contracts';
-import type { CallContext, Handlers, HttpMedia, HttpMediaObject, MediaMeta, serverContract } from '@kimbiseo/contracts';
+import { MediaStoreError, actsForOwner, parseMediaPath, principalString } from '@kimbiseo/contracts';
+import type { Handlers, HttpMedia, HttpMediaObject, MediaMeta, serverContract } from '@kimbiseo/contracts';
 import type { Host } from '@kimbiseo/host';
 import { createMediaUploads } from '@kimbiseo/media';
 import type { AttachMediaReq, AttachMediaResult } from '@kimbiseo/media';
@@ -10,8 +10,6 @@ type MediaHandlers = Pick<Handlers<typeof serverContract>, 'mediaUploadStart' | 
 const unavailable = { ok: false as const, reason: 'store-unavailable' };
 /** Uploads that run at once, over the socket and over http together: each holds a reservation, a temporary file and a connection. */
 export const MAX_UPLOADS = 4;
-/** The same people the ledger lets delete and pin: the owner and a coordinator (and the host itself). */
-const ownerCall = (ctx: CallContext): boolean => ['user', 'coordinator', 'system'].includes(ctx.principal.kind);
 
 export interface ServerMedia {
   handlers: MediaHandlers;
@@ -68,7 +66,7 @@ export function createServerMedia(host: Host): ServerMedia {
       return uploads.chunk(principalString(ctx.principal), req.uploadId, req.offset, Buffer.from(req.data, 'base64'));
     },
     async mediaDelete(req, ctx) {
-      if (!ownerCall(ctx)) return { ok: false as const, reason: 'not-owner' };
+      if (!actsForOwner(ctx.principal)) return { ok: false as const, reason: 'not-owner' };
       const opened = await host.media.open();
       return opened.ok ? opened.service.delete(req.artifactId, principalString(ctx.principal)) : unavailable;
     },

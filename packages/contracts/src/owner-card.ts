@@ -3,9 +3,9 @@ import { DecisionMeta, decisionFieldsMissing } from './decision.js';
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
 
-/** One line of a list in its parts: what it is about, then each part with the word before it, which a page translates. */
 /** A fixed sentence as its key, for a page that translates: `vals` fill the slots of the key and are keys too, `before` (an option id) is kept as it is. A text the asker wrote has none. */
 export type OwnerCardSay = { key: string; vals?: Record<string, string>; before?: string };
+/** One line of a list in its parts: what it is about, then each part with the word before it, which a page translates. */
 export type OwnerCardLine = { head: string; say?: OwnerCardSay; notes: { word: string; text: string; say?: OwnerCardSay }[] };
 /** `parts` are the lines of `list` before they are joined (`listOf`, the one place that joins them). `fixed`: the text is a sentence of this file, not data, so a page may translate it. */
 export type OwnerCardRow = { key: string; label: string; text?: string; fixed?: true; list?: string[]; parts?: OwnerCardLine[] };

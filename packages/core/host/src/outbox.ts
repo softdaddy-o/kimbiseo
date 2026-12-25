@@ -7,6 +7,8 @@ import { FORMAT_VERSIONS, TransitionEvent, checkVersion } from '@kimbiseo/contra
  * The local retry queue (09 4.1): commands that do not run tasks are kept here while another host holds the
  * database but does not answer, and are sent again with the same `commandId` when the server returns.
  * One file per item. Only commands that change an existing task are queued; creating a task is never queued.
+ * The server records a command for the connection that sends it, so an item is sent only by the principal that queued it:
+ * otherwise a session would send the owner's command under its own name (and lose it to a refusal), or the owner a session's.
  */
 export const OutboxItemSchema = z
   .object({
@@ -15,12 +17,16 @@ export const OutboxItemSchema = z
     kind: z.literal('transition'),
     taskId: z.string().min(1),
     event: TransitionEvent,
+    /** The principal that queued it (`principalString`). Only the same principal sends it. */
     actor: z.string().min(1),
     evidence: z.record(z.string(), z.unknown()).default({}),
     queuedAt: z.string(),
   })
   .strict();
 export type OutboxItem = z.infer<typeof OutboxItemSchema>;
+
+/** Who queued the item; null for an item of version 1, which did not say it. */
+export const queuedBy = (item: OutboxItem): string | null => (item.formatVersion >= 2 ? item.actor : null);
 
 export const outboxDir = (home: string): string => join(home, 'outbox');
 
@@ -73,17 +79,27 @@ export interface FlushResult {
   warnings: string[];
 }
 
-/** Sends every readable item in order. `send` returns null when accepted, or the reason of a final refusal; it throws when the server is not reachable (the item stays). */
-export async function flushOutbox(home: string, send: (item: OutboxItem) => Promise<string | null>): Promise<FlushResult> {
+/** Sends the readable items that `as` (a `principalString`) queued, in order; the items of others stay. `send` returns null when accepted, or the reason of a final refusal; it throws when the server is not reachable (the item stays). */
+export async function flushOutbox(home: string, as: string, send: (item: OutboxItem) => Promise<string | null>): Promise<FlushResult> {
   const res: FlushResult = { sent: 0, refused: [], left: 0, warnings: [] };
   const all = listOutbox(home);
   const rest = all.length;
+  /** Per task, who queued an item that stays: a later item of the same task must not overtake it. */
+  const waiting = new Map<string, string>();
   for (const [i, e] of all.entries()) {
     if (e.status === 'unreadable' || !e.item) {
       // An item that cannot be read stops the flush too: later items must not overtake it.
       res.left += rest - i;
       res.warnings.push(`${e.file}: not sent (${e.reason}); the items after it wait`);
       break;
+    }
+    const by = queuedBy(e.item);
+    const ahead = waiting.get(e.item.taskId);
+    if (by !== as || ahead !== undefined) {
+      res.left++;
+      if (by === as) res.warnings.push(`${e.file}: not sent; an earlier command on the same task, queued by ${ahead}, goes first (kim outbox)`);
+      waiting.set(e.item.taskId, ahead ?? by ?? 'an earlier version of kim');
+      continue;
     }
     let refusal: string | null;
     try {

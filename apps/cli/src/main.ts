@@ -6,11 +6,11 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
-import { openBackend } from './backend.js';
+import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { callerOf, openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
 import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
 import { runGrant } from './grant-run.js';
@@ -1662,7 +1662,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             }
           }
           if (o.media && o.media.length > 0) {
-            const att = await attachMedia(b, id, o.media, { by: callerName(), commandId: newCommandId('media') });
+            const att = await attachMedia(b, id, o.media, { commandId: newCommandId('media') });
             if (!att.ok) {
               io.err(`refused: ${att.error}; nothing was submitted`);
               process.exitCode = 2;
@@ -2453,7 +2453,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          const r = await attachMedia(b, id, files, { title: o.title, capturedBy: o.by, by: callerName(), commandId: newCommandId('media') });
+          const r = await attachMedia(b, id, files, { title: o.title, capturedBy: o.by, commandId: newCommandId('media') });
           emit(io, o.json, r, () => {
             for (const a of r.attached) {
               if (a.result.ok) io.out(`attached ${a.file} to ${formatTaskId(id)}: ${a.result.title} [${a.result.artifactId}]`);
@@ -2484,11 +2484,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
-  const mediaChange = async (json: boolean | undefined, done: string, act: (b: Backend, o: { by: string; commandId: string }) => Promise<{ ok: boolean; reason?: string }>): Promise<void> => {
+  const mediaChange = async (json: boolean | undefined, done: string, act: (b: Backend, o: { commandId: string }) => Promise<{ ok: boolean; reason?: string }>): Promise<void> => {
     await withBackend(
       io,
       async (b) => {
-        const r = await act(b, { by: callerName(), commandId: newCommandId('media') });
+        const r = await act(b, { commandId: newCommandId('media') });
         emit(io, json, r, () => (r.ok ? io.out(done) : io.err(`refused: ${mediaRefusalText(r as { reason: string })}`)));
         if (!r.ok) process.exitCode = 2;
       },
@@ -2500,13 +2500,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       .command(`${name} <artifact>`)
       .description(description)
       .option('--json', 'print one JSON document')
-      .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `${name}ned ${artifactId}`, (b, by) => pinMedia(b, artifactId, pinned, by)));
+      .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `${name}ned ${artifactId}`, (b, c) => pinMedia(b, artifactId, pinned, c)));
   }
   mediaCmd
     .command('delete <artifact>')
     .description('delete the object from the store; the task keeps a row that says it was deleted')
     .option('--json', 'print one JSON document')
-    .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `deleted ${artifactId}`, (b, by) => deleteMedia(b, artifactId, by)));
+    .action(async (artifactId: string, o: { json?: boolean }) => mediaChange(o.json, `deleted ${artifactId}`, (b, c) => deleteMedia(b, artifactId, c)));
   mediaCmd
     .command('usage')
     .description('how full the media store is, its five largest objects and how much could be removed')
@@ -3300,8 +3300,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         if (!opened.ok) {
           // A refused credential is not a down server: queueing would only be refused again later.
           if (opened.kind === 'down' && !opened.reason.startsWith(CREDENTIAL_REFUSED)) {
-            const file = enqueue(loadConfig().home, { commandId, kind: 'transition', taskId: id, event, actor: 'user', evidence });
-            emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued (${file}) and is sent when the server is back.`));
+            const home = loadConfig().home;
+            const who = await callerOf(home, process.env);
+            if (!who.principal) {
+              io.err(`error: ${who.reason}`);
+              process.exitCode = 3;
+              return;
+            }
+            if (who.warning) io.err(`warning: ${who.warning}`);
+            const by = principalString(who.principal);
+            const file = enqueue(home, { commandId, kind: 'transition', taskId: id, event, actor: by, evidence });
+            emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued for ${by} (${file}); the next kim command of the same caller sends it when the server is back.`));
           } else io.err(`error: ${opened.reason}`);
           process.exitCode = opened.kind === 'down' ? 3 : 2;
           return;
@@ -3334,7 +3343,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         const items = listOutbox(loadConfig().home).map((e) => ({ file: e.file, status: e.status, ...(e.item ? { item: e.item } : {}), ...(e.reason ? { reason: e.reason } : {}) }));
         emit(io, o.json, { items }, () => {
           if (items.length === 0) io.out('no queued commands');
-          for (const i of items) io.out(i.status === 'ready' && i.item ? `${i.item.event} ${formatTaskId(i.item.taskId)} (${i.item.commandId}, queued ${i.item.queuedAt})` : `${i.file}: not sent (${i.reason})`);
+          for (const i of items) io.out(i.status === 'ready' && i.item ? `${i.item.event} ${formatTaskId(i.item.taskId)} (${i.item.commandId}, queued ${i.item.queuedAt} by ${queuedBy(i.item) ?? 'an earlier version of kim, which did not record who'})` : `${i.file}: not sent (${i.reason})`);
         });
       } catch (e) {
         process.exitCode = reportFailure(io, e);

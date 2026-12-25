@@ -76,7 +76,7 @@ interface Deps {
 
 /** Id of the row in `judgment_cursor` with the one read position in the thread log. */
 const THREAD_POSITION = '*thread';
-/** Id of the row whose time is where the versions that read task by task begin: they pass over every comment before it. It moves with the position, so that after a rollback they go on from there. Written, never read. */
+/** Id of the row whose time is where the versions that read task by task begin: they pass over every comment before it. It moves with the position, so that after a rollback they go on from there, and back only to a comment that is still to be handled. */
 const EARLIER_START = '*since';
 /** Id prefix of the row in `judgment_cursor` with which earlier versions marked an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). Read, and cleared, but not written any more. */
 const STOP_PREFIX = 'gaveup:inbox:';
@@ -142,10 +142,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const waitGapMs = (opts.waitMinGapMin ?? JUDGMENT_DEFAULTS.waitMinGapMin) * 60_000;
   const waitDailyMax = opts.waitDailyMax ?? JUDGMENT_DEFAULTS.waitDailyMax;
 
+  /** The time in the row `*since`. */
+  let earlierStart = '';
   async function load(): Promise<void> {
     if (loaded) return;
     const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
     position = (cur.find((r) => r.id === THREAD_POSITION)?.seq as number | undefined) ?? null;
+    earlierStart = (cur.find((r) => r.id === EARLIER_START)?.updatedAt as string | undefined) ?? '';
     // The first time the batch starts at the newest entry: what was written before is not judged. Asked before anything is counted, so a ledger that does not answer leaves nothing half loaded.
     if (position === null) await setPosition((await ledger.ownerComments({ afterSeq: 0, limit: 1 })).lastSeq, iso(clock.now()));
     // Only the last 48 hours matter (the daily cap and the attempts on an entry); older rows are never read.
@@ -183,6 +186,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   async function setPosition(seq: number, at: string): Promise<void> {
     await putCursors([{ id: THREAD_POSITION, seq, updatedAt: iso(clock.now()) }, { id: EARLIER_START, seq: 0, updatedAt: at }]);
     position = seq;
+    earlierStart = at;
   }
 
   // ---- what wakes a run ----------------------------------------------------------------------------------------------------
@@ -276,7 +280,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       }
       if (page.rows.length < 200) {
         // The earlier versions read what was written at that very time too, hence one millisecond after an entry that is handled.
-        const upTo = first ?? { seq: page.lastSeq, at: iso(new Date(Date.parse(page.lastAt) + 1)) };
+        // The newest entry can carry an older time than one before it (an import brings the times of its source), so the later of the two counts.
+        const upTo = first ?? { seq: page.lastSeq, at: iso(new Date(Math.max(Date.parse(page.lastAt) + 1, Date.parse(earlierStart) || 0))) };
         if (upTo.seq > position!) await setPosition(upTo.seq, upTo.at);
         return best;
       }

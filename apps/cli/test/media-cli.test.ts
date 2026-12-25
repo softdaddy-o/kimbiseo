@@ -3,7 +3,9 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, makeHome, seedTask } from './helpers.js';
+import { USER } from '@kimbiseo/contracts';
+import { openCredentialStore } from '@kimbiseo/host';
+import { kim, makeHome, openAsHost, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // `kim media ...` and `kim submit --media` without a server (docs/architecture/media.md section 5).
@@ -64,6 +66,34 @@ describe('kim media', () => {
     const gone = await kim(h, ['media', 'pin', artifact]);
     expect(gone.code).toBe(2);
     expect(gone.stderr).toContain('not-stored');
+  });
+
+  it('without a server too, the file is recorded for its caller, and only the owner or a coordinator deletes', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'with media', { state: 'ready' });
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const store = openCredentialStore(h.home);
+    const token = (r: ReturnType<typeof store.issue>) => ('token' in r ? r.token : Promise.reject(new Error(r.refusal)));
+    const file = join(h.home, 'shot.png');
+    writeFileSync(file, png(6));
+    h.env.KIM_TOKEN = await token(store.issue(USER, 'user', { kind: 'session', subject: guid }));
+    const a = await kim(h, ['media', 'attach', id, file]);
+    expect(a.code).toBe(0);
+    const artifact = /\[([^\]]+)\]/.exec(a.stdout)![1]!;
+    for (const change of ['delete', 'pin']) {
+      const refused = await kim(h, ['media', change, artifact]);
+      expect([refused.code, refused.stderr]).toEqual([2, expect.stringContaining('not-owner')]);
+    }
+    const host = await openAsHost(h);
+    try {
+      expect((await host.ledger.artifactsGet({ id: artifact }))!.meta).toMatchObject({ by: `session:${guid}` });
+      expect((await host.ledger.thread({ taskId: id })).filter((e) => e.text.startsWith('Attached media')).map((e) => e.by)).toEqual([`session:${guid}`]);
+    } finally {
+      await host.close();
+    }
+    h.env.KIM_TOKEN = await token(store.issue(USER, 'user', { kind: 'coordinator', subject: guid }));
+    expect((await kim(h, ['media', 'delete', artifact])).code).toBe(0);
   });
 
   it('works through a running server: a file path is handed over, and delete needs a proven owner', { timeout: 240_000 }, async () => {

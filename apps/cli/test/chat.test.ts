@@ -4,8 +4,8 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommanderError } from 'commander';
-import { USER } from '@kimbiseo/contracts';
-import { openCredentialStore } from '@kimbiseo/host';
+import { SYSTEM, USER } from '@kimbiseo/contracts';
+import { credentialsPath, openCredentialStore } from '@kimbiseo/host';
 import { openBackend } from '../src/backend.js';
 import { chatLoop } from '../src/chat.js';
 import { main } from '../src/main.js';
@@ -140,6 +140,25 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
       ['declared', `declared:${guid}`],
       ['nameless, credentials exist', 'unknown'],
       ['with a credential', `session:${guid}`],
+    ]);
+  });
+
+  it('without a server: worker credentials alone leave the one user the owner; a credentials file that cannot be read makes nobody the owner', async () => {
+    const h = home();
+    const taskId = await seedTask(h, 'say hello');
+    const issued = openCredentialStore(h.home).issue(SYSTEM('sessions'), 'sessions', { kind: 'worker', subject: 'run-1' });
+    if (!('token' in issued)) throw new Error(issued.refusal);
+    await kim(h, ['chat', 'workers only', '--task', taskId]);
+    writeFileSync(credentialsPath(h.home), '{ broken');
+    const nameless = await kim(h, ['chat', 'broken file', '--task', taskId]);
+    expect([nameless.code, nameless.stderr]).toEqual([0, expect.stringContaining('credentials file cannot be read')]);
+    h.env.KIM_TOKEN = issued.token;
+    await kim(h, ['chat', 'broken file, token', '--task', taskId]);
+    delete h.env.KIM_TOKEN;
+    expect((await inLedger(h, (be) => be.ledger.thread({ taskId }))).filter((e) => e.kind === 'comment').map((e) => [e.text, e.by])).toEqual([
+      ['workers only', 'user'],
+      ['broken file', 'unknown'],
+      ['broken file, token', 'unknown'],
     ]);
   });
 

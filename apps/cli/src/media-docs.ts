@@ -1,6 +1,7 @@
 // `kim media` and `kim submit --media` (docs/architecture/media.md section 5): through the server when one runs, in this process otherwise.
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { actsForOwner, principalString } from '@kimbiseo/contracts';
 import type { ArtifactView, MediaMeta } from '@kimbiseo/contracts';
 import { attachMediaFile, readMediaFile } from '@kimbiseo/media';
 import type { AttachMediaResult } from '@kimbiseo/media';
@@ -75,7 +76,7 @@ async function sendMedia(b: Backend, req: { taskId: string; path: string; title?
 export interface AttachedMedia { file: string; result: AttachMediaResult }
 
 /** Attaches files to a task as media. A duplicate counts as attached. The first refusal stops the rest; what was attached before it stays attached. */
-export async function attachMedia(b: Backend, taskId: string, files: string[], o: { title?: string | undefined; capturedBy?: string | undefined; by: string; commandId: string }): Promise<{ ok: true; attached: AttachedMedia[] } | { ok: false; error: string; attached: AttachedMedia[] }> {
+export async function attachMedia(b: Backend, taskId: string, files: string[], o: { title?: string | undefined; capturedBy?: string | undefined; commandId: string }): Promise<{ ok: true; attached: AttachedMedia[] } | { ok: false; error: string; attached: AttachedMedia[] }> {
   if (o.title !== undefined && files.length > 1) return { ok: false, error: '--title names one file: attach one file at a time to give it a title', attached: [] };
   const unreadable = unreadableMedia(files);
   if (unreadable) return { ok: false, error: unreadable, attached: [] };
@@ -86,7 +87,7 @@ export async function attachMedia(b: Backend, taskId: string, files: string[], o
     if (b.server) result = await sendMedia(b, req, `${o.commandId}:${i}`);
     else {
       const opened = await b.media!.open();
-      result = opened.ok ? await attachMediaFile(opened.service, { ...req, by: o.by }, b.media!.config().maxFileBytes) : { ok: false, reason: 'store-unavailable', object: opened.problem };
+      result = opened.ok ? await attachMediaFile(opened.service, { ...req, by: principalString(await b.caller()) }, b.media!.config().maxFileBytes) : { ok: false, reason: 'store-unavailable', object: opened.problem };
     }
     attached.push({ file, result });
     if (!result.ok && result.reason !== 'duplicate') return { ok: false, error: `${file}: ${mediaRefusalText(result)}`, attached };
@@ -103,16 +104,17 @@ export async function listMedia(b: Backend, taskId: string): Promise<Array<{ art
     .map(({ r, m }) => ({ artifactId: r.id, title: m.title, mime: m.mime, bytes: m.bytes, state: m.state, pinned: m.pinned, lost: m.lost === true, capturedBy: m.capturedBy, registeredAt: r.registeredAt }));
 }
 
-export async function deleteMedia(b: Backend, artifactId: string, o: { by: string; commandId: string }) {
+export async function deleteMedia(b: Backend, artifactId: string, o: { commandId: string }) {
   if (b.server) return b.server.mediaDelete({ commandId: o.commandId, artifactId });
-  if (o.by !== 'user') return { ok: false as const, reason: 'not-owner' };
+  // The media service writes as the host, so the rule of the server's call is applied here.
+  const who = await b.caller();
+  if (!actsForOwner(who)) return { ok: false as const, reason: 'not-owner' };
   const opened = await b.media!.open();
-  return opened.ok ? opened.service.delete(artifactId, o.by) : { ok: false as const, reason: 'store-unavailable', object: opened.problem };
+  return opened.ok ? opened.service.delete(artifactId, principalString(who)) : { ok: false as const, reason: 'store-unavailable', object: opened.problem };
 }
 
-export async function pinMedia(b: Backend, artifactId: string, pinned: boolean, o: { by: string; commandId: string }) {
-  if (!b.server && o.by !== 'user') return { ok: false as const, reason: 'not-owner' };
-  return b.ledger.mediaPin({ commandId: o.commandId, by: o.by, artifactId, pinned });
+export async function pinMedia(b: Backend, artifactId: string, pinned: boolean, o: { commandId: string }) {
+  return b.ledger.mediaPin({ commandId: o.commandId, by: principalString(await b.caller()), artifactId, pinned });
 }
 
 export async function mediaUsage(b: Backend) {

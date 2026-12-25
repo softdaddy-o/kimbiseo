@@ -86,5 +86,8 @@ export const CREDENTIAL_SESSION = 'from-credential';
  */
 export const isHumanActor = (actor: string): boolean => actor === 'user' || actor === 'unknown' || /^(coordinator|session|declared|worker):./.test(actor);
 
+/** True for the callers that may do what is the owner's to do in the media store: the owner, a coordinator, and the host itself. */
+export const actsForOwner = (p: Principal): boolean => p.kind === 'user' || p.kind === 'coordinator' || p.kind === 'system';
+
 /** True for a principal whose identity a credential proves (permission decisions accept only these). */
 export const isProven = (p: Principal): boolean => p.kind === 'user' || p.kind === 'coordinator' || p.kind === 'session' || p.kind === 'worker' || p.kind === 'runner' || p.kind === 'system';

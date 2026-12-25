@@ -1104,6 +1104,14 @@ describe('judgment batch: long threads, single run, failed J2', () => {
     for (let i = 0; i < 2; i++) await w.round();
     expect((await w.cursor('*thread')).seq).toBe(report.seq);
     expect(Date.parse((await w.cursor('*since')).updatedAt as string)).toBe(Date.parse(report.at) + 1);
+    // An import ends the thread log with entries of an older time: the start does not go back to them.
+    const old = { at: '2020-01-01T00:00:00.000Z', by: 'user', kind: 'comment', text: 'history' };
+    const imported = await w.c.importTask({ commandId: 'imp', source: 'old', sourceId: 'o1', title: 'old job', body: { prompt: 'job' }, state: 'ready', createdAt: old.at, updatedAt: old.at, thread: [old], artifacts: [] } as never);
+    expect(imported).toMatchObject({ ok: true });
+    w.advance(60_000);
+    for (let i = 0; i < 2; i++) await w.round();
+    expect((await w.cursor('*thread')).seq).toBeGreaterThan(report.seq);
+    expect(Date.parse((await w.cursor('*since')).updatedAt as string)).toBe(Date.parse(report.at) + 1);
     broken = true;
     await post('report 1', 'unknown');
     const open = await post('still open');

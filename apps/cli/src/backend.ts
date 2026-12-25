@@ -1,6 +1,6 @@
-import { CREDENTIAL_REFUSED, StorageLockedError, USER, client, principalOf, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
-import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
-import { createHost, flushOutbox, helloFrom, loadConfig, openCredentialStore, probeServer, readStarting } from '@kimbiseo/host';
+import { CREDENTIAL_REFUSED, StorageLockedError, UNKNOWN, USER, client, principalOf, principalString, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
+import type { ContractClient, Principal, RemoteTransport } from '@kimbiseo/contracts';
+import { createHost, flushOutbox, helloFrom, listOutbox, loadConfig, openCredentialStore, probeServer, readStarting } from '@kimbiseo/host';
 import type { FlushResult, MediaHost } from '@kimbiseo/host';
 
 /**
@@ -19,6 +19,8 @@ export interface Backend {
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   reloadConfig(): Promise<{ changed: boolean; active: number; inactive: number; resources: number }>;
+  /** Who this command is, by the rule of the server's socket. With a server the server itself decides; this is what it will say. */
+  caller(): Promise<Principal>;
   /** The media of the host in this process; null with a server (which has its own). */
   media: MediaHost | null;
   /** Only with a server. */
@@ -26,7 +28,7 @@ export interface Backend {
   /** Local mode: rounds until nothing is ready or running. */
   drain(): Promise<{ stalled: string | null }>;
   flushTrace(): Promise<void>;
-  /** Sends the commands that were queued while the server was down. */
+  /** Sends the commands that this caller queued while the server was down. */
   flushOutbox(): Promise<FlushResult>;
   close(): Promise<void>;
 }
@@ -46,11 +48,13 @@ export interface OpenOptions {
   readOnly?: boolean;
   /** Never start a host in this process (commands that only make sense with a server). */
   serverOnly?: boolean;
+  /** Takes what the user must know about the way the command runs (default: a line on stderr). */
+  onWarning?: (line: string) => void;
   /** How long to keep looking for a server that holds the database but has not announced itself yet (it is starting). Default 10 s, or KIM_STARTUP_GRACE_MS. */
   graceMs?: number;
 }
 
-function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close' | 'media'>): Backend {
+function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close' | 'media' | 'caller'>): Backend {
   const ledger = client(ledgerContract, t);
   return {
     mode,
@@ -71,7 +75,8 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
       await client(traceContract, t).pull({});
     },
     async flushOutbox() {
-      return flushOutbox(home, async (item) => {
+      if (listOutbox(home).length === 0) return { sent: 0, refused: [], left: 0, warnings: [] };
+      return flushOutbox(home, principalString(await extra.caller()), async (item) => {
         // The revision is read and then used, so a write in between gives rev-mismatch: that is not a refusal, read again once.
         let reason: string | null = 'no such task';
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -87,6 +92,23 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
     },
     ...extra,
   };
+}
+
+export type Caller = { principal: Principal; reason: null; warning: string | null } | { principal: null; /** Why the credential is refused. */ reason: string; warning: null };
+
+/** Names the caller of a command from `KIM_TOKEN` and `KIM_SESSION_ID`, by the rule of the server's socket. Everything in this process that needs a name takes it from here. */
+export async function callerOf(home: string, env: NodeJS.ProcessEnv): Promise<Caller> {
+  const hello = helloFrom(env);
+  const store = openCredentialStore(home);
+  try {
+    // A home that never gave a credential to a person or a session has no way to prove an owner, and nobody to tell from the owner: a caller without a name is the owner there. (Worker credentials are issued by the host itself and say nothing about it.)
+    const nameless = hello.credential === undefined && hello.session === undefined;
+    const principal = nameless && !store.list().some((c) => c.kind !== 'worker') ? USER : await principalOf(hello, (token) => store.lookup(token));
+    return principal ? { principal, reason: null, warning: null } : { principal: null, reason: CREDENTIAL_REFUSED + (await store.explain(hello.credential ?? '')), warning: null };
+  } catch (e) {
+    // The file is there and cannot be read: it may hold credentials, so nobody is taken for the owner, and the command still runs (a repair must be possible).
+    return { principal: UNKNOWN, reason: null, warning: `the credentials file cannot be read (${(e as Error).message.split('\n')[0]}); this command runs for an unknown caller` };
+  }
 }
 
 export async function openBackend(o: OpenOptions = {}): Promise<OpenResult> {
@@ -113,6 +135,7 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
       ok: true,
       backend: fromTransport('server', home, remote, {
         media: null,
+        caller: async () => (await callerOf(home, env)).principal ?? UNKNOWN,
         drain: async () => {
           await client(serverContract, remote).wake({});
           return { stalled: null };
@@ -130,19 +153,17 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
   const waiting = readStarting(home);
   if (waiting && waiting.pid !== process.pid) return { ok: false, kind: 'down', reason: `server down: a server (pid ${waiting.pid}) is starting and waits for the database`, starting: true };
   // This process may become the host, but the command is still a call of its caller: the same rule names it as on the server's socket, and the host's own right to write under any name is not lent to it.
-  const hello = helloFrom(env);
-  const store = openCredentialStore(home);
-  // A home that never gave a credential to a person or a session has no way to prove an owner, and nobody to tell from the owner: a caller without a name is the owner there. (Worker credentials are issued by the host itself and say nothing about it.)
-  const nameless = hello.credential === undefined && hello.session === undefined;
-  const principal = nameless && !store.list().some((c) => c.kind !== 'worker') ? USER : await principalOf(hello, (token) => store.lookup(token));
-  if (!principal) return { ok: false, kind: 'down', reason: CREDENTIAL_REFUSED + (await store.explain(hello.credential ?? '')), starting: false };
+  const { principal, reason, warning } = await callerOf(home, env);
+  if (!principal) return { ok: false, kind: 'down', reason, starting: false };
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
     const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}), ...(o.readOnly ? { readOnly: true } : {}) });
+    if (warning) (o.onWarning ?? ((l) => void process.stderr.write(`${l}\n`)))(`warning: ${warning}`);
     return {
       ok: true,
       backend: fromTransport('local', home, { call: (module, op, req) => host.transport.call(module, op, req, { principal }) }, {
         media: host.media,
+        caller: async () => principal,
         drain: () => host.drain(),
         close: () => host.close(),
       }),

@@ -19,8 +19,8 @@ export const FORMAT_VERSIONS = {
   backup: 2,
   /** `formatVersion` of server.json, the file a running server writes so clients can find it (09 4.18). */
   serverInfo: 1,
-  /** `formatVersion` of one item of the CLI retry queue (outbox) when the server is down. */
-  outbox: 1,
+  /** `formatVersion` of one item of the CLI retry queue (outbox) when the server is down. In version 1 `actor` was always `user`, whoever queued it. */
+  outbox: 2,
   /** `formatVersion` of a settings-only backup file (`<backup target>/config/config-<time>.json`). */
   configBackup: 1,
   /** `formatVersion` of restore-test.json, the record of the last restore test next to the backups. */
