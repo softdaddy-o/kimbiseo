@@ -2265,6 +2265,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       if (req.waitFor && (req.to === 'kim' || req.force)) return { ok: false, reason: 'wait-excludes-to-and-force', state: task.state, rev: task.rev };
       // Who a reminder is for is said, never read from the note (held-and-waiting.md, V26).
       if (req.waitFor?.kind === 'time' && req.note.trim() && !req.waitFor.for) return { ok: false, reason: 'wake-for-required', state: task.state, rev: task.rev };
+      if (req.waitFor?.kind === 'time' && req.note.trim().length > 500) return { ok: false, reason: 'wait-note-too-long', state: task.state, rev: task.rev };
+      if (req.waitFor?.kind === 'task' && req.waitFor.for) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
       if (req.waitFor?.for === 'owner' && !owner) return { ok: false, reason: 'wake-not-owner', state: task.state, rev: task.rev };
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
       // A5: `assignTo` and the old `to: 'kim'` are two spellings of one step; a wait parks the task and so excludes both.
@@ -2327,7 +2329,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           if (cancelled.run) await applyRun(cancelled.run);
         }
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: { kind: waitFor.kind, on: waitFor.on, ...(waitFor.until ? { until: waitFor.until } : {}), ...(waitFor.label ? { label: waitFor.label } : {}) } } : {}), ...(waitFor?.for === 'owner' ? { assignTo: { assignees: [...DEFAULT_OWNERS] } } : req.assignTo ? { assignTo: req.assignTo } : {}) } as never, usage: req.usage });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: { kind: waitFor.kind, /* the note comes back when the time does: V12 makes it the next step */ on: waitFor.kind === 'time' && req.note.trim() ? { ...waitFor.on, note: req.note.trim() } : waitFor.on, ...(waitFor.until ? { until: waitFor.until } : {}), ...(waitFor.label ? { label: waitFor.label } : {}) } } : {}), ...(waitFor?.for === 'owner' ? { assignTo: { assignees: [...DEFAULT_OWNERS] } } : req.assignTo ? { assignTo: req.assignTo } : {}) } as never, usage: req.usage });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;

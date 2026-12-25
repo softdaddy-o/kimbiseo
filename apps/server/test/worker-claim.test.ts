@@ -556,6 +556,8 @@ describe('review fixes', () => {
     const at = '2030-01-02T00:00:00.000Z';
     // a note says who it is for, and only the owner or a coordinator names the owner; a refusal keeps the claim (2198)
     expect(await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at } } })).toMatchObject({ ok: false, reason: 'wake-for-required' });
+    expect(await h.handback(S1, id, { note: 'n'.repeat(501), waitFor: { kind: 'time', on: { at }, for: 'task' } })).toMatchObject({ ok: false, reason: 'wait-note-too-long' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' }, for: 'task' } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
     expect(await h.handback(S1, id, { note: 'ask the owner', waitFor: { kind: 'time', on: { at }, for: 'owner' } })).toMatchObject({ ok: false, reason: 'wake-not-owner' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
     const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at }, for: 'task' } });
@@ -569,6 +571,12 @@ describe('review fixes', () => {
     expect(await h.claim(USER, id, { workerKind: 'owner' })).toMatchObject({ ok: true });
     expect(await h.handback(USER, id, { note: 'ask the vendor', waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' }, for: 'owner' } })).toMatchObject({ ok: true, state: 'waiting' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null, assignees: ['person:owner'] });
+    // when the time comes, the note is the next step and the task is on the list of the owner
+    h.clock.advance(2 * 86_400_000);
+    const wait = (await h.l.waits({ taskId: id, open: true }))[0]!;
+    await h.l.transition({ commandId: h.cid(), taskId: id, event: 'wait-met', rev: (await h.l.get({ id }))!.rev, actor: 'dispatcher', evidence: { waitId: wait.id } });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'ready', nextStep: { kind: 'work', text: 'ask the vendor' } });
+    expect((await h.l.todo({ actor: 'person:owner' })).map((i) => i.taskId)).toContain(id);
   });
 
   it('a task wait with an open blocker parks the task; a wait with a bad shape is refused before the run ends', async () => {

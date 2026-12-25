@@ -673,6 +673,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   }
   const WAKE_HINTS: Record<string, string> = {
     'wake-for-required': 'say who the note is for: --for owner when the owner has to act, --for task when it is for whoever the task is assigned to',
+    'wait-note-too-long': 'the note of a wait is at most 500 characters',
     'wake-not-owner': 'only the owner or a coordinator puts a task on the list of the owner. Tell the coordinator what the owner has to do and when, with kim chat --task <n>; do not use --for task for it, the owner would not see it',
   };
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
@@ -1755,7 +1756,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--wait-for <when>', 'park the task instead of giving it back: it waits until a time (2h, an ISO time) or, with task, until the tasks it is blocked by are done; a time with --note needs --for')
-    .option('--for <who>', 'who the note is for when the time comes: owner (assigns the task to the owner; owner or coordinator only), or task (whoever the task is assigned to)')
+    .option('--for <who>', 'who the note is for when the time comes: owner (assigns the task to the owner; a session cannot say it), or task (whoever the task is assigned to)')
     .option('--json', 'print one JSON document')
     .description('give a claimed task back: it is ready again with your note as its next step')
     .action(handbackAction);
