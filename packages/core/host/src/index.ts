@@ -41,7 +41,7 @@ import { OwnerQuestions, createOutbox, traceOutboxSchema } from '@kimbiseo/contr
 import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
-import type { AuditSnapshot } from '@kimbiseo/dispatcher';
+import type { AuditFinding, AuditSnapshot } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 import { openCredentialStore, workerCredentialsOf } from './credentials.js';
 
@@ -374,28 +374,25 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       schedules: () => (background ? loaded.packLayer.schedules : []).map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       ...(background ? { audit: {
         load: async (): Promise<AuditSnapshot> => {
-          const safeFind = async (namespace: string, collection: string) => {
-            try { return await scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 })); } catch { return []; }
-          };
-          const safeLedgerFind = (collection: string, where?: Record<string, unknown>) => safeFind('ledger', collection);
-          const [tasks, projects, milestones, sessions, leases, evidence, results, events] = await Promise.all([
-            safeLedgerFind('tasks'),
-            safeLedgerFind('projects'),
-            safeLedgerFind('milestones'),
-            safeFind('sessions', 'runs'),
-            safeFind('resources', 'leases'),
-            safeLedgerFind('artifacts'),
-            safeLedgerFind('artifacts'),
-            safeLedgerFind('events'),
+          // A read that fails ends the round: an empty answer would say that every finding is gone, and the next round that all of them are new.
+          const all = (namespace: string, collection: string) => scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 }));
+          const [tasks, projects, milestones, sessions, leases, artifacts, events] = await Promise.all([
+            all('ledger', 'tasks'),
+            all('ledger', 'projects'),
+            all('ledger', 'milestones'),
+            all('sessions', 'runs'),
+            all('resources', 'leases'),
+            all('ledger', 'artifacts'),
+            all('ledger', 'events'),
           ]);
-          const latest = new Map<string, { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved'; lastSeenAt?: string }>();
-          for (const row of evidence.filter((r) => r.kind === 'evidence' && typeof r.path === 'string' && r.path.startsWith('audit:') && r.meta && typeof r.meta === 'object' && typeof (r.meta as Record<string, unknown>).id === 'string')) {
-            const finding = row.meta as { id: string; firstSeenAt: string; state: 'open' | 'acknowledged' | 'resolved'; lastSeenAt?: string };
+          const latest = new Map<string, AuditFinding>();
+          for (const row of artifacts.filter((r) => r.kind === 'evidence' && typeof r.path === 'string' && r.path.startsWith('audit:') && r.meta && typeof r.meta === 'object' && typeof (r.meta as Record<string, unknown>).id === 'string')) {
+            const finding = row.meta as unknown as AuditFinding;
             const prior = latest.get(finding.id);
             if (!prior || String(finding.lastSeenAt ?? '') >= String(prior.lastSeenAt ?? '')) latest.set(finding.id, finding);
           }
           const findings = [...latest.values()];
-          const resultRows = results.filter((row) => row.kind === 'result');
+          const resultRows = artifacts.filter((row) => row.kind === 'result');
           const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: typeof row.taskId === 'string' ? row.taskId : null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
           return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: resultRows, instructionViolations };
         },

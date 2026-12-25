@@ -1447,9 +1447,13 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
       if (plan.action === 'fire') {
         if (spec.key === auditSchedule.key && opts.audit) {
-          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}), ...(opts.audit.persist ? { persist: opts.audit.persist } : {}) });
-          await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: `findings:${findings.length}` });
-          fired++;
+          // A round that cannot be read or judged is said and left out; the other schedules go on and the next slot tries again.
+          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}), ...(opts.audit.persist ? { persist: opts.audit.persist } : {}) }).catch((e: unknown) => {
+            opts.logger?.warn('the audit round failed', { event: 'dispatcher.audit.failed', error: (e as Error).message });
+            return null;
+          });
+          await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: findings === null ? 'failed' : `findings:${findings.length}` });
+          if (findings !== null) fired++;
         } else {
         const created = await ledger.create({
           commandId: `schedule:${spec.key}:${plan.slot}`,

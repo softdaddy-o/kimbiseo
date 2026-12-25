@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { stepText } from '@kimbiseo/contracts';
 /** Code-determined operational audit. The detector is deliberately pure; prose is a later concern. */
 export type AuditKind = 'stalled-task' | 'stalled-session' | 'empty-roadmap' | 'idle-milestone' | 'instruction-violation' | 'grant-held-too-long' | 'result-unsubmitted' | 'chair-item-missing-report';
@@ -15,7 +16,8 @@ export interface AuditSnapshot {
   projects?: Array<Record<string, unknown>>; milestones?: Array<Record<string, unknown>>;
   resultArtifacts?: Array<{ taskId?: string | null }>;
   auditTaskId?: string | null;
-  leases?: Array<Record<string, unknown>>; findings?: Array<Pick<AuditFinding, 'id' | 'firstSeenAt' | 'state'>>;
+  leases?: Array<Record<string, unknown>>; /** The newest stored record of each finding, as it was stored. */
+  findings?: Array<Pick<AuditFinding, 'id' | 'firstSeenAt' | 'state'> & Partial<AuditFinding>>;
   instructionViolations?: Array<{ id: string; taskId?: string | null; subjectId: string; severity?: AuditSeverity; evidence?: Record<string, unknown>; owner?: AuditOwner }>;
 }
 export interface AuditOptions { now: string; stallMs?: number; grantMs?: number }
@@ -23,7 +25,7 @@ const str = (v: unknown) => typeof v === 'string' ? v : null;
 const idText = (v: unknown) => v === null || v === undefined ? null : String(v);
 const age = (row: Record<string, unknown>, now: number) => { const t = str(row.updatedAt) ?? str(row.createdAt) ?? str(row.startedAt); const parsed = t ? Date.parse(t) : NaN; return Number.isFinite(parsed) ? Math.max(0, now - parsed) : 0; };
 const make = (kind: AuditKind, severity: AuditSeverity, subjectId: string, taskId: string | null, source: string, keys: string[], evidence: Record<string, unknown>, owner: AuditOwner, now: string, prior: Map<string, Pick<AuditFinding, 'firstSeenAt' | 'state'>>): AuditFinding => {
-  const id = `audit:${kind}:${subjectId}`; const old = prior.get(id); const firstSeenAt = old?.firstSeenAt ?? now;
+  const id = `audit:${kind}:${subjectId}`; const last = prior.get(id); const old = last?.state === 'resolved' ? undefined : last; const firstSeenAt = old?.firstSeenAt ?? now;
   return { id, kind, severity, taskId, subjectId, source: { collection: source, keys, observedAt: now }, evidence, owner, action: { command: 'kim chat', targetTaskId: taskId, reasonCode: kind }, state: old?.state ?? 'open', firstSeenAt, lastSeenAt: now };
 };
 export function detectAuditFindings(snapshot: AuditSnapshot, options: AuditOptions): AuditFinding[] {
@@ -47,8 +49,25 @@ export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledg
   if (event === 'resolve' && finding.state !== 'resolved') return { ...finding, state: 'resolved' };
   return finding;
 }
-/** A round that sees a finding for the first time: only this round stores it and tells it. A later round changes nothing that anything reads. */
 const firstSeen = (f: AuditFinding): boolean => f.firstSeenAt === f.lastSeenAt;
+/** What a record says about its finding. An age grows in every round and is no change; the round trip through the store makes both sides plain JSON. */
+const saying = (f: Partial<AuditFinding>): unknown => JSON.parse(JSON.stringify({ severity: f.severity, taskId: f.taskId, owner: f.owner, evidence: { ...f.evidence, ageMs: undefined } }));
+
+/**
+ * The records a round stores (audit-persona.md): a finding that is new or back, one that says something else than its newest record, and one that is gone
+ * (its record with the state `resolved`). A finding that is as it was stores nothing. `stored` is the newest record of each finding.
+ */
+export function auditChanges(found: readonly AuditFinding[], stored: NonNullable<AuditSnapshot['findings']>, now: string): AuditFinding[] {
+  const prior = new Map(stored.map((f) => [f.id, f]));
+  // Several facts of one round may give the same finding (events of one type): the last one is the finding.
+  const current = new Map(found.map((f) => [f.id, f]));
+  const changed = [...current.values()].filter((f) => {
+    const old = prior.get(f.id);
+    return old === undefined || old.state === 'resolved' || !isDeepStrictEqual(saying(f), saying(old));
+  });
+  const gone = stored.filter((f): f is AuditFinding => f.state !== 'resolved' && !current.has(f.id) && f.evidence !== undefined).map((f) => ({ ...transitionAuditFinding(f, 'resolve'), lastSeenAt: now }));
+  return [...changed, ...gone];
+}
 
 export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
   let written = 0;
@@ -62,9 +81,10 @@ export async function recordAuditFindings(findings: AuditFinding[], addThread: (
 
 /** Host adapter: load a snapshot, decide, then append system entries. No session is edited. */
 export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions & { persist?: (finding: AuditFinding) => Promise<void> }): Promise<AuditFinding[]> {
-  const findings = detectAuditFindings(await load(), options);
+  const snapshot = await load();
+  const findings = detectAuditFindings(snapshot, options);
   if (options.persist) {
-    for (const finding of findings.filter(firstSeen)) {
+    for (const finding of auditChanges(findings, snapshot.findings ?? [], options.now)) {
       try { await options.persist(finding); } catch { /* persistence is best-effort; the thread path still reports the finding */ }
     }
   }
