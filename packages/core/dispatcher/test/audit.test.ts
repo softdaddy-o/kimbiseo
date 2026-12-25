@@ -8,7 +8,7 @@ const ago = (hours: number): string => new Date(T0 - hours * H).toISOString();
 const empty: AuditRows = { tasks: [], projects: [], milestones: [], waits: [], asks: [], withCoordinator: [], thread: [], artifacts: [], runs: [], leases: [] };
 const task = (over: Record<string, unknown> = {}) => ({ id: 7, state: 'running', title: 'Fix the sync', body: {}, project: 'p', milestone: null, updatedAt: ago(30), ...over });
 const now = new Date(T0).toISOString();
-type Facts = { tasks: Array<Record<string, unknown>>; projects: Array<Record<string, unknown>>; grants: Array<Record<string, unknown>>; questions: Array<Record<string, unknown>>; finishedLast3Days: Array<Record<string, unknown>> };
+type Facts = { tasks: Array<Record<string, unknown>>; projects: Array<Record<string, unknown>>; runs: Array<Record<string, unknown>>; grants: Array<Record<string, unknown>>; questions: Array<Record<string, unknown>>; finishedLast3Days: Array<Record<string, unknown>> };
 const factsOf = (rows: Partial<AuditRows>, at = now) => {
   const f = auditFacts({ ...empty, ...rows }, at);
   return { ...f, context: f.context as unknown as Facts };
@@ -47,6 +47,12 @@ describe('the facts of the audit', () => {
     expect(f.subjects.get('question:q1')).toBe('7');
     expect(f.subjects.has('task:8')).toBe(false);
     expect(f.subjects.has('milestone:p/M3')).toBe(false);
+  });
+
+  it('a live run is in the facts by its stored `status`, with the hours since its last sign of life; an ended run is not', () => {
+    const run = (over: object) => ({ id: 'r1', taskId: 7, kind: 'worker', status: 'running', startedAt: ago(9), reservedAt: ago(9), heartbeatAt: ago(5), ...over });
+    const f = factsOf({ tasks: [task({})], runs: [run({}), run({ id: 'r2', status: 'ended', outcome: 'result', endedAt: ago(1) })] });
+    expect(f.context.runs).toEqual([expect.objectContaining({ task: '7', status: 'running', hoursSinceStart: 9, hoursSinceSign: 5 })]);
   });
 
   it('the hours a grant is past its plan count from its start', () => {

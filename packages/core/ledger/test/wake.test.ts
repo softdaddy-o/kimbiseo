@@ -8,7 +8,7 @@ import type { H } from './helpers.js';
 // V26 set-wake (held-and-waiting.md, stage W2): a wake is a `time` wait. V12 releases it when it is due and leaves its note as the next
 // work step; V27 is retired. The task fields `wakeAt`, `wakeEverySec`, `wakeNote` are only read and cleared (old data).
 
-const setWake = (h: H, id: string, o: { at?: string; everySec?: number; note?: string; clear?: boolean }, actor = 'user') => h.c.setWake({ commandId: h.cid(), taskId: id, actor, ...o });
+const setWake = (h: H, id: string, o: { at?: string; everySec?: number; note?: string; for?: 'owner' | 'task'; clear?: boolean }, actor = 'user') => h.c.setWake({ commandId: h.cid(), taskId: id, actor, ...o });
 const openWait = async (h: H, id: string) => (await h.c.waits({ taskId: id, open: true }))[0];
 const met = async (h: H, id: string) => tr(h, id, 'wait-met', 'dispatcher', { waitId: (await openWait(h, id))!.id });
 
@@ -24,7 +24,7 @@ describe('V26 set-wake: a wake is a time wait', () => {
     const h = await boot();
     const id = (await mk(h)).id;
     const rev = (await get(h, id)).rev;
-    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'look again' })).toMatchObject({ ok: true, state: 'waiting', rev: rev + 1 });
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'look again', for: 'task' })).toMatchObject({ ok: true, state: 'waiting', rev: rev + 1 });
     expect(await openWait(h, id)).toMatchObject({ kind: 'time', on: { at: h.iso(HOUR), note: 'look again' }, label: 'look again' });
     expect(await get(h, id)).toMatchObject({ wakeAt: null, wakeEverySec: null, wakeNote: null });
     expect((await h.c.thread({ taskId: id })).map((e) => [e.by, e.kind, e.text])).toEqual([['user', 'note', `wake ${h.iso(HOUR)}: look again`]]);
@@ -35,6 +35,26 @@ describe('V26 set-wake: a wake is a time wait', () => {
     expect(await get(h, id)).toMatchObject({ nextStep: { kind: 'work', text: 'look again', by: 'dispatcher' } });
     expect((await h.c.thread({ taskId: id })).at(-1)).toMatchObject({ by: 'dispatcher', kind: 'system', text: 'woken: look again' });
     expect((await h.c.events({ afterSeq: 0, limit: 1000 })).some((e) => e.taskId === id && e.type === 'task.woken')).toBe(true);
+  });
+
+  it('a note needs the one it is for; for the owner the task is assigned to the owner in the same transition (2198)', async () => {
+    const h = await boot();
+    const id = (await mk(h)).id;
+    const before = await get(h, id);
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor' })).toMatchObject({ ok: false, reason: 'wake-for-required' });
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor', for: 'owner' }, 'judgment')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    expect(await get(h, id)).toEqual(before);
+    expect(await setWake(h, id, { clear: true, for: 'owner' })).toMatchObject({ ok: false, reason: 'evidence-invalid:clear' });
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'ask the vendor', for: 'owner' })).toMatchObject({ ok: true, state: 'waiting' });
+    expect((await get(h, id)).assignees).toEqual(['person:owner']);
+    expect((await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.assignees.changed')).toHaveLength(1);
+    h.clock.advance(HOUR);
+    expect(await met(h, id)).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.c.todo({ actor: 'person:owner' })).map((i) => i.taskId)).toContain(id);
+    // for the task: the assignees stay as they are
+    const other = (await mk(h)).id;
+    await ok(setWake(h, other, { at: h.iso(HOUR), note: 'look again', for: 'task' }));
+    expect((await get(h, other)).assignees).toEqual(before.assignees);
   });
 
   it('a time without milliseconds is stored in the one spelling with them', async () => {
@@ -79,7 +99,7 @@ describe('V26 set-wake: a wake is a time wait', () => {
   it('from done: the task reopens into the wait with the note as its work step; from backlog the gate passes first', async () => {
     const h = await boot();
     const id = await done(h);
-    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'check the result again' })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'check the result again', for: 'task' })).toMatchObject({ ok: true, state: 'waiting' });
     expect(await get(h, id)).toMatchObject({ nextStep: { kind: 'work', text: 'check the result again' } });
     const b = await mk(h, { state: 'backlog' });
     expect(await setWake(h, b.id, { at: h.iso(HOUR) })).toMatchObject({ ok: true, state: 'waiting' });
@@ -113,7 +133,7 @@ describe('V26 set-wake: a wake is a time wait', () => {
   it('a wake met while the task is held keeps the hold and leaves the note as the next step', async () => {
     const h = await boot();
     const id = (await mk(h)).id;
-    await ok(setWake(h, id, { at: h.iso(HOUR), note: 'check the build' }));
+    await ok(setWake(h, id, { at: h.iso(HOUR), note: 'check the build', for: 'task' }));
     await ok(tr(h, id, 'hold', 'user', { reason: 'pause' }));
     h.clock.advance(HOUR);
     expect(await met(h, id)).toMatchObject({ ok: true, state: 'held' });
@@ -139,7 +159,7 @@ describe('V26 set-wake: a wake is a time wait', () => {
     const c1 = await open();
     const made = await c1.create({ commandId: 'a', title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
     if (!made.ok) throw new Error(made.reason);
-    await c1.setWake({ commandId: 'b', taskId: made.id, actor: 'user', at: new Date(clock.now().getTime() + HOUR).toISOString(), note: 'after restart' });
+    await c1.setWake({ commandId: 'b', taskId: made.id, actor: 'user', at: new Date(clock.now().getTime() + HOUR).toISOString(), note: 'after restart', for: 'task' });
     clock.advance(2 * HOUR);
     const c2 = await open();
     const w = (await c2.waits({ taskId: made.id, open: true }))[0]!;

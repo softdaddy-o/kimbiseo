@@ -1513,7 +1513,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       }
       return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wait', rev, actor: req.actor, evidence: { kind: 'task', on: { mode: req.mode }, reason: req.reason, blockedBy: req.after } }) as never;
     },
-    setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
+    setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.for !== undefined ? { for: req.for } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
 
     setProject: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-project', rev: 0, actor: req.actor, evidence: { project: req.project, reason: req.reason } }) as never,
 

@@ -16,7 +16,7 @@ describe('kim task wait and kim wake', () => {
     homes.push(h);
     const id = await seedTask(h, 'check the build');
     expect((await kim(h, ['task', 'wait', id])).stdout.trim()).toBe(`wake of #${id}: none`);
-    const set = await kim(h, ['task', 'wait', id, '--in', '1d', '--note', 'check again']);
+    const set = await kim(h, ['task', 'wait', id, '--in', '1d', '--note', 'check again', '--for', 'task']);
     expect(set.code).toBe(0);
     expect(set.stdout).toMatch(new RegExp(`^wake of #${id}: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} - check again \\(waiting\\)`));
     const body = JSON.parse((await kim(h, ['wake', id, '--json'])).stdout) as { ok: boolean; wake: { at: string; note: string; legacy: boolean } };
@@ -44,6 +44,9 @@ describe('kim task wait and kim wake', () => {
       [['--until', 'tomorrow', '--in', '1d'], /not both/],
       [['--clear', '--in', '1d'], /cannot be combined/],
       [['--note', 'only a note'], /goes with/],
+      [['--in', '1h', '--note', 'n'], /--note needs --for/],
+      [['--in', '1h', '--for', 'someone'], /--for is owner or task/],
+      [['--for', 'owner'], /--for goes with a time/],
       [['--until', '2020-01-01T09:00:00Z'], /refused: wake-in-past/],
       [['--clear'], /refused: no-wake/],
       [['--in', '1h', '--reason', 'r'], /--reason goes with --clear/],

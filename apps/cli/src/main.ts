@@ -672,7 +672,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       });
   }
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
-  type WaitOpts = { until?: string; in?: string; every?: string; note?: string; clear?: boolean; reason?: string; json?: boolean };
+  type WaitOpts = { until?: string; in?: string; every?: string; note?: string; for?: string; clear?: boolean; reason?: string; json?: boolean };
   const fail = (msg: string): void => {
     io.err(`error: ${msg}`);
     process.exitCode = 2;
@@ -706,6 +706,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (o.clear && (o.until !== undefined || o.in !== undefined || o.note !== undefined)) return fail('--clear cannot be combined with a time or --note');
     if (o.note !== undefined && o.until === undefined && o.in === undefined) return fail('--note goes with a time');
     if (o.note !== undefined && o.note.trim().length > 500) return fail('--note must be at most 500 characters');
+    if (o.for !== undefined && o.for !== 'owner' && o.for !== 'task') return fail('--for is owner or task');
+    if (o.for !== undefined && o.until === undefined && o.in === undefined) return fail('--for goes with a time');
+    if (o.note !== undefined && o.note.trim() !== '' && o.for === undefined) return fail('--note needs --for: owner when the owner has to act (the task is then assigned to the owner), task when it is for whoever the task is assigned to');
     if (o.reason !== undefined && !o.clear) return fail('--reason goes with --clear');
     if (o.reason !== undefined && (o.reason.trim() === '' || o.reason.trim().length > 500)) return fail('--reason must be 1 to 500 characters');
     const at = wakeTime(o);
@@ -742,7 +745,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         }
         const r = o.clear && o.reason !== undefined
           ? await b.ledger.clearWait({ commandId: newCommandId('wait'), taskId: id, actor: 'user', reason: o.reason.trim() })
-          : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.clear ? { clear: true } : {}) });
+          : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.for !== undefined ? { for: o.for as 'owner' | 'task' } : {}), ...(o.clear ? { clear: true } : {}) });
         if (!r.ok) {
           emit(io, o.json, r, () => io.err(`refused: ${r.reason}`));
           process.exitCode = 2;
@@ -761,7 +764,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       .argument('<taskId>', 'task number (123 or #123)')
       .option(`${timeFlag} <time>`, 'wake at this time: 2030-01-31T09:00 (local), 2030-01-31 (09:00), tomorrow [HH:MM], HH:MM, or a full ISO time')
       .option('--in <duration>', 'wake after this long: 30m, 2h, 1d, 1w')
-      .option('--note <text>', 'why: it becomes the next step of the task when it wakes (at most 500 characters)')
+      .option('--note <text>', 'why: it becomes the next step of the task when it wakes (at most 500 characters); needs --for')
+      .option('--for <who>', 'who the reminder is for: owner (assigns the task to the owner), or task (whoever the task is assigned to)')
       .option('--every <duration>', 'removed: repeating wakes are refused')
       .option('--clear', 'end the wait: with --reason any open wait, a judgment wait included (V35); without it only the wake')
       .option('--reason <text>', 'why the wait is cleared (kept on the task thread)')

@@ -633,7 +633,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'release-import-hold': z.object({ reason: z.string().trim().max(500).default('') }),
   'set-tier': z.object({ tier: z.enum(['small', 'large']), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),
-  'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
+  'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().optional(), note: z.string().trim().max(500).optional(), for: z.enum(['owner', 'task']).optional(), clear: z.boolean().optional() }),
   'set-wait': z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), reason: z.string().trim().min(1).max(500), blockedBy: z.array(z.string().min(1)).max(100).optional() }),
   'clear-wait': z.object({ reason: z.string().trim().min(1).max(500), clearBlockedBy: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),

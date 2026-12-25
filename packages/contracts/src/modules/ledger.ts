@@ -600,7 +600,10 @@ export const SetWakeReq = z.object({
   actor: z.string(),
   at: z.string().optional(),
   everySec: z.number().int().optional(),
+  /** What to do then. It needs `for`: who the reminder speaks to is said by the writer, never read from the text. */
   note: z.string().optional(),
+  /** `owner`: the task is assigned to the owner in the same transition, so it reaches the owner's list when it is due. `task`: whoever the task is assigned to. */
+  for: z.enum(['owner', 'task']).optional(),
   clear: z.boolean().optional(),
 });
 
@@ -709,7 +712,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.34.0',
+  version: '2.35.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },

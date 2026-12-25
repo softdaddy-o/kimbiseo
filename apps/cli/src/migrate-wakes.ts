@@ -23,7 +23,7 @@ export async function migrateWakes(ledger: ContractClient<typeof ledgerContract>
     if (leave) rows.push({ taskId: t.id, state: t.state, wakeAt, at: null, action: 'left', reason: leave });
     else if (!o.apply) rows.push({ taskId: t.id, state: t.state, wakeAt, at, action: 'would-wait' });
     else {
-      const r = await ledger.setWake({ commandId: o.commandId(i), taskId: t.id, actor: 'user', at, ...(t.wakeNote ? { note: t.wakeNote } : {}) });
+      const r = await ledger.setWake({ commandId: o.commandId(i), taskId: t.id, actor: 'user', at, ...(t.wakeNote ? { note: t.wakeNote, for: 'task' as const } : {}) });
       rows.push(r.ok ? { taskId: t.id, state: r.state, wakeAt, at, action: 'waiting' } : { taskId: t.id, state: t.state, wakeAt, at, action: 'refused', reason: r.reason });
     }
   }

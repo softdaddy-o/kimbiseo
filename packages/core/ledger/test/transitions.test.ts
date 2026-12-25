@@ -511,7 +511,7 @@ const scenarios: Record<string, Scenario> = {
   V26: async (h) => {
     const t = await mk(h);
     const before = await get(h, t.id);
-    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'look again' }));
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'look again', for: 'task' }));
     expect(await get(h, t.id)).toMatchObject({ state: 'waiting', wakeAt: null, rev: before.rev + 1 });
     expect((await h.c.waits({ taskId: t.id, open: true }))[0]).toMatchObject({ kind: 'time', on: { at: h.iso(HOUR), note: 'look again' } });
     return t.id;

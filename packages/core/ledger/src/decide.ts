@@ -4,7 +4,7 @@
 import type { Ability } from '@kimbiseo/contracts';
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { wantsBrief, abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, wantsBrief, abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -463,7 +463,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (ev.everySec !== undefined) return reject('wake-repeat-removed');
       const note = ((ev.note as string | undefined) ?? '').trim() || null;
       if (ev.clear === true) {
-        if (ev.at !== undefined || note !== null) return reject('evidence-invalid:clear');
+        if (ev.at !== undefined || note !== null || ev.for !== undefined) return reject('evidence-invalid:clear');
         const wait = await openWaitOf(tx, task.id);
         if (task.state === 'waiting' && wait?.kind === 'time') {
           const p = await readyOrBlocked(env, task, 'V26', 'V26c', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } }], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: 'time' } }] });
@@ -480,8 +480,19 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (ev.at === undefined) return reject('evidence-invalid:at');
       const when = iso(Date.parse(ev.at as string));
       if (Date.parse(when) <= now) return reject('wake-in-past');
+      // Who a reminder speaks to is a field of the write: with a note and no `for`, a reminder for the owner would wake as anyone's work.
+      if (note !== null && ev.for === undefined) return reject('wake-for-required');
+      // The assignee is the owner's or a coordinator's to set (V25), so a judgment run cannot do it through a wake.
+      if (ev.for === 'owner' && actor === 'judgment') return reject('actor-not-allowed');
       const on: Rec = { at: when, ...(note ? { note } : {}) };
-      return enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+      const from = (task.assignees ?? null) as string[] | null;
+      const assign = ev.for === 'owner' && !(from?.length === 1 && from[0] === DEFAULT_OWNERS[0]);
+      const p = await enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { ...(assign ? { patch: { assignees: [...DEFAULT_OWNERS] } } : {}), note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+      if (p.ok && assign) {
+        p.events.push({ type: 'task.assignees.changed', payload: { from, to: [...DEFAULT_OWNERS], reason: 'wake' } });
+        p.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: DEFAULT_OWNERS.join(', ') }) });
+      }
+      return p;
     }
 
     case 'set-wait': {
