@@ -363,6 +363,8 @@ const view = (r: Rec): TaskView =>
   ({ ...r, importOutcome: r.importOutcome ?? null, executor: cacheOf((r.assignees ?? null) as string[] | null), assignees: r.assignees ?? null, wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null, noticeKey: r.noticeKey ?? null, brief: r.brief ?? null });
+/** An action of a judgment run that puts a brief on a question decides who sees it: only the host, the owner or a coordinator may send one (question-brief.md B3). */
+const mayBrief = (ctx: CallContext | undefined): boolean => !ctx || ctx.principal.kind === 'system' || isOwnerActor(principalString(ctx.principal));
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
 const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
 /** The row of a media upload that did not end is not an artifact to any reader. */
@@ -1684,13 +1686,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
-    async applyJudgment(req) {
+    async applyJudgment(req, ctx) {
       const results: JResult[] = [];
+      if (!mayBrief(ctx) && req.actions.some((a) => (a as { op: string }).op === 'brief')) throw new ContractError('ledger.applyJudgment: a brief is stored by the host, the owner or a coordinator');
       for (const [i, raw] of req.actions.entries()) results.push(await judgmentAction(req.runId, req.commandId, i, raw as { op: string } & Rec));
       return { results } as never;
     },
 
-    async settleJudgment(req) {
+    async settleJudgment(req, ctx) {
+      if (!mayBrief(ctx) && req.end.kind === 'reply' && req.end.actions.some((a) => (a as { op: string }).op === 'brief')) throw new ContractError('ledger.settleJudgment: a brief is stored by the host, the owner or a coordinator');
       const settle = (broken: string | null) =>
         storage.transaction(async (tx) => {
           const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
@@ -2573,10 +2577,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // A notice is not a question: every reader of the open questions gets none unless it asks for them (one place, not one filter per reader).
       if (!includeNotices) where.kind = { in: QUESTION_ASK_KINDS };
       return (await storage.transaction(async (tx) => {
-        const rows = (await tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit })).map(askView);
-        if (audience !== 'owner' || !briefsOn) return rows;
+        const mineOnly = audience === 'owner' && briefsOn;
+        const rows = (await tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit: mineOnly ? 5000 : limit })).map(askView);
+        // With the setting off a stored sentence is not shown: nobody keeps it up to date.
+        if (!mineOnly) return briefsOn ? rows : rows.map((a) => ({ ...a, brief: null }));
         const out: Rec[] = [];
-        for (const a of rows) if (a.status !== 'open' || (await briefs.gapsOf(tx, a as unknown as AskView)).length === 0) out.push(a);
+        for (const a of rows) if (a.status !== 'open' || (await briefs.gapsOf(tx, a as unknown as AskView)).length === 0) { out.push(a); if (out.length >= limit) break; }
         return out;
       })) as never;
     },

@@ -25,10 +25,10 @@ async function fakeChannel(o: { fail?: Array<{ retryable: boolean }>; beforeSend
 
 const file = (o: Partial<ChannelFile> = {}): ChannelFile => ChannelFileSchema.parse({ plugin: 'fake', ...o });
 
-async function world(chans: OpenChannel[]) {
+async function world(chans: OpenChannel[], questionBriefs: 'off' | 'on' = 'off') {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
-  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), exhaustion: 'judgment', retry: { maxAttempts: 1 } });
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), questionBriefs, exhaustion: 'judgment', retry: { maxAttempts: 1 } });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(ledgerContract, ledger.handlers);
   const c = client(ledgerContract, t);
@@ -37,8 +37,8 @@ async function world(chans: OpenChannel[]) {
   const n = await make();
   let k = 0;
   const cid = () => `c${++k}`;
-  async function mk(title = 'job') {
-    const r = await c.create({ commandId: cid(), title, lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+  async function mk(title = 'job', ack: 'auto' | 'user' = 'auto') {
+    const r = await c.create({ commandId: cid(), title, lane: 'normal', actor: 'user', ack, state: 'ready', project: null, blockedBy: [], origin: 'local' });
     if (!r.ok) throw new Error(r.reason);
     return r.id;
   }
@@ -181,6 +181,32 @@ describe('notify: review follow-ups', () => {
     expect((await w.c.asks({ taskId: t })).find((x) => x.id === askId)).toMatchObject({ status: 'open' });
     // `fake-1` is also the id of other's first message, but a reply is looked up on its own channel only: chat has no `fake-9`.
     expect(await w.n.inbound('chat', { from: '42', text: 'hello', replyTo: 'fake-9', at: '2030-01-01T00:00:02.000Z', externalId: 'p2' })).toEqual({ outcome: 'inbox' });
+  });
+
+  it('a question and a result that were held back are told once when they get their sentence, each to the channels of its kind (2198)', async () => {
+    const results = await fakeChannel();
+    const questions = await fakeChannel();
+    const w = await world([{ id: 'r', file: file({ events: ['result'] }), channel: results.channel }, { id: 'q', file: file({ events: ['question'] }), channel: questions.channel }], 'on');
+    await w.n.tick();
+    const t = await w.mk('one', 'user');
+    await w.finish(t);
+    await w.ask(await w.mk('two'));
+    expect(await w.n.tick()).toBe(0);
+    const brief = async (askId: string) => {
+      const r = (await w.c.briefReading({ askId }))!;
+      const options = r.ask.options.map((id) => ({ id, label: `Say ${id}`, effect: `It goes ${id}.` }));
+      expect(await w.c.briefQuestion({ commandId: `b${Math.random()}`, askId, actor: 'user', brief: { state: 'ready', what: 'Shall it go on?', options, recommend: options[0]!.id, recommendWhy: 'It works.', searched: r.searched } })).toMatchObject({ ok: true });
+    };
+    const asks = await w.c.asks({ status: 'open' });
+    for (const a of asks) await brief(a.id);
+    expect(await w.n.tick()).toBe(2);
+    expect(results.sent).toHaveLength(1);
+    expect(questions.sent).toHaveLength(1);
+    expect(questions.sent[0]!.text).toContain('Shall it go on?');
+    // The owner comments, it is read for again and comes back: nothing new is told.
+    await w.c.addThread({ commandId: 'say', taskId: t, by: 'user', kind: 'comment', text: 'wait' });
+    for (const a of asks) await brief(a.id);
+    expect(await w.n.tick()).toBe(0);
   });
 
   it('a restart sends nothing twice; a new notifier on the same state goes on from its cursor', async () => {

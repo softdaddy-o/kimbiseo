@@ -60,6 +60,17 @@ describe('a milestone draft with gaps is asked once', () => {
     expect(asks[0]!.items!.map((i) => i.path)).toEqual(['approve']);
   });
 
+  it('a new draft without a budget keeps the one a person wrote (2198)', async () => {
+    const h = await world();
+    const budget = { maxTurns: 77, maxMinutes: 11 };
+    await ok(h.c.setSpec({ commandId: h.cid(), ownerKind: 'milestone', ownerId: 'm1', spec: draftSpec({ budget, basis: { budget: { source: 'user' } } }), expectSpecRev: 0, actor: 'user' } as never));
+    const m = await milestone(h);
+    if (m.specState !== 'draft') throw new Error(`the case needs a draft, got ${m.specState}`);
+    await draft(h, 'milestone', 'm1', draftSpec({ goal: 'another goal' }), m.specRev);
+    expect((await milestone(h)).spec).toMatchObject({ goal: 'another goal', budget, basis: { budget: { source: 'user' } } });
+    expect(await events(h, 'spec.budget_set')).toEqual([]);
+  });
+
   it('a stale draft, a draft of an unknown owner and a draft that is not a specification are refused', async () => {
     const h = await world();
     expect((await draft(h, 'milestone', 'm1', draftSpec(), 5)).results[0]).toMatchObject({ ok: false, reason: 'spec-rev-mismatch' });

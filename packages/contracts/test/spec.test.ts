@@ -222,6 +222,13 @@ describe('the budget may grow at most BUDGET_GROWTH_LIMIT times', () => {
 });
 
 describe('keepsApproval', () => {
+  it('is lost when a budget a person wrote is replaced by another writer, however little it grows (2198)', () => {
+    const own = complete({ basis: { budget: { source: 'user' } } });
+    const more = { maxTurns: 21, maxMinutes: 60 };
+    expect(keepsApproval(own, { ...own, budget: more, basis: { budget: { source: 'inferred' } } })).toBe(false);
+    expect(keepsApproval(own, { ...own, budget: more })).toBe(true);
+  });
+
   const base = complete();
   it('a safe superset keeps it; an added risky row, an added command check or a risky output does not', () => {
     const row = (over: object) => ({ id: 'x2', when: { kind: 'timeout' as const }, action: 'retry' as const, reversible: true, ...over });

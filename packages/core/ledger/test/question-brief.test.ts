@@ -120,6 +120,64 @@ describe('a question of a run (2198)', () => {
   });
 });
 
+describe('who may, and what is left out (2198)', () => {
+  it('a session cannot put a brief on a question through the entrance of the judgment runs', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const { searched } = await read(h, a.askId);
+    const actions = [{ op: 'brief', askId: a.askId, brief: sentence(searched) }];
+    const session = h.as({ kind: 'session', id: 's1' } as never);
+    await expect(session.applyJudgment({ commandId: h.cid(), site: 'brief', actions } as never)).rejects.toThrow(/a brief is stored by/);
+    await expect(session.settleJudgment({ commandId: h.cid(), key: 'k', site: 'inbox', limits: { attempts: 1, runFailures: 1 }, end: { kind: 'reply', allowed: ['brief'], actions } } as never)).rejects.toThrow(/a brief is stored by/);
+    expect((await h.c.asks({ taskId: a.id }))[0]!.brief).toBeNull();
+  });
+
+  it('a new comment changes the key of the reading, so a run that used its attempts tries again', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const before = (await h.c.briefsDue({}))[0]!.key;
+    expect((await h.c.briefsDue({}))[0]!.key).toBe(before);
+    await say(h, a.id, 'left, please');
+    expect((await h.c.briefsDue({}))[0]!.key).not.toBe(before);
+  });
+
+  it('a far thread without a comment of the owner may be missing from `searched`, one with a comment may not', async () => {
+    const h = await on();
+    const far = await mk(h);
+    const quiet = await mk(h);
+    const t = await mk(h, { blockedBy: [], state: 'ready' });
+    const runId = await start(h, t.id);
+    const r = await ok(tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'direction', subject: 's', question: 'Which way?', options: ['a', 'b'] } }));
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', t.id, { blockedBy: [far.id, quiet.id] }));
+    await say(h, far.id, 'left');
+    const { searched } = await read(h, r.askId as string);
+    expect(searched).toHaveLength(3);
+    expect(await file(h, r.askId as string, sentence(searched.filter((s) => s.taskId !== far.id)))).toMatchObject({ ok: false, detail: [far.id] });
+    expect(await file(h, r.askId as string, sentence(searched.filter((s) => s.taskId !== quiet.id)))).toMatchObject({ ok: true });
+  });
+
+  it('a second result a worker registered for its run does not hide that the first has no conclusion', async () => {
+    const h = await on();
+    const a = await review(h, ['conclusion']);
+    const runId = (await h.c.asks({ taskId: a.id }))[0]!.subject.slice('result-review:'.length);
+    await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: a.id, runId, kind: 'result', path: 'out/2.md', meta: { lacks: [] } }));
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+  });
+
+  it('the list of the owner is not cut by questions that are held back; with the setting off a stored sentence is not shown', async () => {
+    const h = await on();
+    await toAsking(h, {}, 'one');
+    await toAsking(h, {}, 'two');
+    const last = await toAsking(h, {}, 'three');
+    await file(h, last.askId, sentence((await read(h, last.askId)).searched));
+    expect((await h.c.asks({ status: 'open', limit: 1, audience: 'owner' })).map((x) => x.id)).toEqual([last.askId]);
+    const off = await boot();
+    const a = await toAsking(off);
+    await file(off, a.askId, sentence((await read(off, a.askId)).searched));
+    expect((await off.c.asks({ taskId: a.id }))[0]!.brief).toBeNull();
+  });
+});
+
 describe('a result to check (2198)', () => {
   it('with a conclusion it is with the owner at once', async () => {
     const h = await on();

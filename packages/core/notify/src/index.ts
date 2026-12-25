@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { LedgerEventRow as LedgerEventRowSchema } from '@kimbiseo/contracts';
 
 type LedgerEventRow = z.infer<typeof LedgerEventRowSchema>;
-import { formatTaskId, iso, isHumanActor, readySentence } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, iso, isHumanActor, readySentence } from '@kimbiseo/contracts';
 
 // ---- notify (core 4.13 `notify`, core-extensions 4.15.7, roadmap M6 6.3) -------------------------------------------------------------
 // Reads the ledger events from its own cursor, turns the ones a person should hear about into one message per event and channel, and
@@ -52,7 +52,7 @@ export const notifySchema: CollectionSchema[] = [
       createdAt: { type: 'timestamp' },
       updatedAt: { type: 'timestamp' },
     },
-    indexes: [['status', 'nextAt'], ['channelId', 'externalId']],
+    indexes: [['status', 'nextAt'], ['channelId', 'externalId'], ['askId', 'channelId']],
   },
   { name: 'notify_task_channels', fields: { channelId: { type: 'string' }, at: { type: 'timestamp' } } },
 ];
@@ -63,12 +63,12 @@ export const notifySchema: CollectionSchema[] = [
  * - `done`: the task reached `done` (V6, a run finished by itself; V14 approval is the user's own act).
  * - `result`: a result waits for review (V5 opens a result question).
  * - `question`: a question was opened (V9 run question, V13e escalation of an expired wait).
- *   Also when a question that was held back got its sentence (`question.brief`, question-brief.md).
+ *   A question or a result that was held back is told when it gets its sentence (`question.brief`, question-brief.md), once per channel.
  * - `failed`: the runs failed and the task waits for a judgment (V11), or the dispatcher held it (V15 by `dispatcher`).
  */
 export function kindOf(e: Pick<LedgerEventRow, 'type' | 'actor' | 'payload'>): NotifyKind | null {
-  const p = (e.payload ?? {}) as { to?: unknown; rule?: unknown; state?: unknown };
-  if (e.type === 'question.brief') return p.state === 'ready' ? 'question' : null;
+  const p = (e.payload ?? {}) as { to?: unknown; rule?: unknown; state?: unknown; askKind?: unknown };
+  if (e.type === 'question.brief') return p.state !== 'ready' ? null : actionKindOfAsk(String(p.askKind)) === 'review' ? 'result' : 'question';
   if (e.type !== 'task.transitioned' || isHumanActor(e.actor)) return null;
   if (p.rule === 'V5') return 'result';
   if (p.rule === 'V9' || p.rule === 'V13e') return 'question';
@@ -195,6 +195,8 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
         const text = messageText(kind, task, ask, t, o.link?.(e.taskId));
         const at = iso(clock.now());
         for (const channelId of to) {
+          // A question that was told, was read for again and comes back is not told twice.
+          if (e.type === 'question.brief' && ask !== null && (rows.some((r) => r.askId === ask.id && r.channelId === channelId) || (await storage.transaction((tx) => tx.find('notify_deliveries', { where: { askId: ask.id, channelId }, limit: 1 }))).length > 0)) continue;
           rows.push({ id: `${e.seq}:${channelId}`, channelId, eventSeq: e.seq, kind, taskId: e.taskId, askId: ask?.id ?? null, text, options: ask?.options ?? null, status: 'pending', attempts: 0, nextAt: at, externalId: null, error: null, createdAt: at, updatedAt: at });
         }
       }

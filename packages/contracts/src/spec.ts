@@ -421,11 +421,12 @@ export function isCompatibleSpecChange(before: Spec | null, after: Spec | null):
 
 /**
  * Whether an approval survives a change (SV1, SV10): the change is compatible, and it adds no risky path (`specRiskPaths`: a command check,
- * an irreversible exception row, a write outside the scope, a forbid list, a budget a person did not write). The gate is checked by the caller
+ * an irreversible exception row, a write outside the scope, a forbid list), and it does not replace the budget a person wrote. The gate is checked by the caller
  * on the effective specification, because the inherited fields are read from rows this function does not see.
  */
 export function keepsApproval(before: Spec | null, after: Spec | null, opts: RiskOptions = {}): boolean {
   if (!isCompatibleSpecChange(before, after)) return false;
+  if (before?.budget && basisOf(before, 'budget') === 'user' && basisOf(after, 'budget') !== 'user') return false;
   const old = new Set(specRiskPaths(before, opts));
   return specRiskPaths(after, opts).every((p) => old.has(p));
 }

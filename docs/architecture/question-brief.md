@@ -2,7 +2,7 @@
 
 A question reaches the owner only with its sentence: what is to be decided, what follows from each option, and which one is recommended. Before that sentence is written, somebody reads the threads that may already hold the owner's answer. A question without a brief, or one the owner has already answered, stays with the coordinator.
 
-Setting: `owner-questions.json` in the config folder, `{"briefs": "on" | "off"}`. Missing, unreadable or `off`: every question goes to the owner as it is (fail open; an installation without a coordinator or a judgment profile needs this).
+Setting: `owner-questions.json` in the config folder, `{"briefs": "on" | "off"}`. Missing, unreadable or `off`: every question goes to the owner as it is, without a stored sentence (fail open; an installation without a coordinator or a judgment profile needs this).
 
 ## Schema
 
@@ -47,14 +47,14 @@ A comment on a near thread makes a reading old. Comments of the dispatcher, the 
 |---|---|---|---|---|
 | B1 | a result with a conclusion line is opened for review | with the owner | ledger | the dispatcher recorded what the result text lacks (`artifact.meta.lacks`) |
 | B2 | any other question is opened (a question of a run, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
-| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the entry is the owner's or a coordinator's and holds the quote |
+| B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the entry is the owner's or a coordinator's and holds the quote |
 | B4 | with the coordinator | answered or withdrawn | the coordinator | the answers of the question, unchanged |
 | B5 | a brief | an old brief | nobody writes, seen on read | `stale` or `unsearched` |
 | B6 | not read for 2 hours, or not settled by the coordinator for a day | unchanged | health signal `ledger.held_back_questions` | yellow at most; never sent to the owner |
 
-An old brief is read for again at most once an hour per question. A reading answers, closes and withdraws nothing. The event is `question.brief`.
+An old brief is read for again at most once an hour per question. A run that used its attempts tries again when somebody comments near the question or its source changes. A reading answers, closes and withdraws nothing. The event is `question.brief`.
 
-The budget of a specification is not a question. Turns and minutes can be raised later, so code takes the recommended value and records it (`spec.budget_set`). The approval of a milestone stays a question, with that one item when nothing else is open. Anything that costs money is a filed decision and still goes to the owner.
+The budget of a specification is not a question. Turns and minutes can be raised later, so code keeps the one that was stored, else takes the recommended value and records it (`spec.budget_set`). The approval of a milestone stays a question, with that one item when nothing else is open. Anything that costs money is a filed decision and still goes to the owner.
 
 ## Surfaces
 

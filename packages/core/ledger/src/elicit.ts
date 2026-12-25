@@ -138,9 +138,10 @@ export function createElicitation(d: ElicitDeps) {
     return { outcome: 'asked', askId };
   }
 
-  /** The budget is never a question (question-brief.md): code takes the recommended one when a specification has none. */
-  const withBudget = (spec: SpecT, recommend: Record<string, unknown> = {}): { spec: SpecT; set: boolean } => {
+  /** The budget is never a question (question-brief.md): a specification without one keeps the one that was stored (`prior`, with who wrote it), else code takes the recommended one. */
+  const withBudget = (spec: SpecT, prior: SpecT | null, recommend: Record<string, unknown> = {}): { spec: SpecT; set: boolean } => {
     if (spec.budget) return { spec, set: false };
+    if (prior?.budget) return { spec: { ...spec, budget: prior.budget, ...(prior.basis?.budget ? { basis: { ...spec.basis, budget: prior.basis.budget } } : {}) }, set: false };
     const given = Spec.safeParse({ budget: recommend.budget });
     return { spec: { ...spec, budget: (given.success ? given.data.budget : undefined) ?? { ...SPEC_RECOMMENDED.budget } }, set: true };
   };
@@ -160,7 +161,7 @@ export function createElicitation(d: ElicitDeps) {
     if (words === null && (await splitWanted(tx, o, asks))) return { ok: false, reason: 'split-requested' };
     const parsed = Spec.safeParse(a.spec);
     if (!parsed.success) return { ok: false, reason: 'spec-invalid' };
-    const budget = withBudget(claimBasis(parsed.data, o.spec, false), a.recommend);
+    const budget = withBudget(claimBasis(parsed.data, o.spec, false), o.spec, a.recommend);
     const next = budget.spec;
     const changed = !sameSpec(o.spec, next);
     if (changed) {
@@ -210,7 +211,7 @@ export function createElicitation(d: ElicitDeps) {
       spec = w.spec;
       written.push(w.path);
     }
-    const budget = withBudget(markUser(spec ?? {}, written));
+    const budget = withBudget(markUser(spec ?? {}, written), o.spec);
     const next = budget.spec;
     const valid = Spec.safeParse(next);
     if (!valid.success) return { ok: false, reason: 'spec-invalid' };

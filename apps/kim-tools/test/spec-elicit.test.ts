@@ -329,5 +329,10 @@ describe('J5: reading for a question before the owner is asked (question-brief.m
     expect((await gaps(w.c))[0]).toMatchObject({ status: 'open', brief: null });
     // Two attempts, each with one repair of the reply; then nothing more, however long it waits.
     expect(calls.filter((x) => x.site === 'brief')).toHaveLength(4);
+    // Somebody comments on a task of the milestone: there is something new to read, so it is tried again.
+    const made = (await w.c.create({ commandId: 't', title: 'retry', project: 'alpha', actor: 'user', ack: 'user', state: 'backlog', blockedBy: [], origin: 'local', lane: 'normal', milestone: 'm1' } as never)) as unknown as { ok: true; id: string };
+    await w.c.addThread({ commandId: 'say', taskId: made.id, by: 'user', kind: 'comment', text: 'Not now.' } as never);
+    for (let n = 0; n < 6 && calls.filter((x) => x.site === 'brief').length === 4; n++) await w.round();
+    expect(calls.filter((x) => x.site === 'brief').length).toBeGreaterThan(4);
   });
 });

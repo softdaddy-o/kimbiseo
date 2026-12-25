@@ -84,8 +84,9 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec }) {
   async function concluded(tx: Tx, ask: AskView): Promise<boolean> {
     const runId = /^result-review:(.+)$/.exec(ask.subject)?.[1];
     if (runId === undefined || ask.taskId === null) return false;
-    const lacks = ((await tx.find('artifacts', { where: { taskId: ask.taskId, kind: 'result' }, limit: 1000 })).find((x) => x.runId === runId)?.meta as Rec | undefined)?.lacks;
-    return Array.isArray(lacks) && !lacks.includes('conclusion');
+    // Every record of the run must say so: a worker can register a second result for its own run.
+    const results = (await tx.find('artifacts', { where: { taskId: ask.taskId, kind: 'result' }, limit: 1000 })).filter((x) => x.runId === runId);
+    return results.length > 0 && results.every((x) => { const lacks = (x.meta as Rec | null)?.lacks; return Array.isArray(lacks) && !lacks.includes('conclusion'); });
   }
 
   /** What `briefGaps` needs to judge a question now. Only comments after the last reading (or, with none, after the question) are looked for, so a list of questions stays cheap. */
@@ -109,9 +110,11 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec }) {
     const out: Array<{ askId: string; taskId: string | null; key: string }> = [];
     for (const ask of await open(tx)) {
       if (out.length >= limit) break;
-      const facts = await factsOf(tx, ask);
-      if (!briefDue(briefGaps(ask, ask.brief, facts), ask.brief, nowMs, BRIEF_REREAD_MS)) continue;
-      out.push({ askId: ask.id, taskId: ask.taskId, key: `brief:${ask.id}:${Math.max(0, ...facts.required.map((r) => r.upTo))}:${facts.source ?? '-'}` });
+      if (!briefDue(await gapsOf(tx, ask), ask.brief, nowMs, BRIEF_REREAD_MS)) continue;
+      // The key counts the attempts of a run: it names the last comment near the question and its source, so a new comment or a change gives new attempts.
+      const { near } = await threadsOf(tx, ask);
+      const last = Math.max(0, ...(await ownComments(tx, near)).map((e) => Number(e.seq)));
+      out.push({ askId: ask.id, taskId: ask.taskId, key: `brief:${ask.id}:${last}:${(await sourceOf(tx, ask)) ?? '-'}` });
     }
     return out;
   }
@@ -160,8 +163,9 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec }) {
     const parsed = AskBriefInput.safeParse(a.brief);
     if (!parsed.success) return { ok: false, reason: 'brief-invalid', detail: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) };
     const given = parsed.data;
-    const { all } = await threadsOf(tx, ask);
-    const missed = unsearched(given.searched, lastOf(all, await ownComments(tx, all)));
+    const { near, all } = await threadsOf(tx, ask);
+    // A far thread that nobody commented on may have joined the list while the writer read (the most recently changed tasks): it holds no answer, so it is not asked for.
+    const missed = unsearched(given.searched, lastOf(all, await ownComments(tx, all)).filter((r) => near.includes(r.taskId) || r.upTo > 0));
     if (missed.length > 0) return { ok: false, reason: 'unsearched', detail: missed };
     const flaws = briefFlaws(ask, given);
     if (flaws.length > 0) return { ok: false, reason: 'brief-flawed', detail: flaws };
@@ -171,7 +175,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec }) {
     }
     const brief = { ...given, source: await sourceOf(tx, ask), by: a.by, at: a.at } as AskBrief;
     await tx.update('asks', ask.id, { brief });
-    await tx.append('events', { v: d.rowV, type: 'question.brief', taskId: ask.taskId ?? `milestone:${String(ask.ownerId)}`, actor: a.by, payload: { askId: ask.id, state: brief.state, searched: brief.searched.length }, at: a.at });
+    await tx.append('events', { v: d.rowV, type: 'question.brief', taskId: ask.taskId ?? `milestone:${String(ask.ownerId)}`, actor: a.by, payload: { askId: ask.id, askKind: ask.kind, state: brief.state, searched: brief.searched.length }, at: a.at });
     return { ok: true, state: brief.state };
   }
 
