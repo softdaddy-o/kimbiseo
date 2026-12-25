@@ -19,7 +19,7 @@ export interface Backend {
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   reloadConfig(): Promise<{ changed: boolean; active: number; inactive: number; resources: number }>;
-  /** Who this command is, by the rule of the server's socket. With a server the server itself decides; this is what it will say. */
+  /** Who this command is, by the rule of the server's socket. With a server the server itself decides, and it takes nobody without a name for the owner, also in a home without credentials. */
   caller(): Promise<Principal>;
   /** The media of the host in this process; null with a server (which has its own). */
   media: MediaHost | null;

@@ -3302,12 +3302,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (opened.kind === 'down' && !opened.reason.startsWith(CREDENTIAL_REFUSED)) {
             const home = loadConfig().home;
             const who = await callerOf(home, process.env);
-            if (!who.principal) {
-              io.err(`error: ${who.reason}`);
+            // A command is queued only under a name that is known to be the caller's: one that was queued for an unknown caller could be sent, and lost, by any other.
+            if (!who.principal || who.warning) {
+              io.err(`error: ${opened.reason}. The command was not queued: ${who.reason ?? who.warning}`);
               process.exitCode = 3;
               return;
             }
-            if (who.warning) io.err(`warning: ${who.warning}`);
             const by = principalString(who.principal);
             const file = enqueue(home, { commandId, kind: 'transition', taskId: id, event, actor: by, evidence });
             emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued for ${by} (${file}); the next kim command of the same caller sends it when the server is back.`));

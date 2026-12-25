@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { USER } from '@kimbiseo/contracts';
-import { createHost, openCredentialStore } from '@kimbiseo/host';
+import { createHost, credentialsPath, openCredentialStore } from '@kimbiseo/host';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { openBackend } from '../src/backend.js';
 import { openAsHost, kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
@@ -152,6 +152,12 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
       const h = await holder.ledger.transition({ commandId: 'seed-hold', taskId: id, event: 'hold', rev: c.rev, actor: 'user', evidence: { reason: 'r', decider: 'owner' } });
       if (!h.ok) throw new Error(h.reason);
       as({ token: issued.token });
+      // The file cannot be read, so the caller cannot be named: nothing is queued under another name.
+      const credentials = readFileSync(credentialsPath(home.home), 'utf8');
+      writeFileSync(credentialsPath(home.home), '{ broken');
+      expect((await kim(home, ['resume', id])).stderr).toContain('The command was not queued: the credentials file cannot be read');
+      expect(existsSync(join(home.home, 'outbox'))).toBe(false);
+      writeFileSync(credentialsPath(home.home), credentials);
       expect((await kim(home, ['resume', id])).stderr).toContain('queued for user');
     } finally {
       await holder.close();
