@@ -20,7 +20,7 @@ const CONCLUSION: Record<string, string> = {
   progress: 'The run reports progress.',
   blocked: 'The run reports it is blocked.',
 };
-const OPTION: Record<string, string> = {
+export const OPTION_LABELS: Record<string, string> = {
   approve: 'Finish as is',
   changes: 'Give feedback',
   continue: 'Accept and continue',
@@ -30,7 +30,7 @@ const OPTION: Record<string, string> = {
   close: 'Close the task',
   adopt: "Take over the holder's changes",
 };
-const STATUS: Record<string, string> = { backlog: 'in the backlog', ready: 'ready to run', running: 'running', waiting: 'waiting', held: 'on hold', done: 'done' };
+export const STATUS_PHRASES: Record<string, string> = { backlog: 'in the backlog', ready: 'ready to run', running: 'running', waiting: 'waiting', held: 'on hold', done: 'done' };
 
 /**
  * The detail sentence stored beside a question for readers that show only `question` (the producer's facts in words). It is written by this one
@@ -225,10 +225,10 @@ export function attentionText(item: AttentionItem, tr: AttentionTr = identity): 
   const headline = item.question ?? tr(HEADLINE[decisionId] ?? 'This needs your attention.');
   const conclusion = item.conclusion ? tr(CONCLUSION[item.conclusion.resultKind] ?? '') || null : null;
   const options = (item.decision?.options ?? []).map((o): AttentionOptionText => {
-    const label = o.own ? o.id : tr(OPTION[o.id] ?? o.id);
-    const consequence = o.consequence.stay ? tr('The task stays as it is.') : o.consequence.toStatus ? tr('The task becomes {status}.', { status: tr(STATUS[o.consequence.toStatus] ?? o.consequence.toStatus) }) : '';
+    const label = o.own ? o.id : tr(OPTION_LABELS[o.id] ?? o.id);
+    const consequence = o.consequence.stay ? tr('The task stays as it is.') : o.consequence.toStatus ? tr('The task becomes {status}.', { status: tr(STATUS_PHRASES[o.consequence.toStatus] ?? o.consequence.toStatus) }) : '';
     const consequenceKey = o.consequence.stay ? 'The task stays as it is.' : o.consequence.toStatus ? 'The task becomes {status}.' : '';
-    const consequenceVals: Record<string, string> = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS[o.consequence.toStatus] ?? o.consequence.toStatus } : {};
+    const consequenceVals: Record<string, string> = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS_PHRASES[o.consequence.toStatus] ?? o.consequence.toStatus } : {};
     return { id: o.id, label, consequence, consequenceKey, consequenceVals, recommended: o.recommended };
   });
   const lines = [headline, ...(conclusion ? [conclusion] : []), ...options.map((o) => `${o.id}: ${o.label}${o.consequence ? `. ${o.consequence}` : ''}${o.recommended ? ` (${tr('recommended')})` : ''}`)];

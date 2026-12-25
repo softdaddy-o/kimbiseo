@@ -37,7 +37,7 @@ describe('readResultReport', () => {
 });
 
 const reviewItem = { id: 'ask:01MACFXPV7M8TSKCBZKXMXVTZ9', taskId: '2206', title: 'Code work for planners and artists, submit blocked beforehand', since: '2026-12-21T14:26:08.870Z' };
-const optionTexts = [{ id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.' }, { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.' }, { id: 'continue', label: 'Accept and continue', consequence: 'The task becomes ready to run.' }];
+const optionTexts = [{ id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.', consequenceKey: 'The task becomes {status}.', consequenceVals: { status: 'done' } }, { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.' }, { id: 'continue', label: 'Accept and continue', consequence: 'The task becomes ready to run.' }];
 const reviewAsk = { id: '01MACFXPV7M8TSKCBZKXMXVTZ9', kind: 'result_review', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes', 'continue'], recommend: 'approve', createdAt: reviewItem.since };
 
 describe('the review card (the shape of the review of #2206)', () => {
@@ -59,7 +59,7 @@ describe('the review card (the shape of the review of #2206)', () => {
       'own words  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 --text "..."   [button: Send my own answer]',
     ]);
     // The page translates the word before a part, so the part is there by itself too; the line is made from it.
-    expect(row('options')?.parts?.[0]).toEqual({ head: 'approve. Finish as is', notes: [{ word: 'then', text: 'The task becomes done.' }] });
+    expect(row('options')?.parts?.[0]).toEqual({ head: 'approve. Finish as is', say: { key: 'Finish as is', before: 'approve. ' }, notes: [{ word: 'then', text: 'The task becomes done.', say: { key: 'The task becomes {status}.', vals: { status: 'done' } } }] });
   });
   it('names code that is not on the base branch, and a rejected landing with its reasons', () => {
     const card = ownerCardOfReview(reviewItem, reviewAsk, 'Done.', undefined, optionTexts, [

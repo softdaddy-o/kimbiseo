@@ -4,7 +4,9 @@ import { DecisionMeta, decisionFieldsMissing } from './decision.js';
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
 
 /** One line of a list in its parts: what it is about, then each part with the word before it, which a page translates. */
-export type OwnerCardLine = { head: string; notes: { word: string; text: string }[] };
+/** A fixed sentence as its key, for a page that translates: `vals` fill the slots of the key and are keys too, `before` (an option id) is kept as it is. A text the asker wrote has none. */
+export type OwnerCardSay = { key: string; vals?: Record<string, string>; before?: string };
+export type OwnerCardLine = { head: string; say?: OwnerCardSay; notes: { word: string; text: string; say?: OwnerCardSay }[] };
 /** `parts` are the lines of `list` before they are joined (`listOf`, the one place that joins them). `fixed`: the text is a sentence of this file, not data, so a page may translate it. */
 export type OwnerCardRow = { key: string; label: string; text?: string; fixed?: true; list?: string[]; parts?: OwnerCardLine[] };
 const listOf = (parts: OwnerCardLine[]): Pick<OwnerCardRow, 'list' | 'parts'> => ({ parts, list: parts.map((p) => [p.head, ...p.notes.map((n) => `${n.word}: ${n.text}`)].join(' | ')) });
@@ -128,7 +130,7 @@ export interface CardSource {
   /** Numbers of the tasks that wait for this item; omitted when not known. */
   blocks?: readonly string[];
   /** The options of the question as the workflow gives them (`ledger.attention`): the label and what each does, the one source of both. */
-  optionTexts?: readonly { id: string; label: string; consequence: string }[];
+  optionTexts?: readonly { id: string; label: string; consequence: string; consequenceKey?: string; consequenceVals?: Record<string, string> }[];
 }
 
 /** The facts of a pending landing a card or a listing names. */
@@ -149,7 +151,10 @@ export const landingLine = (l: CardLanding): string => {
 
 const when = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 /** One option line: `id. label | then: consequence`; the label is left out when it is the id (a producer's own option). */
-const optionLine = (id: string, t?: { label: string; consequence: string }): OwnerCardLine => ({ head: t && t.label !== id ? `${id}. ${t.label}` : id, notes: t?.consequence ? [{ word: 'then', text: t.consequence }] : [] });
+const optionLine = (id: string, t?: NonNullable<CardSource['optionTexts']>[number]): OwnerCardLine => ({
+  ...(t && t.label !== id ? { head: `${id}. ${t.label}`, say: { key: t.label, before: `${id}. ` } } : { head: id }),
+  notes: t?.consequence ? [{ word: 'then', text: t.consequence, ...(t.consequenceKey ? { say: { key: t.consequenceKey, vals: t.consequenceVals ?? {} } } : {}) }] : [],
+});
 const show = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** The card of a result review: the conclusion, the evidence, and what each answer does. */

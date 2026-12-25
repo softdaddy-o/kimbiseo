@@ -54,7 +54,7 @@ export async function readOwnerCards(src: CardReader, items: readonly ActionItem
       if (i.taskId !== null && src.attention) {
         try {
           const it = (await src.attention({ taskId: i.taskId })).items.find((x) => x.askId === o.askId);
-          if (it) src_.optionTexts = it.options.map((x) => ({ id: x.id, label: x.label, consequence: x.consequence }));
+          if (it) src_.optionTexts = it.options.map((x) => ({ id: x.id, label: x.label, consequence: x.consequence, consequenceKey: x.consequenceKey, consequenceVals: x.consequenceVals }));
         } catch (e) {
           fail('ledger.attention', e);
         }

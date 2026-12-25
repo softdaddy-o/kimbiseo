@@ -36,10 +36,10 @@ afterEach(() => {
   expect(errs).toEqual([]);
 });
 
-function boot(fake: Fake, hash = '') {
+function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => pageErrors.push(String(e.message)));
-  const dom = new JSDOM(chatPageHtml('N', 2, 1, {}, { server: 1 }), {
+  const dom = new JSDOM(chatPageHtml('N', 2, 1, strings, { server: 1 }), {
     virtualConsole,
     runScripts: 'dangerously',
     pretendToBeVisual: true,
@@ -733,6 +733,23 @@ describe('the todo page in a DOM', () => {
     const d = dom.window.document;
     expect(d.querySelectorAll('#page li.card')).toHaveLength(1);
     expect(d.querySelector('#page li.card')!.textContent).toContain('Latest report - / ');
+  });
+
+  it('the fixed sentences of an option are shown in the language of the page, an option the asker wrote as it is', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    const cards = cardsFixture() as Record<string, any>;
+    const parts = [
+      { head: 'hold. Put the task on hold', say: { key: 'Put the task on hold', before: 'hold. ' }, notes: [{ word: 'then', text: 'The task becomes on hold.', say: { key: 'The task becomes {status}.', vals: { status: 'on hold' } } }] },
+      { head: 'use the cheaper one', notes: [] },
+    ];
+    cards['ask:rv1'] = { ...cards['ask:rv1'], rows: [{ key: 'options', label: 'Options', list: ['a', 'b'], parts }] };
+    fake.ownerCards = { cards, notes: [] };
+    const dom = boot(fake, '#/todo', { 'Put the task on hold': 'HOLD-L', then: 'THEN-L', 'The task becomes {status}.': 'BECOMES {status}', 'on hold': 'STATUS-L' });
+    await signIn(dom);
+    const lines = [...dom.window.document.querySelectorAll('#page .kw-card-list li')].map((l) => l.textContent);
+    expect(lines).toContain('hold. HOLD-L | THEN-L: BECOMES STATUS-L');
+    expect(lines).toContain('use the cheaper one');
   });
 
   it('a card that cannot be drawn says so in its place, and the other cards are drawn', async () => {

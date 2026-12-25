@@ -104,7 +104,14 @@ export const TODO_VIEW_SCRIPT = `
    * The owner card (owner-card.md): every row the server built, drawn as it came (label, then text or list), the missing-fields row marked, then the commands that
    * answer it. Nothing is added and nothing is left out, so the page shows what kim todo show prints.
    */
-  function cardLine(p) { return p.head + p.notes.map(function (n) { return ' | ' + T(n.word) + ': ' + n.text; }).join(''); }
+  /** A fixed sentence is shown in the language of the page; what the asker wrote is shown as written. */
+  function cardSay(text, say) {
+    if (!say) return text;
+    var vals = {};
+    Object.keys(say.vals || {}).forEach(function (k) { vals[k] = T(say.vals[k]); });
+    return (say.before || '') + T(say.key, vals);
+  }
+  function cardLine(p) { return cardSay(p.head, p.say) + p.notes.map(function (n) { return ' | ' + T(n.word) + ': ' + cardSay(n.text, n.say); }).join(''); }
   function drawCard(card) {
     var box = el('div', 'kw-card');
     card.rows.forEach(function (r) {

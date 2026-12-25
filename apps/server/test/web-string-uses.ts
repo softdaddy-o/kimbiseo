@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 // @ts-expect-error jsdom ships no types here
 import { JSDOM } from 'jsdom';
-import { ACTION_KINDS, ACTION_OF_ASK, OWN_WORDS } from '@kimbiseo/contracts';
+import { ACTION_KINDS, ACTION_OF_ASK, OPTION_LABELS, OWN_WORDS, STATUS_PHRASES } from '@kimbiseo/contracts';
 import { chatPageHtml } from '../src/chat-page.js';
 
 const source = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -101,6 +101,8 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
     'n.word': () => all(contracts('owner-card.ts'), `\\bword:\\s*${QUOTED}`),
     'r.text': () => all(contracts('owner-card.ts'), `\\btext:\\s*${QUOTED}, fixed: true`),
     'TD.OWN_WORDS': () => [OWN_WORDS],
+    'say.key': () => [...all(contracts('attention-text.ts'), `tr\\(${QUOTED}`).filter((k) => k.startsWith('The task ')), ...Object.values(OPTION_LABELS)],
+    'say.vals[k]': () => Object.values(STATUS_PHRASES),
     'TD.reasonText(todoState.reason)': () => all(/var REASONS = \{([\s\S]*?)\n  \};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
     't.label': () => ['In review', 'Question open'],
     'r.label': () => {
