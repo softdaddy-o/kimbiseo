@@ -55,13 +55,12 @@ export const TODO_VIEW_SCRIPT = `
     var c = TD.controls(item);
     var box = el('div', 'kw-todo-actions');
     var busy = todoState.name === 'answering';
-    // A question of an ask takes the owner's words with the choice (feedback on a result, what to do next); a decision also takes them alone, as the answer. The draft is kept per item.
+    // A question takes the owner's words with a choice (feedback on a result, what to do next, a note) or alone, as the answer. The draft is kept per item.
     var wordsBox = null;
-    if (c.kind === 'choice' && item.origin && (item.origin.source === 'ask' || c.own)) {
-      wordsBox = el('textarea'); wordsBox.value = todoWords[item.id] || ''; wordsBox.placeholder = c.own ? T('Write your own answer') : T('Your words (feedback, or what to do next)'); wordsBox.setAttribute('aria-label', c.own ? T('Your own answer') : T('Your words'));
+    if (c.own) {
+      wordsBox = el('textarea'); wordsBox.value = todoWords[item.id] || ''; wordsBox.placeholder = c.own === 'review' ? T('Your words (feedback, or what to do next)') : T('Write your own answer'); wordsBox.setAttribute('aria-label', T('Your own answer'));
       wordsBox.disabled = busy;
       wordsBox.addEventListener('input', function () { todoWords[item.id] = wordsBox.value; });
-      if (!c.own) box.appendChild(wordsBox);
     }
     var armed = todoState.armed && todoState.armed.itemId === item.id ? todoState.armed.what : null;
     function press(what, input, label, primary) {
@@ -77,11 +76,11 @@ export const TODO_VIEW_SCRIPT = `
       var hint = el('p', 'meta kw-own-hint');
       box.appendChild(wordsBox); box.appendChild(hint);
       var send = press('own', { own: true }, T('Send my own answer'), true);
-      var judge = function () { var w = TD.ownWords(wordsBox.value); hint.textContent = T(w.hint, w.max ? { max: w.max } : null); send.disabled = busy || !w.send; };
+      var judge = function () { var w = TD.ownWords(wordsBox.value, c.own); hint.textContent = T(w.hint, w.max ? { max: w.max } : null); send.disabled = busy || !w.send; };
       wordsBox.addEventListener('input', judge); judge();
     }
     if (c.ack) press('ack', { ack: true }, T('Seen'), true);
-    if (c.kind === 'value') box.appendChild(el('p', 'meta', T('This question takes a written answer: use') + ' kim todo answer ' + item.id));
+    if (c.kind === 'value') box.appendChild(el('p', 'meta', T('To give a value for each item, use') + ' kim todo answer ' + item.id));
     if (c.kind === 'none' && !c.ack) box.appendChild(el('p', 'meta', T('This item is completed by its own fact, not by an answer.')));
     return box;
   }
@@ -105,16 +104,17 @@ export const TODO_VIEW_SCRIPT = `
    * The owner card (owner-card.md): every row the server built, drawn as it came (label, then text or list), the missing-fields row marked, then the commands that
    * answer it. Nothing is added and nothing is left out, so the page shows what kim todo show prints.
    */
+  function cardLine(p) { return p.head + p.notes.map(function (n) { return ' | ' + T(n.word) + ': ' + n.text; }).join(''); }
   function drawCard(card) {
     var box = el('div', 'kw-card');
     card.rows.forEach(function (r) {
       var row = el('div', 'kw-card-row' + (r.key === 'missing' ? ' bad' : ''));
       row.appendChild(el('strong', 'kw-card-label', T(r.label)));
-      if (r.list) { var ul = el('ul', 'kw-card-list'); r.list.forEach(function (l) { ul.appendChild(el('li', '', l)); }); row.appendChild(ul); }
-      else row.appendChild(el('span', 'kw-card-text', ' ' + (r.text || '')));
+      if (r.list) { var ul = el('ul', 'kw-card-list'); (r.parts ? r.parts.map(cardLine) : r.list).forEach(function (l) { ul.appendChild(el('li', '', l)); }); row.appendChild(ul); }
+      else row.appendChild(el('span', 'kw-card-text', ' ' + (r.fixed ? T(r.text) : r.text || '')));
       box.appendChild(row);
     });
-    if (card.commands.length > 0) box.appendChild(UI.cliLine(T('Answer with:'), card.commands));
+    if (card.commands.length > 0) box.appendChild(UI.cliLine(T('Answer with:'), card.commands.map(function (l) { return l.indexOf(TD.OWN_WORDS + '  ') === 0 ? T(TD.OWN_WORDS) + l.slice(TD.OWN_WORDS.length) : l; })));
     return box;
   }
   function todoCard(item) { return todoData ? TD.cardOf(todoData.cards, item.id) : null; }
@@ -145,7 +145,7 @@ export const TODO_VIEW_SCRIPT = `
     var v = TD.decisionView(row);
     if (!v) { box.appendChild(el('p', 'meta', T('This decision is not there or cannot be read:') + ' ' + id)); return; }
     box.appendChild(el('h3', '', v.question));
-    box.appendChild(el('p', 'meta', v.state + ' - ' + v.by + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
+    box.appendChild(el('p', 'meta', T(v.state) + ' - ' + v.by + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
     var dc = item && v.state === 'open' ? todoCard(item) : null;
     if (dc) {
       box.appendChild(drawCard(dc));
@@ -241,7 +241,7 @@ export const TODO_VIEW_SCRIPT = `
       var s = TD.summary(todoData.items, Date.now());
       page.appendChild(el('p', 'meta', s.open === 0 ? T('Nothing waits for you.') : T('{n} open, {m} overdue', { n: s.open, m: s.overdue })));
       TD.groups(todoData.items, Date.now()).forEach(function (g) {
-        page.appendChild(el('h3', '', g.label + ' (' + g.rows.length + ')'));
+        page.appendChild(el('h3', '', T(g.label) + ' (' + g.rows.length + ')'));
         var ul = el('ul', 'cards'); g.rows.forEach(function (i) { ul.appendChild(todoSafeRow(i)); }); page.appendChild(ul);
       });
     }

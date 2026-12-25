@@ -110,8 +110,19 @@ export const ActionOption = z.object({ id: z.string(), recommended: z.boolean() 
 export type ActionOption = z.infer<typeof ActionOption>;
 
 /** Where an item comes from: the row it is derived from, with the facts a surface needs to show it. */
+/** What the owner's words alone do on a question (action-items.md 3.1): back to work with them, read by a judgment run, given to the next run, read by the drafting run, or nothing (a notice is seen, not answered). */
+export const WORDS_USES = ['review', 'wait', 'question', 'spec'] as const;
+export type WordsUse = (typeof WORDS_USES)[number];
+export function wordsUseOfAsk(ask: { kind: AskView['kind']; decision?: string | null }): WordsUse | undefined {
+  if (ask.kind === 'notice') return undefined;
+  if (ask.kind === 'result_review') return 'review';
+  if (ask.kind === 'spec_gap') return 'spec';
+  return ask.decision === 'escalation' || ask.decision === 'vcs-conflict' ? 'wait' : 'question';
+}
+
 export const ActionOrigin = z.discriminatedUnion('source', [
-  z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
+  /** `words` says what the owner's words alone do on this question (`wordsUseOfAsk`), so a page needs no kind or decision to tell the owner. */
+  z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), words: z.enum(WORDS_USES).optional(), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
   z.object({ source: z.literal('task'), taskId: z.string(), state: z.enum(['ready', 'running']) }),
   z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string() }),
@@ -203,7 +214,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
         since: a.createdAt,
         priority: own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0,
-        origin: { source: 'ask', askId: a.id, askKind: a.kind, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },
+        origin: { source: 'ask', askId: a.id, askKind: a.kind, words: wordsUseOfAsk(a), ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },
         dueAt: a.dueAt ?? null,
         onDue: a.onDue ?? null,
         defaultOption: a.defaultOption ?? null,

@@ -164,6 +164,25 @@ describe('the chat page in a DOM', () => {
     expect(again.hidden).toBe(false);
   });
 
+  it('a question with options on the board takes own words alone, sent as typed and never read as an option', async () => {
+    const fake = fresh();
+    fake.asks = [{ ...ask('a1', 't1'), kind: 'direction', decision: 'run-question', options: ['a', 'b'], recommend: 'a' }] as typeof fake.asks;
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    const send = () => [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Send my own answer') as HTMLButtonElement;
+    const box = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+    expect(send().disabled).toBe(true);
+    box.value = 'a\n';
+    box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    send().click();
+    await tick();
+    const t = fake.calls.filter((c) => c.op === 'transition');
+    expect(t).toHaveLength(1);
+    expect(t[0]!.req).toMatchObject({ event: 'answer', evidence: { askId: 'a1', answer: { text: 'a\n' } } });
+    expect(t[0]!.req.evidence.answer.choice).toBeUndefined();
+  });
+
   it('accepting sends one approve answer for the task revision it read', async () => {
     const fake = fresh();
     const dom = boot(fake);
@@ -804,6 +823,27 @@ describe('the todo page in a DOM', () => {
     expect(calls[1]!.req.choice).toBeUndefined();
     expect(d.querySelector('#page .kw-own-answer')!.textContent).toBe(words);
     expect(d.querySelector('#page textarea')).toBeNull();
+  });
+
+  it.each(['question', 'review', 'wait', 'spec'])('an ordinary question (%s) takes own words alone: one field, one button, one answer with the text as typed', async (words) => {
+    const fake = fresh();
+    const spec = words === 'spec';
+    fake.todoItems = [item('ask:q1', { kind: spec ? 'answer' : 'decide', ...(spec ? { input: { type: 'value' } } : {}), origin: { source: 'ask', askId: 'q1', askKind: 'direction', words, ownerKind: null, ownerId: null, question: 'Which way?', options: ['a', 'b'] } })];
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    const field = d.querySelector('#page .kw-todo-actions textarea') as HTMLTextAreaElement;
+    expect(d.querySelectorAll('#page textarea')).toHaveLength(1);
+    expect(byText(d, 'Send my own answer').disabled).toBe(true);
+    const text = ' Neither,\n do <b>c</b>. ';
+    field.value = text;
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    byText(d, 'Send my own answer').click();
+    await tick(40);
+    const calls = fake.calls.filter((c) => c.op === 'answerTodo');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.req).toMatchObject({ itemId: 'ask:q1', text });
+    expect(calls[0]!.req.choice).toBeUndefined();
   });
 
   it('a failed todo read shows no list and no buttons, and the status says the refresh failed', async () => {

@@ -162,8 +162,15 @@ describe('the decision page (decision-requests.md 6)', () => {
   });
 
   it('has one button per option, the recommended one marked, and answers with the one answer request of kim todo answer', () => {
-    expect(T.controls(dItem())).toEqual({ kind: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }], accept: true, ack: false, own: true });
-    expect(T.controls(item()).own).toBeUndefined();
+    expect(T.controls(dItem())).toEqual({ kind: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }], accept: true, ack: false, own: 'decision' });
+    // An ordinary question takes own words too; what they do depends on the kind, and the hint says it.
+    for (const words of ['question', 'review', 'wait']) expect(T.controls(item({ origin: { ...item().origin, words } })).own).toBe(words);
+    expect(T.controls(item({ kind: 'answer', input: { type: 'value' }, origin: { ...item().origin, words: 'spec' } })).own).toBe('spec');
+    expect(T.controls(item({ kind: 'read', input: { type: 'none' } })).own).toBeUndefined();
+    const hints = ['question', 'review', 'wait', 'spec'].map((u) => T.ownWords('x'.repeat(5000), u));
+    expect(hints.every((h: any) => h.send)).toBe(true); // the limits are the decision's
+    expect(new Set(hints.map((h: any) => h.hint)).size).toBe(4);
+    expect(T.ownWords('  ', 'wait').send).toBe(false);
     expect(T.answerRequest(dItem(), { choice: 'A' })).toEqual({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', choice: 'A' });
     const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'choice:A', input: { choice: 'A' } }, NOW);
     expect(s.effect).toBeNull(); // irreversible: the first tap only arms
@@ -174,10 +181,10 @@ describe('the decision page (decision-requests.md 6)', () => {
     expect(T.answerRequest(dItem(), { own: true, text: words })).toEqual({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', text: words });
     expect(T.answerRequest(dItem(), { choice: 'A', text: words })).toMatchObject({ choice: 'A', text: 'mine' });
     expect(T.answerRequest(dItem(), { acceptRecommended: true, text: words })).toMatchObject({ acceptRecommended: true, text: 'mine' });
-    expect(T.ownWords(' \n').send).toBe(false);
-    expect(T.ownWords('x')).toMatchObject({ send: true });
-    expect(T.ownWords('x'.repeat(401))).toMatchObject({ send: true, max: 400 });
-    expect(T.ownWords('x'.repeat(4001))).toMatchObject({ send: false, max: 4000 });
+    expect(T.ownWords(' \n', 'decision').send).toBe(false);
+    expect(T.ownWords('x', 'decision')).toMatchObject({ send: true });
+    expect(T.ownWords('x'.repeat(401), 'decision')).toMatchObject({ send: true, max: 400 });
+    expect(T.ownWords('x'.repeat(4001), 'decision')).toMatchObject({ send: false, max: 4000 });
     const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'own', input: { own: true, text: 'x' } }, NOW);
     expect(s.effect).toBeNull(); // irreversible: the first tap only arms, as for an option
   });

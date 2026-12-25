@@ -175,6 +175,6 @@ describe('no handler reaches the command lookup except through the one path', ()
   });
   // A handler that says it has no caller rule must be named here too, so that a handler with a rule cannot hide behind it.
   it('the handlers with no caller rule are exactly the known ones', () => {
-    expect(owners('NO_CALLER_RULE)').filter((n) => n !== 'replayedBeforeJudging')).toEqual(['addInbox', 'addThread', 'create', 'importTask', 'judgmentAction', 'openNotice', 'putProject', 'registerArtifact', 'rejectJudgment', 'viaTransition', 'writeMilestone']);
+    expect(owners('NO_CALLER_RULE)').filter((n) => n !== 'replayedBeforeJudging')).toEqual(['addInbox', 'addThread', 'create', 'importTask', 'judgmentAction', 'openNotice', 'putProject', 'registerArtifact', 'rejectJudgment', 'reopenJudgment', 'settleJudgment', 'viaTransition', 'writeMilestone']);
   });
 });

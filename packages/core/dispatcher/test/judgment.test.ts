@@ -250,8 +250,8 @@ describe('J2: the thread site', () => {
     expect(validateSiteActions('thread', [real], { ...tfacts, openAskIds: undefined })[0]).toContain('askId must be one of the open question ids');
   });
 
-  it('an answer without a rev, or for another task, is invalid', () => {
-    expect(validateSiteActions('thread', [{ op: 'answer', taskId: 't1', askId: 'a1', answer: {}, via: 'e9' }], tfacts)[0]).toContain('rev must be an integer');
+  it('an answer needs no revision (code keeps the one it handed out); one for another task is invalid', () => {
+    expect(validateSiteActions('thread', [{ op: 'answer', taskId: 't1', askId: 'a1', answer: {}, via: 'e9' }], tfacts)).toEqual([]);
     expect(validateSiteActions('thread', [{ op: 'note', taskId: 't2', text: 'x' }], tfacts)[0]).toContain('taskId must be one of the open task ids');
   });
 });
@@ -453,6 +453,17 @@ describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: { output: { artifactKind: 'change' } } }], base)).toEqual([]);
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: change, recommend: { budget: { maxTurns: 20, maxMinutes: 60 } } }], base)).toEqual([]);
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', recommend: [] }], base).join(';')).toContain('recommend must be an object');
+  });
+
+  it('the wait site may hold or close only for a wait that holds the words of the owner, as its one action; words on a specification need a draft', () => {
+    const hold = { op: 'hold', taskId: 't1', rev: 1, reason: 'the owner said stop' };
+    const wait: SiteFacts = { ...base, openTaskIds: ['t1'], openWaitIds: ['w1'] };
+    expect(validateSiteActions('wait', [hold], wait).join()).toContain('only for a wait that holds the words');
+    expect(validateSiteActions('wait', [hold], { ...wait, ownerWords: true })).toEqual([]);
+    expect(validateSiteActions('wait', [hold, { op: 'resolve-judgment', waitId: 'w1', verdict: 'met' }], { ...wait, ownerWords: true }).join()).toContain('exactly one');
+    const own = { ownerKind: 'milestone' as const, ownerId: 'm1', specRev: 1, splitRequested: false };
+    expect(validateSiteActions('spec', [], { ...base, specOwners: [own] })).toEqual([]);
+    expect(validateSiteActions('spec', [], { ...base, specOwners: [{ ...own, ownerWords: true }] }).join()).toContain('a draft is required');
   });
 
   const owners: SiteFacts = { ...base, specOwners: [{ ownerKind: 'milestone', ownerId: 'm1', specRev: 3, splitRequested: false }, { ownerKind: 'task', ownerId: 't9', specRev: 1, splitRequested: true }] };

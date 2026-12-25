@@ -3,11 +3,18 @@ import { DecisionMeta, decisionFieldsMissing } from './decision.js';
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
 
-export type OwnerCardRow = { key: string; label: string; text?: string; list?: string[] };
+/** One line of a list in its parts: what it is about, then each part with the word before it, which a page translates. */
+export type OwnerCardLine = { head: string; notes: { word: string; text: string }[] };
+/** `parts` are the lines of `list` before they are joined (`listOf`, the one place that joins them). `fixed`: the text is a sentence of this file, not data, so a page may translate it. */
+export type OwnerCardRow = { key: string; label: string; text?: string; fixed?: true; list?: string[]; parts?: OwnerCardLine[] };
+const listOf = (parts: OwnerCardLine[]): Pick<OwnerCardRow, 'list' | 'parts'> => ({ parts, list: parts.map((p) => [p.head, ...p.notes.map((n) => `${n.word}: ${n.text}`)].join(' | ')) });
 export type OwnerCard = { kind: 'decide' | 'review' | 'submit' | 'act' | 'spec'; rows: OwnerCardRow[]; answerWith: string[]; missing: string[] };
 
+/** The word that starts the answer line of the owner's own words; a page translates it. */
+export const OWN_WORDS = 'own words';
+const ownWordsLine = (command: string): string => `${OWN_WORDS}  ${command} --text "..."   [button: Send my own answer]`;
 /** The answer lines of a decision: one per option, then the owner's own words. */
-const decisionAnswerLines = (id: string, options: readonly { id: string; label: string }[]): string[] => [...options.map((o) => `${o.id}  kim decision decide ${id} ${o.id}   [button: ${o.id}. ${o.label}]`), `own words  kim decision decide ${id} --text "..."   [button: Send my own answer]`];
+const decisionAnswerLines = (id: string, options: readonly { id: string; label: string }[]): string[] => [...options.map((o) => `${o.id}  kim decision decide ${id} ${o.id}   [button: ${o.id}. ${o.label}]`), ownWordsLine(`kim decision decide ${id}`)];
 
 /** The card of a decision. `missing` names the required fields a row filed before them lacks; it is also the first row, so a weak card is visible at a glance. */
 export function ownerCardOfDecision(id: string, meta: DecisionMeta): OwnerCard {
@@ -21,12 +28,14 @@ export function ownerCardOfDecision(id: string, meta: DecisionMeta): OwnerCard {
   rows.push({
     key: 'options',
     label: 'Options',
-    list: meta.options.map((o) => [`${o.id}. ${o.label}`, o.effect === null ? null : `then: ${o.effect}`, o.pros.length > 0 ? `pros: ${o.pros.join('; ')}` : null, o.cons.length > 0 ? `cons: ${o.cons.join('; ')}` : null].filter((x): x is string => x !== null).join(' | ')),
+    ...listOf(
+      meta.options.map((o) => ({ head: `${o.id}. ${o.label}`, notes: [{ word: 'then', text: o.effect ?? '' }, { word: 'pros', text: o.pros.join('; ') }, { word: 'cons', text: o.cons.join('; ') }].filter((n) => n.text !== '') })),
+    ),
   });
   if (meta.recommend !== null && meta.recommendWhy !== null) rows.push({ key: 'recommend', label: 'Recommended', text: `${meta.recommend}: ${meta.recommendWhy}` });
   if (meta.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', list: meta.evidence.map((e) => `${e.label}: ${e.ref}`) });
   else if (meta.noEvidence !== null) rows.push({ key: 'evidence', label: 'Evidence', text: `none (${meta.noEvidence})` });
-  rows.push({ key: 'undo', label: 'Undo', text: meta.reversible ? (meta.undo ?? '(not written)') : 'cannot be undone' });
+  rows.push({ key: 'undo', label: 'Undo', ...(meta.reversible ? { text: meta.undo ?? '(not written)' } : { text: 'cannot be undone', fixed: true as const }) });
   return { kind: 'decide', rows, answerWith: decisionAnswerLines(id, meta.options), missing };
 }
 
@@ -139,8 +148,8 @@ export const landingLine = (l: CardLanding): string => {
 };
 
 const when = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
-/** One option line: `id. label  then: consequence`; the label is left out when it is the id (a producer's own option). */
-const optionLine = (id: string, t?: { label: string; consequence: string }): string => (t ? `${id}${t.label !== id ? `. ${t.label}` : ''}${t.consequence ? `  then: ${t.consequence}` : ''}` : id);
+/** One option line: `id. label | then: consequence`; the label is left out when it is the id (a producer's own option). */
+const optionLine = (id: string, t?: { label: string; consequence: string }): OwnerCardLine => ({ head: t && t.label !== id ? `${id}. ${t.label}` : id, notes: t?.consequence ? [{ word: 'then', text: t.consequence }] : [] });
 const show = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** The card of a result review: the conclusion, the evidence, and what each answer does. */
@@ -155,17 +164,20 @@ export function ownerCardOfReview(item: { id: string; taskId: string | null; tit
   if (landings.length > 0) rows.push({ key: 'landing', label: 'Code', list: landings.map(landingLine) });
   if (rep !== null && rep.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', list: rep.evidence });
   if (blocks !== undefined) rows.push({ key: 'waitCost', label: 'If you wait', text: blocks.length > 0 ? `${blocks.map((b) => `#${b}`).join(', ')} wait for this task` : 'nothing else waits for it' });
-  rows.push({ key: 'options', label: 'Options', list: ask.options.map((id) => optionLine(id, optionTexts?.find((o) => o.id === id))) });
+  rows.push({ key: 'options', label: 'Options', ...listOf(ask.options.map((id) => optionLine(id, optionTexts?.find((o) => o.id === id)))) });
   if (ask.recommend !== null) rows.push({ key: 'recommend', label: 'Recommended', text: `${ask.recommend}: the worker submitted the result as ${ask.recommend === 'approve' ? 'finished' : 'its answer'}` });
-  rows.push({ key: 'undo', label: 'Undo', text: 'reopen the task with a new instruction' });
+  rows.push({ key: 'undo', label: 'Undo', text: 'reopen the task with a new instruction', fixed: true });
   const a = item.id;
   return {
     kind: 'review',
     rows,
-    answerWith: ask.options.map((id) => {
-      const label = optionTexts?.find((o) => o.id === id)?.label ?? id;
-      return `${id}  kim todo answer ${a} ${id}${id === 'approve' ? '' : ' --text "..."'}   [button: ${label}]`;
-    }),
+    answerWith: [
+      ...ask.options.map((id) => {
+        const label = optionTexts?.find((o) => o.id === id)?.label ?? id;
+        return `${id}  kim todo answer ${a} ${id}${id === 'approve' ? '' : ' --text "..."'}   [button: ${label}]`;
+      }),
+      ownWordsLine(`kim todo answer ${a}`),
+    ],
     missing,
   };
 }
@@ -193,6 +205,7 @@ export function ownerCardOfSpecGap(item: { id: string; title: string; since: str
     answerWith: [
       ...(all ? [`accept-recommended  kim todo answer ${item.id} --accept-recommended   [button: Accept every proposed value]`] : []),
       `values  kim todo answer ${item.id} ${items.map((i) => `--value ${i.path}=<value>`).join(' ')}   [button: Give values]`,
+      ownWordsLine(`kim todo answer ${item.id}`),
     ],
     missing,
   };
@@ -202,9 +215,9 @@ export function ownerCardOfSpecGap(item: { id: string; title: string; since: str
 export function ownerCardOfAsk(item: { id: string; title: string; since: string }, ask: CardAsk, kind: OwnerCard['kind'] = 'act', optionTexts?: CardSource['optionTexts']): OwnerCard {
   const text = (id: string) => optionTexts?.find((o) => o.id === id);
   const rows: OwnerCardRow[] = [{ key: 'what', label: kind === 'decide' ? 'To decide' : 'To do', text: ask.question }, { key: 'whyNow', label: 'Why now', text: `${item.title}: waiting since ${when(item.since)}` }];
-  if (ask.options.length > 0) rows.push({ key: 'options', label: 'Options', list: ask.options.map((o) => optionLine(o, text(o))) });
+  if (ask.options.length > 0) rows.push({ key: 'options', label: 'Options', ...listOf(ask.options.map((o) => optionLine(o, text(o)))) });
   if (ask.recommend !== null) rows.push({ key: 'recommend', label: 'Recommended', text: ask.recommend });
-  return { kind, rows, answerWith: ask.options.map((o) => `${o}  kim todo answer ${item.id} ${o}   [button: ${text(o)?.label ?? o}]`), missing: [] };
+  return { kind, rows, answerWith: [...ask.options.map((o) => `${o}  kim todo answer ${item.id} ${o}   [button: ${text(o)?.label ?? o}]`), ...(ask.kind === 'notice' ? [] : [ownWordsLine(`kim todo answer ${item.id}`)])], missing: [] };
 }
 
 /** The card of a change list to submit. */

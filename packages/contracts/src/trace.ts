@@ -11,6 +11,7 @@ export const TRACE_NAMES = [
   'ledger.transition.applied',
   'ledger.transition.rejected',
   'ledger.judgment_action.rejected',
+  'ledger.judgment.settled',
   'media.reserve',
   'media.commit',
   'media.abort',

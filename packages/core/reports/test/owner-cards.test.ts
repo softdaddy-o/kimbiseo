@@ -62,7 +62,7 @@ describe('readOwnerCards on the real items', () => {
     expect(a.missing).toEqual([]);
     expect(a.rows.find((r) => r.key === 'conclusion')?.text).toBe('Code is built locally; a hook blocks code files before submit. CL 76837 is shelved.');
     expect(a.rows.find((r) => r.key === 'evidence')?.list).toEqual(['independent review: PASS-WITH-NOTES']);
-    expect(a.rows.find((r) => r.key === 'options')?.list![0]).toBe('approve. Finish as is  then: The task becomes done.');
+    expect(a.rows.find((r) => r.key === 'options')?.list![0]).toBe('approve. Finish as is | then: The task becomes done.');
     const b = cards.get(review2180.id)!;
     expect(b.missing).toEqual(['conclusion', 'evidence']);
     expect(b.rows[0]!.text).toBe('conclusion, evidence');

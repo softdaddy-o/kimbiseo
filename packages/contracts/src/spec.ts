@@ -484,15 +484,16 @@ export const SpecGapItem = z
   .strict();
 export type SpecGapItem = z.infer<typeof SpecGapItem>;
 
-/** The answer to a `spec_gap` question (SV5): accept every recommendation, or give a value for every item; `approve` approves a milestone. */
+/** The answer to a `spec_gap` question (SV5): accept every recommendation, or give a value for every item; `approve` approves a milestone. Or the owner's words alone (`text`, SV5w): they fill nothing and approve nothing, the next draft reads them. */
 export const SpecGapAnswer = z
   .object({
     choice: z.literal('accept-recommended').optional(),
     values: z.record(z.string(), z.unknown()).optional(),
     approve: z.boolean().optional(),
+    text: z.string().refine((t) => t.trim() !== '', 'empty').optional(),
   })
   .strict()
-  .refine((a) => a.choice !== undefined || a.values !== undefined, { message: 'give choice or values' });
+  .refine((a) => (a.text !== undefined ? a.choice === undefined && a.values === undefined && a.approve === undefined : a.choice !== undefined || a.values !== undefined), { message: 'give choice or values, or text alone' });
 export type SpecGapAnswer = z.infer<typeof SpecGapAnswer>;
 
 /** Maps a gate refusal to the item a person is asked about. `recommend` is the model's value for that path when it gave one. */

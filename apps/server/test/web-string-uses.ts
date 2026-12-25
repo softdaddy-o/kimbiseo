@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 // @ts-expect-error jsdom ships no types here
 import { JSDOM } from 'jsdom';
-import { ACTION_KINDS, ACTION_OF_ASK } from '@kimbiseo/contracts';
+import { ACTION_KINDS, ACTION_OF_ASK, OWN_WORDS } from '@kimbiseo/contracts';
 import { chatPageHtml } from '../src/chat-page.js';
 
 const source = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -95,7 +95,12 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
     'w.name': () => Object.values(table('HELD_BY') as Record<string, { name: string; fixed?: boolean }>).filter((w) => w.fixed).map((w) => w.name),
     's.title': sectionTitles,
     's.emptyNote': () => all(report, `\\bemptyNote:[^\\n]*?\\?\\s*${QUOTED}`),
-    'w.hint': () => values('OWN_HINT'),
+    'w.hint': () => all(/var OWN_HINT = \{([\s\S]*?)\};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
+    'g.label': () => Object.values(ACTION_KINDS).map((k) => k.label),
+    'v.state': () => ['open', 'decided', 'withdrawn'],
+    'n.word': () => all(contracts('owner-card.ts'), `\\bword:\\s*${QUOTED}`),
+    'r.text': () => all(contracts('owner-card.ts'), `\\btext:\\s*${QUOTED}, fixed: true`),
+    'TD.OWN_WORDS': () => [OWN_WORDS],
     'TD.reasonText(todoState.reason)': () => all(/var REASONS = \{([\s\S]*?)\n  \};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
     't.label': () => ['In review', 'Question open'],
     'r.label': () => {

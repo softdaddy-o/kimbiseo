@@ -16,7 +16,8 @@ export type JudgmentSiteName = z.infer<typeof JudgmentSiteName>;
 export const JUDGMENT_SITE_OPS = {
   inbox: ['create', 'route', 'drop', 'assign', 'clarify'],
   thread: ['answer', 'promote', 'demote', 'hold', 'close', 'note'],
-  wait: ['resolve-judgment'],
+  /** `hold` and `close` only for a wait that holds the owner's words (V14:words): the words may say so, and this site alone reads them. */
+  wait: ['resolve-judgment', 'hold', 'close'],
   /** J4 (core-schema 5.3b): a model drafts a specification or proposes a split; code gates and asks. */
   spec: ['draft', 'propose-split'],
 } as const satisfies Record<z.infer<typeof JudgmentSite>, readonly string[]>;
@@ -175,7 +176,7 @@ export type ConsultOutcome = { ok: true; prepared: JudgmentPrepared } | { ok: fa
 /**
  * Asks the engine and checks what it answers. It never throws and never writes: a failing, hanging or malformed engine
  * gives a failure for the caller to turn into the code default of the site, and no state changes here.
- * The actions of a `result` are not checked against the site here; the dispatcher's `validateSiteActions` and `applySiteActions` do that; the ledger checks only the data.
+ * The actions of a `result` are not checked against the site here; the dispatcher's `validateSiteActions` and `settleSite` do that; the ledger checks only the data.
  */
 export async function consultJudgment(engine: JudgmentEngine, input: JudgmentInput, opts: { timeoutMs: number }): Promise<ConsultOutcome> {
   let timer: ReturnType<typeof setTimeout> | undefined;

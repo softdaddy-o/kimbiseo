@@ -5,8 +5,8 @@ import { stepText } from '@kimbiseo/contracts';
 const JUDGMENT_RUN_PREFIX = stepText('judgment-not-ended', { subject: '' }).trimEnd();
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
-import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
-import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from './judgment.js';
+import { recentCountOf, recentFor, runJudgment, settleSite } from './judgment.js';
+import type { JudgmentProfile, RunJudgmentDeps, SettleSiteRequest, SiteFacts } from './judgment.js';
 import { resolvePersona } from './persona.js';
 import { cancellableAfterFailedStart } from './reconcile.js';
 import type { PersonaSettings } from './persona.js';
@@ -20,7 +20,7 @@ export const MILESTONES_TOTAL = 60;
 
 export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } } };
 
-/** The newest thread entry of each task that J2 has handled (`id` is the task id); the row `*since` holds the time the batch first ran, so history from before it is never interpreted. */
+/** How far the dispatcher has read (never what was decided; that is `judgments` of the ledger): the last thread entry of each task that J2 need not look at again (`id` is the task id), and per judgment wait its last queue event; the row `*since` holds the time the batch first ran, so history from before it is never interpreted. */
 export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor', fields: { seq: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
 
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
@@ -74,9 +74,9 @@ interface Deps {
   say: (line: string) => void;
 }
 
-/** Id prefix of the row in `judgment_cursor` that marks an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). */
+/** Id prefix of the row in `judgment_cursor` with which earlier versions marked an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). Read, and cleared, but not written any more. */
 const STOP_PREFIX = 'gaveup:inbox:';
-/** Id prefix of the row in `judgment_cursor` that holds, per judgment wait, the sequence of the last `wait.judgment-queued` event J3 has handled. */
+/** Id prefix of the row in `judgment_cursor` that holds, per judgment wait, the sequence of the last `wait.judgment-queued` event that need not be looked at again. */
 const WAIT_PREFIX = 'wait:';
 const TERMINAL: RunView['status'][] = ['ended', 'lost', 'cancelled'];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -86,7 +86,10 @@ type Candidate =
   | { site: 'inbox'; key: string; by: string; channel: string; rows: InboxView[] }
   | { site: 'thread'; key: string; taskId: string; entry: ThreadView }
   | { site: 'spec'; key: string; owner: SpecDraftView }
-  | { site: 'wait'; key: string; wait: WaitView; queuedSeq: number; queuedAt: string };
+  | { site: 'wait'; key: string; wait: WaitView; queuedAt: string };
+
+/** What the ledger gave a run to read about a task, as one snapshot (`ledger.claimJudgment`). */
+type Claim = Extract<Awaited<ReturnType<ContractClient<typeof ledgerContract>['claimJudgment']>>, { ok: true }>;
 
 /** One owner whose specification a J4 run may draft or split (`ledger.specDrafts`). */
 type SpecDraftView = Awaited<ReturnType<ContractClient<typeof ledgerContract>['specDrafts']>>[number];
@@ -105,23 +108,21 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const scanMs = opts.threadScanMs ?? JUDGMENT_DEFAULTS.threadScanMs;
   const pollMs = opts.pollMs ?? JUDGMENT_DEFAULTS.pollMs;
 
+  const limits = { attempts: opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts, runFailures: opts.maxRunFailures ?? JUDGMENT_DEFAULTS.maxRunFailures };
+
   let inflight: Promise<void> | null = null;
   let loaded = false;
   /** Start times (ms) of the judgment runs of the last 48 hours, from the log. */
   let starts: number[] = [];
   /** Start times (ms) per wake key, from the last 48 hours of the log: every try on one entry, for the backoff. */
   const runs = new Map<string, number[]>();
-  /** Per wake key: the tries that ended with a content failure (a reply that could not be used). Only these count against `maxAttempts`. */
-  const content = new Map<string, number[]>();
-  /** Per wake key: the tries whose run was started and then failed. They use tokens, so they have their own, larger limit. */
-  const runFails = new Map<string, number[]>();
   /** When a judgment run (for any entry) last ended with a result: the proof that the provider works. A run that fails counts against its entry only if this is newer than the entry's previous try. */
   let lastRunOkMs = 0;
   /** When a capped entry (see `isCapped`) was last asked: one probe per backoffMaxSec in all. */
   let lastProbeMs = 0;
   /** Per wake key: the tries in which a provider run was really started (they cost tokens; an engine that fails before that costs nothing). */
   const heavy = new Map<string, number[]>();
-  /** Inbox entries whose judgment was stopped (all attempts used). They stay `new` and visible; the marker keeps them out of the candidates. */
+  /** Inbox entries an earlier version stopped. They stay `new` and visible, out of the candidates, until their author writes again. */
   const stopped = new Set<string>();
   let since: number | null = null;
   let lastScanMs = 0;
@@ -148,15 +149,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         starts.push(t);
         if (r.site === 'wait') waitStarts.push(t);
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
-      } else if (r.outcome === 'attempt' && key) content.set(key, [...(content.get(key) ?? []), t]);
-      else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
+      } else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
       else if (r.outcome === 'probe') lastProbeMs = Math.max(lastProbeMs, t);
       else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
-      else if (r.outcome === 'runfail' && key) runFails.set(key, [...(runFails.get(key) ?? []), t]);
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
-        content.delete(key);
-        runFails.delete(key);
         heavy.delete(key);
       }
     }
@@ -185,69 +182,57 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   // ---- what wakes a run ----------------------------------------------------------------------------------------------------
 
-  /** What stops an entry from being asked now: it waits out a backoff, or it has used all its attempts. A failure of the engine or the run (an outage) only waits; it uses no attempt. */
-  function standing(key: string, nowMs: number): 'ready' | 'backoff' | 'given-up' {
-    if ((content.get(key)?.length ?? 0) >= (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts)) return 'given-up';
-    if ((runFails.get(key)?.length ?? 0) >= (opts.maxRunFailures ?? JUDGMENT_DEFAULTS.maxRunFailures)) return 'given-up';
+  /** What stops an entry from being asked now: the ledger says it is settled (handled, or all its attempts used), or it waits out a backoff. A failure of the engine or the run (an outage) only waits; it uses no attempt. */
+  async function standing(key: string, nowMs: number): Promise<'ready' | 'backoff' | 'settled'> {
+    if ((await ledger.judgmentMarks({ keys: [key] }))[0]!.state !== 'open') return 'settled';
+    return due(key, nowMs) ? 'ready' : 'backoff';
+  }
+  function due(key: string, nowMs: number): boolean {
     const tries = runs.get(key) ?? [];
-    if (tries.length === 0) return 'ready';
+    if (tries.length === 0) return true;
     const wait = Math.min((opts.backoffMaxSec ?? JUDGMENT_DEFAULTS.backoffMaxSec) * 1000, (opts.backoffBaseSec ?? JUDGMENT_DEFAULTS.backoffBaseSec) * 1000 * 2 ** (tries.length - 1));
-    if (nowMs - Math.max(...tries) < wait) return 'backoff';
+    if (nowMs - Math.max(...tries) < wait) return false;
     // An entry that keeps failing with no proof against it (no run has ended with a result since its last try) is a probe: only one such entry is asked per `backoffMaxSec` in all, however many there are, so a long outage or poison entries never use more than 48 runs a day. When a probe ends with a result, the proof is newer than the others' last tries and they go back to the normal backoff.
-    if (isCapped(key, nowMs) && nowMs - lastProbeMs < wait) return 'backoff';
-    return 'ready';
+    return !(isCapped(key, nowMs) && nowMs - lastProbeMs < wait);
   }
   function isCapped(key: string, nowMs: number): boolean {
     const tries = runs.get(key) ?? [];
-    const many = (heavy.get(key)?.length ?? 0) > (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts) + (opts.maxRunFailures ?? JUDGMENT_DEFAULTS.maxRunFailures);
+    const many = (heavy.get(key)?.length ?? 0) > limits.attempts + limits.runFailures;
     return many && !(Math.min(lastRunOkMs, nowMs) > Math.max(0, ...tries));
   }
-  const givenUp = new Set<string>();
-  async function giveUpTrace(c: Candidate): Promise<void> {
-    if (givenUp.has(c.key)) return;
-    givenUp.add(c.key);
-    await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'attempts-used', inputs: { site: c.site, key: c.key, attempts: content.get(c.key)?.length ?? 0, runFailures: runFails.get(c.key)?.length ?? 0 }, outcome: 'given-up', correlationId: `wake:${c.key}` } as never);
-  }
-
-  async function setStop(inboxId: string, on: boolean): Promise<void> {
-    const id = `${STOP_PREFIX}${inboxId}`;
-    if (on) stopped.add(inboxId);
-    else stopped.delete(inboxId);
+  /** The author of a given-up inbox entry wrote again: it may be asked again, from the start. */
+  async function reopenInbox(inboxId: string): Promise<void> {
+    const key = `inbox:${inboxId}`;
+    const at = iso(clock.now());
+    await ledger.reopenJudgment({ commandId: `reopen:${key}:${at}`, key });
     await storage.transaction(async (tx) => {
-      const patch = { seq: on ? 1 : 0, updatedAt: iso(clock.now()) };
-      if (!(await tx.update('judgment_cursor', id, patch))) await tx.insert('judgment_cursor', { id, ...patch });
-      if (!on) await tx.append('judgment_log', { at: iso(clock.now()), site: 'inbox', outcome: 'reset', detail: `inbox:${inboxId}` });
+      if (stopped.has(inboxId)) await tx.update('judgment_cursor', `${STOP_PREFIX}${inboxId}`, { seq: 0, updatedAt: at });
+      await tx.append('judgment_log', { at, site: 'inbox', outcome: 'reset', detail: key });
     });
-    if (!on) {
-      runs.delete(`inbox:${inboxId}`);
-      content.delete(`inbox:${inboxId}`);
-      runFails.delete(`inbox:${inboxId}`);
-      heavy.delete(`inbox:${inboxId}`);
-    }
+    stopped.delete(inboxId);
+    runs.delete(key);
+    heavy.delete(key);
   }
 
-  /** The oldest `new` entry that may be asked now. An entry that used all its attempts stays `new` (so `ledger.inbox_age` keeps counting it) with a stop marker, and is not asked again until its author writes again. */
+  /** The oldest `new` entry that may be asked now. An entry that used all its attempts stays `new` (so `ledger.inbox_age` keeps counting it) with its mark `given-up`, and is not asked again until its author writes again. */
   async function inboxCandidate(nowMs: number): Promise<Candidate | null> {
-    // Stopped entries stay in the answer, so the window grows with them and they never crowd out the others.
-    const rows = await ledger.inbox({ statuses: ['new', 'clarifying'], limit: Math.min(1000, 200 + stopped.size) });
-    // New input from the same author wakes a stopped entry again.
+    // Given-up entries stay in the answer, so the window is the largest one: they never crowd out the others.
+    const rows = await ledger.inbox({ statuses: ['new', 'clarifying'], limit: 1000 });
+    const marks = await ledger.judgmentMarks({ keys: rows.map((r) => `inbox:${r.id}`) });
+    const out = new Set(rows.filter((r, i) => stopped.has(r.id) || marks[i]!.state !== 'open').map((r) => r.id));
+    // New input from the same author wakes a given-up entry again.
     for (const r of rows) {
-      if (!stopped.has(r.id)) continue;
-      if (rows.some((o) => o.status === 'new' && !stopped.has(o.id) && o.by === r.by && o.channel === r.channel && o.at > r.at)) await setStop(r.id, false);
+      if (!out.has(r.id) || !rows.some((o) => o.status === 'new' && !out.has(o.id) && o.by === r.by && o.channel === r.channel && o.at > r.at)) continue;
+      await reopenInbox(r.id);
+      out.delete(r.id);
     }
-    const live = rows.filter((r) => !stopped.has(r.id));
+    const live = rows.filter((r) => !out.has(r.id));
     let probe: Candidate | null = null;
     for (const first of live.filter((r) => r.status === 'new')) {
       const key = `inbox:${first.id}`;
-      const st = standing(key, nowMs);
-      if (st === 'backoff') continue;
+      if (!due(key, nowMs)) continue;
       const mine = live.filter((r) => r.by === first.by && r.channel === first.channel);
       const cand: Candidate = { site: 'inbox', key, by: first.by, channel: first.channel, rows: mine };
-      if (st === 'given-up') {
-        await setStop(first.id, true);
-        await giveUpTrace(cand);
-        continue;
-      }
       if (!isCapped(key, nowMs)) return cand;
       if (!probe || lastTryOf(key) < lastTryOf(probe.key)) probe = cand; // a capped entry is a probe: the one tried longest ago
     }
@@ -262,6 +247,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return ca ? lastTryOf(a.key) < lastTryOf(b.key) : false;
   };
 
+  const readByWait = (e: Pick<ThreadView, 'ref'>): boolean => (e.ref as { readBy?: unknown } | null)?.readBy === 'wait';
   async function threadCandidate(nowMs: number): Promise<Candidate | null> {
     if (nowMs - lastScanMs < scanMs) return null;
     lastScanMs = nowMs;
@@ -273,15 +259,15 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       scan: for (;;) {
         const rows = await ledger.thread({ taskId: task.id, afterSeq: after, limit: 50 });
         for (const e of rows) {
-          if (!isHumanActor(e.by) || e.kind !== 'comment' || e.at < sinceIso) {
+          // An answer in own words that a judgment wait holds is read by the wait site (J3) and by it alone.
+          if (!isHumanActor(e.by) || e.kind !== 'comment' || e.at < sinceIso || readByWait(e)) {
             after = e.seq;
             continue;
           }
           const key = `thread:${e.seq}`;
-          const st = standing(key, nowMs);
-          if (st === 'given-up') {
+          const st = await standing(key, nowMs);
+          if (st === 'settled') {
             after = e.seq;
-            await giveUpTrace({ site: 'thread', key, taskId: task.id, entry: e });
             continue;
           }
           if (st === 'ready') {
@@ -342,14 +328,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         queued.delete(waitId);
         continue;
       }
-      const st = standing(key, nowMs);
+      const st = await standing(key, nowMs);
       if (st === 'backoff') continue;
-      const cand: Candidate = { site: 'wait', key, wait: w, queuedSeq: q.seq, queuedAt: q.at };
-      if (st === 'given-up') {
+      if (st === 'settled') {
         await setWaitHandled(waitId, q.seq);
-        await giveUpTrace(cand);
         continue;
       }
+      const cand: Candidate = { site: 'wait', key, wait: w, queuedAt: q.at };
       if (!isCapped(key, nowMs)) return cand;
       if (!probe || lastTryOf(key) < lastTryOf(probe.key)) probe = cand;
     }
@@ -358,9 +343,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   /** J4 (SP1b): the first owner whose specification is a draft that nobody has asked about yet. It has the lowest priority: it runs only when no entry waits at J1 or J2. */
   async function specCandidate(nowMs: number): Promise<Candidate | null> {
-    for (const owner of await ledger.specDrafts({ limit: 20 })) {
-      const key = `spec:${owner.ownerKind}:${owner.ownerId}:${owner.specRev}:${owner.splitRequested ? 'split' : 'draft'}`;
-      if (standing(key, nowMs) !== 'ready' || isCapped(key, nowMs)) continue;
+    for (const owner of await ledger.specDrafts({ limit: 200 })) {
+      const key = `spec:${owner.ownerKind}:${owner.ownerId}:${owner.specRev}:${owner.ownerWords ? `words:${owner.ownerWords.askId}` : owner.splitRequested ? 'split' : 'draft'}`;
+      const st = await standing(key, nowMs);
+      // A draft is never given up for good: when the attempts are used, and after a long outage, it is tried again once a day when it has the owner's words to read, else once in two days.
+      const again = (st === 'settled' || isCapped(key, nowMs)) && nowMs - lastTryOf(key) >= (owner.ownerWords !== null ? 1 : 2) * DAY_MS;
+      if (!again && (st !== 'ready' || isCapped(key, nowMs))) continue;
       return { site: 'spec', key, owner };
     }
     return null;
@@ -390,25 +378,25 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
   }
 
-  async function bundleOf(c: Candidate): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
+  async function bundleOf(c: Candidate, claim: Claim | null): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
     if (c.site === 'spec') {
       const o = c.owner;
       return {
-        context: { specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, title: o.title, specRev: o.specRev, spec: o.spec ?? {}, missing: o.missing, risk: o.risk, questionsUsed: o.questionsUsed, splitRequested: o.splitRequested }] },
-        facts: { projects: [], openTaskIds: [], entryIds: [], specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, specRev: o.specRev, splitRequested: o.splitRequested }] },
+        context: { specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, title: o.title, specRev: o.specRev, spec: o.spec ?? {}, missing: o.missing, risk: o.risk, questionsUsed: o.questionsUsed, splitRequested: o.splitRequested, ownerWords: o.ownerWords?.text ?? null }] },
+        facts: { projects: [], openTaskIds: [], entryIds: [], specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, specRev: o.specRev, splitRequested: o.splitRequested, ownerWords: o.ownerWords !== null }] },
       };
     }
     if (c.site === 'wait') {
-      const w = c.wait;
-      const task = await ledger.get({ id: w.taskId });
-      const thread = [...(await ledger.thread({ taskId: w.taskId, limit: 10, order: 'desc' }))].reverse();
+      const w = claim!.wait!;
+      const task = claim!.task;
+      const ownerWords = typeof (w.on as { askId?: unknown }).askId === 'string';
       return {
         context: {
-          wait: { id: w.id, question: (w.on as { question?: unknown }).question ?? null, label: w.label, createdAt: w.createdAt, until: w.until, escalateAfter: w.escalateAfter, extendCount: w.extendCount, now: iso(clock.now()) },
-          task: task ? { id: task.id, state: task.state, title: task.title, nextStep: task.nextStep, blockedBy: task.blockedBy } : null,
-          lastThread: thread.map((e) => ({ by: e.by, kind: e.kind, text: e.text, at: e.at })),
+          wait: { id: w.id, question: (w.on as { question?: unknown }).question ?? null, label: w.label, createdAt: w.createdAt, until: w.until, escalateAfter: w.escalateAfter, extendCount: w.extendCount, ownerWords, now: iso(clock.now()) },
+          task: { id: task.id, state: task.state, rev: task.rev, title: task.title, nextStep: task.nextStep, blockedBy: task.blockedBy },
+          lastThread: claim!.thread.map((e) => ({ by: e.by, kind: e.kind, text: e.text, at: e.at })),
         },
-        facts: { projects: [], openTaskIds: task ? [task.id] : [], entryIds: [`wait:${w.id}`], openWaitIds: [w.id] },
+        facts: { projects: [], openTaskIds: [task.id], entryIds: [`wait:${w.id}`], openWaitIds: [w.id], ownerWords },
       };
     }
     if (c.site === 'inbox') {
@@ -447,16 +435,14 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         facts: { projects, openTaskIds: open.map((t) => t.id), entryIds: c.rows.map((r) => r.id), milestones: milestones.map((m) => m.id) },
       };
     }
-    const task = await ledger.get({ id: c.taskId });
-    const asks = await ledger.asks({ taskId: c.taskId, status: 'open', limit: 50 });
-    const thread = [...(await ledger.thread({ taskId: c.taskId, limit: 11, order: 'desc' }))].reverse();
+    const { task, asks, thread } = claim!;
     return {
       context: {
-        task: task ? { id: task.id, state: task.state, rev: task.rev, title: task.title, nextStep: task.nextStep } : null,
+        task: { id: task.id, state: task.state, rev: task.rev, title: task.title, nextStep: task.nextStep },
         openQuestions: asks.map((a) => ({ id: a.id, question: a.question, options: a.options, recommend: a.recommend })),
-        lastThread: thread.filter((e) => e.seq < c.entry.seq).slice(-10).map((e) => ({ by: e.by, kind: e.kind, text: e.text })),
+        lastThread: thread.filter((e) => e.seq < c.entry.seq && !readByWait(e)).slice(-10).map((e) => ({ by: e.by, kind: e.kind, text: e.text })),
       },
-      facts: { projects: [], openTaskIds: task ? [task.id] : [], entryIds: [`thread:${c.entry.seq}`], openAskIds: asks.map((a) => a.id) },
+      facts: { projects: [], openTaskIds: [task.id], entryIds: [`thread:${c.entry.seq}`], openAskIds: asks.map((a) => a.id) },
     };
   }
 
@@ -535,7 +521,19 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     };
   }
 
+  /** The snapshot a run is given to read, null at a site that reads no task. False when there is nothing to judge any more: no run is started, and the next scan passes over the entry or chooses it again. */
+  async function claimOf(c: Candidate): Promise<Claim | null | false> {
+    if (c.site !== 'thread' && c.site !== 'wait') return null;
+    const r = await ledger.claimJudgment({ key: c.key, threadLimit: c.site === 'wait' ? 10 : 11, ...(c.site === 'wait' ? { taskId: c.wait.taskId, waitId: c.wait.id } : { taskId: c.taskId }) });
+    return r.ok ? r : false;
+  }
+
   async function runOne(c: Candidate, engine: JudgmentEngine, profile: ProfileBody, budget: Budget | null): Promise<void> {
+    const claim = await claimOf(c).catch(() => false as const);
+    if (claim === false) {
+      if (budget?.reservationId) await d.tokens.release({ commandId: `release:claim:${c.key}:${iso(clock.now())}`, reservationId: budget.reservationId }).catch(() => {});
+      return;
+    }
     const first = {
       budget,
       ranOk: false,
@@ -557,20 +555,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     }
     const previousTry = Math.max(Number.isFinite(arrived) ? arrived : 0, ...(runs.get(c.key) ?? []));
     runs.set(c.key, [...(runs.get(c.key) ?? []), clock.now().getTime()]);
-    /** A try counts against the attempts only when the answer could not be used (a content failure). An outage of the engine or the run only makes the entry wait (backoff). */
-    const countAttempt = async (kind: 'attempt' | 'runfail' = 'attempt'): Promise<void> => {
-      await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: kind, detail: c.key }));
-      const into = kind === 'attempt' ? content : runFails;
-      into.set(c.key, [...(into.get(c.key) ?? []), clock.now().getTime()]);
-      if (c.site === 'inbox' && standing(c.key, clock.now().getTime()) === 'given-up') {
-        await setStop(c.key.slice('inbox:'.length), true);
-        await giveUpTrace(c);
-      }
-    };
-    const outcome = (kind: 'decision' | 'action' | 'failure', name: string, reason: string, inputs: Record<string, unknown>, out: string) =>
-      d.trace({ kind, name, reason, inputs: { site: c.site, key: c.key, ...inputs }, outcome: out, correlationId: `wake:${c.key}` } as never);
+    const settle = (end: SettleSiteRequest['end'], tries: number) =>
+      settleSite(ledger, { commandId: `judgment:${batchKey}`, key: c.key, site: c.site, read: claim?.read ?? null, tries, limits, end });
     try {
-      const { context, facts } = await bundleOf(c);
+      const { context, facts } = await bundleOf(c, claim);
       const judgmentProfile: JudgmentProfile = {
         model: profile.model,
         ...(profile.effort ? { effort: profile.effort } : {}),
@@ -590,24 +578,15 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       }
       if (!out.ok) {
         // The code default of the site: nothing changes. The entry stays `new` and `ledger.inbox_age` grows.
-        await outcome('failure', 'dispatcher.judgment.failed', out.reason, { detail: out.detail, tries: out.tries }, 'unchanged');
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
-        if (out.reason === 'invalid-reply') await countAttempt();
-        // A run that failed counts against its entry only when the provider has worked since the previous try on it (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
-        else if (out.reason === 'run-failed' && out.detail.startsWith(JUDGMENT_RUN_PREFIX) && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry) await countAttempt('runfail');
+        // A try counts only when the answer could not be used. A run that failed counts only when the provider has worked since the previous try on the entry (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
+        const works = out.reason === 'run-failed' && out.detail.startsWith(JUDGMENT_RUN_PREFIX) && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry;
+        await settle({ kind: 'failed', reason: out.reason, detail: out.detail, charge: out.reason === 'invalid-reply' ? 'attempts' : works ? 'runFailures' : null }, out.tries);
         return;
       }
-      const results = await applySiteActions(ledger, { commandId: `judgment:${batchKey}`, site: c.site, runId: null, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> });
-      const rejected = results.filter((r) => !r.ok).length;
-      const refused = results.length > 0 && rejected === results.length;
-      // A reply of which every action was refused is a content failure: the entry (or the comment) is asked again after the wait and the cursor stays. An empty reply is a decision of J2 (nothing to do), but for J1 it leaves the entry `new`, so it counts there.
-      if (refused || (results.length === 0 && c.site !== 'thread')) await countAttempt();
-      if (c.site === 'thread' && !refused) await setCursor(c.taskId, c.entry.seq);
-      // J3: one decision per queueing. An empty or refused reply is a content failure and the wait is asked again after the backoff.
-      if (c.site === 'wait' && !refused && results.length > 0) await setWaitHandled(c.wait.id, c.queuedSeq);
-      await outcome('action', 'dispatcher.judgment.applied', out.result.summary.slice(0, 200), { actions: results.length, rejected, tries: out.tries }, rejected === 0 ? 'applied' : 'partial');
+      await settle({ kind: 'reply', summary: out.result.summary, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> }, out.tries);
     } catch (e) {
-      await outcome('failure', 'dispatcher.judgment.failed', 'error', { detail: (e as Error).message }, 'unchanged').catch(() => {});
+      await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'error', inputs: { site: c.site, key: c.key, detail: (e as Error).message }, outcome: 'unchanged', correlationId: `wake:${c.key}` } as never).catch(() => {});
     } finally {
       if (first.budget?.reservationId) await d.tokens.release({ commandId: `release:judgment:${batchKey}`, reservationId: first.budget.reservationId }).catch(() => {});
     }
@@ -642,8 +621,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (nowMs - asked < limitMs) continue;
       // A later entry of the same author is the follow-up that J1 reads together with this one: not expired.
       if (rows.some((o) => o.status === 'new' && o.by === r.by && o.channel === r.channel && o.at > r.at)) continue;
-      const res = await applySiteActions(ledger, { commandId: `clarify-expired:${r.id}`, site: 'inbox', runId: null, actions: [{ op: 'drop', inboxId: r.id, reason: 'clarify-expired', reply: 'I did not hear back, so I closed this one. Send it again if you still want it.' }] });
-      if (res[0]?.ok) await d.trace({ kind: 'action', name: 'dispatcher.judgment.applied', reason: 'clarify-expired', inputs: { site: 'inbox', key: `inbox:${r.id}` }, outcome: 'applied', correlationId: `wake:inbox:${r.id}` } as never);
+      await settleSite(ledger, { commandId: `clarify-expired:${r.id}`, key: `inbox:${r.id}`, site: 'inbox', limits, end: { kind: 'reply', summary: 'clarify-expired', actions: [{ op: 'drop', inboxId: r.id, reason: 'clarify-expired', reply: 'I did not hear back, so I closed this one. Send it again if you still want it.' }] } });
     }
   }
 

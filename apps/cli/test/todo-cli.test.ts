@@ -47,7 +47,7 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     // The owner card (owner-card.md): `show` prints its rows and the commands, and `--full` prints the same card under each line of the list.
     const shown = (await kim(h, ['todo', 'show', `ask:${askId}`])).stdout;
     expect(shown).toContain('To decide: Which way?');
-    expect(shown).toMatch(/Options:\n\s+- a {2}then: The task becomes ready to run\.\n\s+- b {2}then:/);
+    expect(shown).toMatch(/Options:\n\s+- a \| then: The task becomes ready to run\.\n\s+- b \| then:/);
     expect(shown).toContain('Recommended: b');
     expect(shown).toContain(`b  kim todo answer ask:${askId} b   [button: b]`);
     const full = (await kim(h, ['todo', '--full'])).stdout;

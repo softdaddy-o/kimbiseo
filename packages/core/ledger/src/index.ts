@@ -1,7 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
-import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
+import type { ActorSettings, ImportProfile, JudgmentMark, JudgmentRead, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
@@ -782,7 +782,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       await tx.insert('artifacts', a);
       await assertArtifact(tx, a.id as string);
     }
-    for (const t of p.thread) await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
+    for (const t of p.thread) await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: t.ref ?? null });
     const seq = await logTransition(tx, {
       taskId: task.id,
       from: task.state,
@@ -884,12 +884,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     };
   }
 
-  /** One transition in its own transaction. `quiet` leaves the rejection trace to the caller. */
-  async function transitionCore(req: { commandId: string; taskId: string; event: EventName; rev: number; actor: string; evidence: Rec }, quiet = false): Promise<Result> {
+  /** Runs a step in a transaction of its own, or in the one the caller is in (transactions do not nest). */
+  const runIn = (tx?: Tx) => <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => (tx ? fn(tx) : storage.transaction(fn));
+
+  /** One transition in its own transaction, or in the caller's (`within`): then a broken invariant is thrown, so the caller's transaction rolls back as a whole. `quiet` leaves the rejection trace to the caller. */
+  async function transitionCore(req: { commandId: string; taskId: string; event: EventName; rev: number; actor: string; evidence: Rec }, quiet = false, within?: Tx): Promise<Result> {
     type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
     let out: Out;
     try {
-      out = await storage.transaction(async (tx): Promise<Out> => {
+      out = await runIn(within)(async (tx): Promise<Out> => {
         const prev = await replayedBeforeJudging(tx, req.commandId);
         if (prev) return { kind: 'done', result: prev as Result };
         const row = await tx.get('tasks', req.taskId);
@@ -907,6 +910,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return { kind: 'done', result };
       });
     } catch (e) {
+      if (within) throw e;
       if (e instanceof InvariantError) out = { kind: 'rejected', reason: `invariant:${e.ids.join(',')}`, state: null, rev: null };
       else if (e instanceof RevConflict) out = { kind: 'rejected', reason: 'rev-mismatch', state: null, rev: null };
       else throw e;
@@ -941,9 +945,29 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     return r ? { by: r.by as string, at: r.at as string } : null;
   }
 
-  async function rejectJudgment(subId: string, index: number, op: string, reason: string, taskId: string | null): Promise<JResult> {
+  /** The ops that change the task a judgment run read. */
+  const TASK_OPS: readonly string[] = ['answer', 'promote', 'demote', 'hold', 'close', 'resolve-judgment'];
+
+  /** What a judgment run is about, as stored now: the task, and for J3 the wait, which must be open on a waiting task. Null when that is gone. The claim and the settle of a run ask this one question. */
+  async function judgmentState(tx: Tx, about: { taskId: string; waitId?: string | undefined }): Promise<{ task: TaskView; wait: Rec | null } | null> {
+    const row = await tx.get('tasks', about.taskId);
+    if (!row) return null;
+    const task = view(row);
+    if (about.waitId === undefined) return { task, wait: null };
+    const wait = await tx.get('waits', about.waitId);
+    return wait && wait.taskId === task.id && wait.resolvedAt === null && wait.kind === 'judgment' && task.state === 'waiting' ? { task, wait } : null;
+  }
+  async function judgmentMark(tx: Tx, key: string): Promise<JudgmentMark> {
+    const r = await tx.get('judgments', key);
+    return { key, state: (r?.state as JudgmentMark['state'] | undefined) ?? 'open', attempts: (r?.attempts as number | undefined) ?? 0, runFailures: (r?.runFailures as number | undefined) ?? 0 };
+  }
+  async function putJudgmentMark(tx: Tx, { key, ...rest }: JudgmentMark, at: string): Promise<void> {
+    if (!(await tx.update('judgments', key, { ...rest, updatedAt: at }))) await tx.insert('judgments', { id: key, ...rest, updatedAt: at });
+  }
+
+  async function rejectJudgment(subId: string, index: number, op: string, reason: string, taskId: string | null, within?: Tx): Promise<JResult> {
     const result: JResult = { index, op, ok: false, reason, ...(taskId ? { taskId } : {}) };
-    return storage.transaction(async (tx) => {
+    return runIn(within)(async (tx) => {
       const env = mkEnv(tx);
       const prev = await judgedThenReplayed(tx, `j:${subId}`, NO_CALLER_RULE);
       if (prev) return prev as JResult;
@@ -958,25 +982,26 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     });
   }
 
-  async function judgmentAction(runId: string | null, commandId: string, index: number, raw: { op: string } & Rec): Promise<JResult> {
+  async function judgmentAction(runId: string | null, commandId: string, index: number, raw: { op: string } & Rec, within?: Tx, read?: JudgmentRead | null): Promise<JResult> {
     const subId = `${commandId}:${index}`;
     const op = raw.op;
-    const done = await storage.transaction((tx) => judgedThenReplayed(tx, `j:${subId}`, NO_CALLER_RULE));
+    const refuse = (id: string, i: number, o: string, reason: string, tid: string | null) => rejectJudgment(id, i, o, reason, tid, within);
+    const done = await runIn(within)((tx) => judgedThenReplayed(tx, `j:${subId}`, NO_CALLER_RULE));
     if (done) return done as JResult;
-    if (!JUDGMENT_OPS.includes(op)) return rejectJudgment(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
+    if (!JUDGMENT_OPS.includes(op)) return refuse(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
     const schema = JudgmentOps[op as keyof typeof JudgmentOps];
     const parsed = schema.safeParse(raw);
-    if (!parsed.success) return rejectJudgment(subId, index, op, 'action-invalid', typeof raw.taskId === 'string' ? raw.taskId : null);
+    if (!parsed.success) return refuse(subId, index, op, 'action-invalid', typeof raw.taskId === 'string' ? raw.taskId : null);
     const a = parsed.data as Rec;
     const taskId = typeof a.taskId === 'string' ? a.taskId : null;
 
     const viaTransition = async (event: EventName, rev: number, actor: string, evidence: Rec, tid: string): Promise<JResult> => {
-      const r = await transitionCore({ commandId: subId, taskId: tid, event, rev, actor, evidence }, true);
-      if (!r.ok) return rejectJudgment(subId, index, op, r.reason, tid);
+      const r = await transitionCore({ commandId: subId, taskId: tid, event, rev, actor, evidence }, true, within);
+      if (!r.ok) return refuse(subId, index, op, r.reason, tid);
       return remember1(subId, { index, op, ok: true, taskId: tid });
     };
     const remember1 = (id: string, result: JResult): Promise<JResult> =>
-      storage.transaction(async (tx) => {
+      runIn(within)(async (tx) => {
         const prev = await judgedThenReplayed(tx, `j:${id}`, NO_CALLER_RULE);
         if (prev) return prev as JResult;
         await remember(tx, `j:${id}`, result, stamp(mkEnv(tx)));
@@ -988,35 +1013,35 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       case 'demote':
         return viaTransition(op, a.rev as number, 'judgment', { reason: a.reason }, a.taskId as string);
       case 'draft': {
-        const out = await storage.transaction(async (tx) => {
+        const out = await runIn(within)(async (tx) => {
           const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return prev as { ok: true; outcome: string } | { ok: false; reason: string };
           const env = mkEnv(tx);
           const r = await elicit.draft(tx, env, { ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
           return r.ok ? { ok: true as const, outcome: r.outcome } : r;
         });
-        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        if (!out.ok) return refuse(subId, index, op, out.reason, null);
         return remember1(subId, { index, op, ok: true, outcome: out.outcome });
       }
       case 'propose-split': {
-        const out = await storage.transaction((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
-        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        const out = await runIn(within)((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
+        if (!out.ok) return refuse(subId, index, op, out.reason, null);
         return remember1(subId, { index, op, ok: true });
       }
       case 'hold':
-        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, ...(a.until !== undefined && a.until !== null ? { until: a.until } : {}) }, a.taskId as string);
+        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, ...(read?.waitId !== undefined ? { waitId: read.waitId } : {}), ...(a.until !== undefined && a.until !== null ? { until: a.until } : {}) }, a.taskId as string);
       case 'close':
         return viaTransition('close', a.rev as number, 'judgment', { reason: a.evidence }, a.taskId as string);
       case 'resolve-judgment': {
-        const w = await storage.transaction((tx) => tx.get('waits', a.waitId as string));
-        if (!w) return rejectJudgment(subId, index, op, 'no-such-wait', null);
-        const t = await storage.transaction((tx) => tx.get('tasks', w.taskId as string));
-        if (!t) return rejectJudgment(subId, index, op, 'no-such-task', null);
+        const w = await runIn(within)((tx) => tx.get('waits', a.waitId as string));
+        if (!w) return refuse(subId, index, op, 'no-such-wait', null);
+        const t = await runIn(within)((tx) => tx.get('tasks', w.taskId as string));
+        if (!t) return refuse(subId, index, op, 'no-such-task', null);
         return viaTransition('resolve-judgment', t.rev as number, 'judgment', { waitId: a.waitId, verdict: a.verdict, until: a.until }, t.id as string);
       }
       case 'answer': {
         // The user wrote the answer; the judgment run only moves it. It counts only if the post is the user's and came after the question.
-        const check = await storage.transaction(async (tx) => {
+        const check = await runIn(within)(async (tx) => {
           const ask = await tx.get('asks', a.askId as string);
           if (!ask || ask.taskId !== a.taskId) return 'no-such-ask';
           const post = await postOf(tx, a.via as string);
@@ -1024,21 +1049,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (Date.parse(post.at) <= Date.parse(ask.createdAt as string)) return 'via-before-question';
           return null;
         });
-        if (check) return rejectJudgment(subId, index, op, check, taskId);
+        if (check) return refuse(subId, index, op, check, taskId);
         return viaTransition('answer', a.rev as number, 'user', { askId: a.askId, answer: a.answer, via: a.via, relayedBy: 'judgment', runId }, a.taskId as string);
       }
       case 'note': {
-        const r = await storage.transaction(async (tx) => {
+        const r = await runIn(within)(async (tx) => {
           if (!(await tx.get('tasks', a.taskId as string))) return 'no-such-task';
           await tx.append('thread', { v: ROW_V, taskId: a.taskId, at: stamp(mkEnv(tx)), by: 'judgment', kind: 'note', text: a.text, runId, ref: null });
           return null;
         });
-        if (r) return rejectJudgment(subId, index, op, r, taskId);
+        if (r) return refuse(subId, index, op, r, taskId);
         return remember1(subId, { index, op, ok: true, taskId: taskId as string });
       }
       case 'route':
       case 'drop': {
-        const out = await storage.transaction(async (tx): Promise<{ reason?: string; taskId?: string }> => {
+        const out = await runIn(within)(async (tx): Promise<{ reason?: string; taskId?: string }> => {
           const env = mkEnv(tx);
           const row = await tx.get('inbox', stripPrefix(a.inboxId as string, 'inbox:'));
           if (!row) return { reason: 'no-such-post' };
@@ -1060,11 +1085,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           await tx.append('events', { v: ROW_V, type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
           return {};
         });
-        if (out.reason) return rejectJudgment(subId, index, op, out.reason, taskId);
+        if (out.reason) return refuse(subId, index, op, out.reason, taskId);
         return remember1(subId, { index, op, ok: true, ...(out.taskId ? { taskId: out.taskId } : {}) });
       }
       case 'create': {
-        const out = await storage.transaction(async (tx): Promise<{ reason?: string; id?: string }> => {
+        const out = await runIn(within)(async (tx): Promise<{ reason?: string; id?: string }> => {
           const env = mkEnv(tx);
           const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return { id: (prev as { id: string }).id };
@@ -1139,11 +1164,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           await remember(tx, subId, made, stamp(env));
           return { id: made.id };
         });
-        if (out.reason) return rejectJudgment(subId, index, op, out.reason, null);
+        if (out.reason) return refuse(subId, index, op, out.reason, null);
         return remember1(subId, { index, op, ok: true, taskId: out.id as string });
       }
       case 'clarify': {
-        const out = await storage.transaction(async (tx): Promise<{ reason?: string }> => {
+        const out = await runIn(within)(async (tx): Promise<{ reason?: string }> => {
           const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return {};
           const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
@@ -1161,14 +1186,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           await remember(tx, subId, { ok: true }, at);
           return {};
         });
-        if (out.reason) return rejectJudgment(subId, index, op, out.reason, null);
+        if (out.reason) return refuse(subId, index, op, out.reason, null);
         return remember1(subId, { index, op, ok: true });
       }
       case 'assign':
         // The tracker connection arrives with M5. Until then a judgment run cannot assign.
-        return rejectJudgment(subId, index, op, 'assign-needs-tracker', null);
+        return refuse(subId, index, op, 'assign-needs-tracker', null);
       default:
-        return rejectJudgment(subId, index, op, 'op-not-requestable', null);
+        return refuse(subId, index, op, 'op-not-requestable', null);
     }
   }
 
@@ -1638,6 +1663,69 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const results: JResult[] = [];
       for (const [i, raw] of req.actions.entries()) results.push(await judgmentAction(req.runId, req.commandId, i, raw as { op: string } & Rec));
       return { results } as never;
+    },
+
+    async settleJudgment(req) {
+      const settle = (broken: string | null) =>
+        storage.transaction(async (tx) => {
+          const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
+          if (prev) return prev;
+          const at = stamp(mkEnv(tx));
+          const { end, read, site } = req;
+          const before = await judgmentMark(tx, req.key);
+          let mark = before;
+          const same = read === null || (await judgmentState(tx, read))?.task.rev === read.rev;
+          const results: JResult[] = [];
+          if (same && end.kind === 'reply') {
+            for (const [i, given] of end.actions.entries()) {
+              const raw = given as { op: string } & Rec;
+              const flaw = !end.allowed.includes(raw.op) ? 'op-not-allowed' : broken ?? (raw.taskId !== undefined && read !== null && raw.taskId !== read.taskId ? 'task-not-read' : read === null && TASK_OPS.includes(raw.op) ? 'task-not-read' : null);
+              // The revision was compared once, above; inside this transaction only the reply itself moves it, so an action takes the current one. The number in the reply decides nothing.
+              const rev = read === null ? undefined : (await tx.get('tasks', read.taskId))?.rev;
+              results.push(flaw !== null ? await rejectJudgment(`${req.commandId}:${i}`, i, raw.op, flaw, read?.taskId ?? null, tx) : await judgmentAction(null, req.commandId, i, { ...raw, ...(rev !== undefined ? { rev } : {}) }, tx, read));
+            }
+          }
+          const refused = results.filter((x) => !x.ok).length;
+          const outcome = !same ? 'task-changed' : end.kind === 'failed' ? 'failed' : refused === 0 ? 'applied' : refused === results.length ? 'refused' : 'partial';
+          // An empty reply is a decision of J2 (nothing to do). At the other sites it leaves the entry as it was, so it counts like a refused one.
+          const charge = outcome === 'refused' || (outcome === 'applied' && results.length === 0 && site !== 'thread') ? 'attempts' : same && end.kind === 'failed' ? end.charge : null;
+          const trace = (kind: 'decision' | 'action' | 'failure', reason: string, out: string, inputs: Rec = {}) =>
+            outbox.record(tx, { component: 'ledger', kind, name: 'ledger.judgment.settled', actor: 'judgment', taskId: read?.taskId ?? null, commandId: req.commandId, correlationId: `wake:${req.key}`, reason, inputs: { site, key: req.key, ...inputs }, outcome: out });
+          const about = { tries: req.tries, actions: results.length, rejected: refused, ...(end.kind === 'failed' ? { detail: end.detail } : {}) };
+          if (outcome === 'task-changed') await trace('decision', outcome, outcome, about);
+          else if (end.kind === 'failed') await trace('failure', end.reason, outcome, about);
+          else await trace('action', end.summary.slice(0, 200), outcome, about);
+          if (charge !== null) {
+            mark = { ...mark, [charge]: mark[charge] + 1 };
+            if (mark.state === 'open' && (mark.attempts >= req.limits.attempts || mark.runFailures >= req.limits.runFailures)) {
+              mark = { ...mark, state: 'given-up' };
+              await trace('failure', 'attempts-used', 'given-up', { attempts: mark.attempts, runFailures: mark.runFailures });
+            }
+          } else if ((outcome === 'applied' || outcome === 'partial') && (site === 'thread' || site === 'wait')) mark = { ...mark, state: 'done' };
+          if (mark !== before) await putJudgmentMark(tx, mark, at);
+          const result = { outcome, results, mark };
+          await remember(tx, req.commandId, result, at);
+          return result;
+        });
+      try {
+        return (await settle(null)) as never;
+      } catch (e) {
+        // A broken invariant rolled everything back: the reply as a whole is refused, judged again on the state stored now.
+        if (e instanceof InvariantError) return (await settle(`invariant:${e.ids.join(',')}`)) as never;
+        throw e;
+      }
+    },
+
+    async reopenJudgment(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
+        if (prev) return prev as never;
+        const mark = { key: req.key, state: 'open' as const, attempts: 0, runFailures: 0 };
+        const at = stamp(mkEnv(tx));
+        await putJudgmentMark(tx, mark, at);
+        await remember(tx, req.commandId, mark, at);
+        return mark as never;
+      });
     },
 
     async addThread(req) {
@@ -2300,6 +2388,25 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       ];
     },
 
+    async judgmentMarks({ keys }) {
+      return storage.transaction(async (tx) => {
+        const out: JudgmentMark[] = [];
+        for (const key of keys) out.push(await judgmentMark(tx, key));
+        return out;
+      });
+    },
+
+    async claimJudgment({ key, taskId, waitId, threadLimit }) {
+      return storage.transaction(async (tx) => {
+        if ((await judgmentMark(tx, key)).state !== 'open') return { ok: false, reason: 'settled' } as never;
+        const now = await judgmentState(tx, { taskId, waitId });
+        if (!now) return { ok: false, reason: 'task-changed' } as never;
+        const asks = await tx.find('asks', { where: { taskId, status: 'open', kind: { in: QUESTION_ASK_KINDS } }, orderBy: [{ field: 'createdAt' }], limit: 50 });
+        const thread = await tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: threadLimit });
+        return { ok: true, read: { taskId, rev: now.task.rev, ...(waitId !== undefined ? { waitId } : {}) }, task: now.task, wait: now.wait, asks: asks.map(askView), thread: thread.reverse().filter(readable).map(external) } as never;
+      });
+    },
+
     async get({ id }) {
       const row = await storage.transaction((tx) => tx.get('tasks', id));
       return row ? view(row) : null;
@@ -2518,10 +2625,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const picks = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true].filter(Boolean).length;
       if (picks > 1 || (picks === 0 && req.text === undefined) || (req.values !== undefined && req.text !== undefined)) return rej('answer-shape') as never;
       const said = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : null;
+      if (picks === 0 && said === null) return rej('answer-empty') as never;
+      // The words, and the option they came with, are part of the command's identity: the same command id with other words or another option (two tabs) is another command, so it meets a question that is closed and is never told that its words were sent.
+      const commandId = [req.commandId, ...(req.text === undefined ? [] : [createHash('sha256').update(JSON.stringify([req.choice ?? null, req.acceptRecommended === true, req.text])).digest('hex').slice(0, 16)])].join(':');
       // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
-      const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, req.commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
+      const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
       if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
       const ask = await storage.transaction((tx) => tx.get('asks', id));
+      // Another answer can close the question between this read and the write: the caller is told that, not how the write noticed it.
+      const stillOpen = async (): Promise<boolean> => (await storage.transaction((tx) => tx.get('asks', id)))?.status === 'open';
       if (!ask) return rej('no-such-item') as never;
       if (ask.status !== 'open') return rej('not-open') as never;
       // AI4: the owner and a coordinator may answer any item; another caller only an item that is addressed to it.
@@ -2534,8 +2646,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // The words of an owner are never dropped: a specification question takes values, a choice or words alone, not a choice with words (nowhere to keep them).
         if (said !== null && (req.choice !== undefined || req.acceptRecommended === true)) return rej('answer-shape') as never;
         const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
-        const r = (await handlers.answerSpecGap({ commandId: req.commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
-        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered' } : rej(r.reason ?? 'refused')) as never;
+        const r = (await handlers.answerSpecGap({ commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
+        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered' } : rej(await stillOpen() ? (r.reason ?? 'refused') : 'not-open')) as never;
       }
       if (ask.taskId === null || ask.taskId === undefined) return rej('item-not-answerable') as never;
       if (req.values !== undefined) return rej('answer-shape') as never;
@@ -2551,8 +2663,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       } else answer = { text: req.text };
       const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
       if (!task) return rej('no-such-task') as never;
-      const r = await transitionCore({ commandId: req.commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
-      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered' } : rej(r.reason, r.state ?? null, r.rev ?? null)) as never;
+      const r = await transitionCore({ commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
+      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered' } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
     },
 
     async openNotice(req) {

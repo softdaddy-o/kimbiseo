@@ -1,6 +1,6 @@
 import { JudgmentRunResult, Spec, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
-import type { ContractClient, Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import type { ContractClient, Guards, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { estimateTokens } from './persona.js';
 
 // ---- Asking a judgment engine at a site and checking what comes back (core-extensions 4.17.3) -----------------------
@@ -70,10 +70,12 @@ export interface SiteFacts {
   openAskIds?: string[];
   /** The ids of the open judgment waits the code gave (wait site J3). A `resolve-judgment` may name only one of them, once. */
   openWaitIds?: string[];
+  /** The wait holds the owner's answer in own words (wait site J3): only then may the run hold or close the task. */
+  ownerWords?: boolean;
   /** The ids of the milestones of the projects (J1 `create` may name one). */
   milestones?: string[];
   /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
-  specOwners?: Array<{ ownerKind: 'task' | 'milestone'; ownerId: string; specRev: number; splitRequested: boolean }>;
+  specOwners?: Array<{ ownerKind: 'task' | 'milestone'; ownerId: string; specRev: number; splitRequested: boolean; ownerWords?: boolean }>;
 }
 
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
@@ -118,9 +120,6 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
     };
     const need = (...keys: string[]): void => {
       for (const k of keys) if (!text(a[k])) bad(`${k} is required`);
-    };
-    const rev = (): void => {
-      if (!Number.isInteger(a.rev)) bad('rev must be an integer');
     };
     switch (a.op) {
       case 'create':
@@ -184,7 +183,6 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         break;
       case 'answer':
         task('taskId');
-        rev();
         if (!text(a.askId) || !(facts.openAskIds ?? []).includes(a.askId)) bad('askId must be one of the open question ids');
         if (typeof a.answer !== 'object' || a.answer === null || Array.isArray(a.answer)) bad('answer must be an object');
         entry('via');
@@ -206,18 +204,23 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
       case 'demote':
       case 'hold':
         task('taskId');
-        rev();
         need('reason');
         break;
       case 'close':
         task('taskId');
-        rev();
         need('evidence');
         break;
       default:
         bad('site not supported here');
     }
   });
+  if (site === 'wait') {
+    const stops = actions.filter((a) => a.op === 'hold' || a.op === 'close').length;
+    if (stops > 0 && facts.ownerWords !== true) problems.push('hold and close are only for a wait that holds the words of the owner');
+    else if (stops > 0 && actions.length > 1) problems.push('give exactly one action');
+  }
+  // The owner answered in own words: an empty reply would leave the answer unread.
+  if (site === 'spec' && (facts.specOwners ?? []).some((o) => o.ownerWords) && actions.length === 0) problems.push('the owner answered in own words: a draft is required');
   return problems;
 }
 
@@ -317,37 +320,21 @@ export async function runJudgment(deps: RunJudgmentDeps, input: JudgmentInput, f
   return { ok: false, reason: 'invalid-reply', detail: lastProblem, tries: maxTries };
 }
 
-export interface ApplySiteRequest {
+export interface SettleSiteRequest {
   commandId: string;
+  /** The key of the entry (`inbox:<id>`, `thread:<seq>`, `wait:<waitId>:<queueSeq>`, `spec:...`). */
+  key: string;
   site: 'inbox' | 'thread' | 'wait' | 'spec';
-  runId?: string | null;
-  actions: Array<Record<string, unknown> & { op: string }>;
-}
-
-export interface SiteActionResult {
-  index: number;
-  op: string;
-  ok: boolean;
-  reason?: string;
-  taskId?: string;
-  [key: string]: unknown;
+  read?: JudgmentRead | null;
+  tries?: number;
+  limits: { attempts: number; runFailures: number };
+  end: { kind: 'reply'; summary?: string; actions: Array<Record<string, unknown> & { op: string }> } | { kind: 'failed'; reason: string; detail?: string; charge: JudgmentCharge | null };
 }
 
 /**
- * The one place where a judgment answer reaches the ledger. The site policy is checked here and only here: an action whose op is not in
- * the set of the site is not sent and is reported as `op-not-allowed`; the others go to `ledger.applyJudgment`, which checks the data
- * (fields, ids, the state transition, repeats). The results come back in the order of the actions.
+ * The one place where the end of a judgment run reaches the ledger. The site policy is given here and only here: the ledger refuses an op outside `allowed` as `op-not-allowed`.
+ * Everything else (did the task change, what applies, what the entry is charged, is it handled, the trace) is decided and written by `ledger.settleJudgment` in one transaction.
  */
-export async function applySiteActions(ledger: Pick<ContractClient<typeof ledgerContract>, 'applyJudgment'>, req: ApplySiteRequest): Promise<SiteActionResult[]> {
-  const allowed = judgmentSiteOps(req.site);
-  const sent = req.actions.map((a, index) => ({ a, index })).filter((x) => allowed.includes(x.a.op));
-  const results: SiteActionResult[] = req.actions.map((a, index) => ({ index, op: a.op, ok: false, reason: 'op-not-allowed' }));
-  if (sent.length > 0) {
-    const res = await ledger.applyJudgment({ commandId: req.commandId, site: req.site, runId: req.runId ?? null, actions: sent.map((x) => x.a) as never });
-    res.results.forEach((r, k) => {
-      const index = sent[k]!.index;
-      results[index] = { ...(r as SiteActionResult), index };
-    });
-  }
-  return results;
+export function settleSite(ledger: Pick<ContractClient<typeof ledgerContract>, 'settleJudgment'>, { end, ...req }: SettleSiteRequest) {
+  return ledger.settleJudgment({ ...req, end: end.kind === 'reply' ? { ...end, allowed: [...judgmentSiteOps(req.site)] } : end } as never);
 }

@@ -54,7 +54,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
  * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
  * text of the key. A text the person or a run supplied is not one of these and is stored as given.
  */
-export type StepKey = 'result-report-weak' | 'abilities-changed' | 'task-no-capable-profile' | 'capability-handed-back' | 'task-unplaced' | 'result-accepted-continue' | 'body-changed' | 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'assignees-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'unit-not-registered' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded' | 'repair-held-for-owner' | 'audit-finding' | 'wait-still-open';
+export type StepKey = 'answered-in-words' | 'reading-words' | 'words-unsettled' | 'result-report-weak' | 'abilities-changed' | 'task-no-capable-profile' | 'capability-handed-back' | 'task-unplaced' | 'result-accepted-continue' | 'body-changed' | 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'assignees-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'unit-not-registered' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded' | 'repair-held-for-owner' | 'audit-finding' | 'wait-still-open';
 export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
   const why = facts.reason ? `: ${facts.reason}` : '';
   switch (key) {
@@ -81,7 +81,13 @@ export function stepText(key: StepKey, facts: { subject?: string; answer?: strin
     case 'progress-question-withdrawn':
       return 'A question to accept a progress result was withdrawn: the task is not finished, so it goes on with the summary as its next step. Nobody needs to answer.';
     case 'answer-on-file':
-      return `Answer on file for "${facts.subject ?? ''}": ${facts.answer ?? ''}`.slice(0, 500);
+      return `Answer on file for "${facts.subject ?? ''}": ${facts.answer ?? ''}`;
+    case 'words-unsettled':
+      return 'The answer in own words did not settle the question, so it is asked again.';
+    case 'reading-words':
+      return `Reading the owner's words: "${(facts.answer ?? '').replace(/\s+/g, ' ').slice(0, 120)}"`;
+    case 'answered-in-words':
+      return `The owner answered this question in own words, not with an option. Question: ${facts.subject ?? ''}\nThe owner's words: ${facts.answer ?? ''}`;
     case 'result-not-accepted':
       return 'The result was not accepted. Do it again.';
     case 'policy-answered':

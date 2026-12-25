@@ -27,7 +27,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
+async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
@@ -41,7 +41,7 @@ async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; da
   const make = () =>
     createDispatcher({
       storage: storage.namespace('dispatcher'),
-      ledger: c,
+      ledger: o.beforeApply ? new Proxy(c, { get: (target, name) => (name === 'settleJudgment' ? async (req: never) => (await o.beforeApply!(), target.settleJudgment(req)) : (target as never)[name]) }) : c,
       sessions: sessions as never,
       tokens: (o.tokens ?? {}) as never,
       providers: () => (o.providers ?? []) as never,
@@ -58,7 +58,7 @@ async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; da
     await dispatcher.tick();
     await dispatcher.judgmentIdle();
   };
-  const events = async () => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })) as unknown as Array<{ name: string; reason?: string; outcome?: string }>;
+  const events = async () => [...(await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })), ...(await c.traceOutbox({ afterSeq: 0, limit: 1000 }))] as unknown as Array<{ name: string; reason?: string; outcome?: string }>;
   return { clock, c, d, make, round, events, advance };
 }
 
@@ -93,7 +93,7 @@ describe('judgment batch: wake on a new inbox entry', () => {
     const post = await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'hmm' });
     await w.round();
     expect((await w.c.inbox({ status: 'new' })).map((p) => p.id)).toEqual([post.id]);
-    expect((await w.events()).some((e) => e.name === 'dispatcher.judgment.failed')).toBe(true);
+    expect((await w.events()).some((e) => e.name === 'ledger.judgment.settled' && e.outcome === 'failed')).toBe(true);
     expect(calls.length).toBeGreaterThanOrEqual(1);
   });
 });
@@ -340,8 +340,7 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
   const task = async (w: Awaited<ReturnType<typeof world>>) => ((await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string }).id;
 
   it('J2: a reply of which every action is refused by the ledger keeps the comment: it is asked again after the wait, 3 times in all, then it is passed over', async () => {
-    let askId = 'x';
-    const { engine, calls } = engineOf((i) => ({ actions: [{ op: 'answer', taskId: i.bundle.entries[0]!.taskId!, rev: 999, askId, answer: { choice: 'a' }, via: i.bundle.entries[0]!.id }] }));
+    const { engine, calls } = engineOf((i) => ({ actions: [{ op: 'close', taskId: i.bundle.entries[0]!.taskId!, evidence: 'x' }] }));
     const w = await world({ engine });
     const taskId = await task(w);
     await w.round(); // starts the batch
@@ -350,7 +349,6 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     await w.c.transition({ commandId: 's1', taskId, event: 'run-start', rev: t0!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
     const t1 = await w.c.get({ id: taskId });
     await w.c.transition({ commandId: 's2', taskId, event: 'run-end:ask', rev: t1!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which', question: 'Which way?', options: ['a', 'b'] } } });
-    askId = (await w.c.asks({ taskId, status: 'open' }))[0]!.id;
     w.advance(1000);
     await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'yes' } as never);
     for (let n = 0; n < 8; n++) {
@@ -360,6 +358,101 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     expect(calls).toHaveLength(3);
     expect((await w.c.asks({ taskId }))[0]).toMatchObject({ status: 'open' });
     expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(1);
+  });
+
+  it('J2: the task changes just before the ledger refuses the reply for another reason: no attempt is charged and the comment is read again', async () => {
+    let taskId = '';
+    let askId = '';
+    let calls = 0;
+    const engine: JudgmentEngine = {
+      capabilities: { llm: false },
+      async prepare(i) {
+        calls++;
+        return { kind: 'result', result: { summary: 's', actions: calls === 1 ? [{ op: 'answer', taskId, askId, answer: { choice: 'a' }, via: i.bundle.entries[0]!.id }] : [] } };
+      },
+    };
+    const w = await world({
+      engine,
+      maxAttempts: 1,
+      beforeApply: async () => void expect(await w.c.transition({ commandId: 'h', taskId, event: 'hold', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'user', evidence: { reason: 'later' } })).toMatchObject({ ok: true }),
+    });
+    taskId = await task(w);
+    await w.round(); // starts the batch
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'before the question' } as never);
+    w.advance(1000);
+    await w.c.transition({ commandId: 's1', taskId, event: 'run-start', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+    await w.c.transition({ commandId: 's2', taskId, event: 'run-end:ask', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which', question: 'Which way?', options: ['a', 'b'] } } });
+    askId = (await w.c.asks({ taskId, status: 'open' }))[0]!.id;
+    await w.round();
+    expect(calls).toBe(1);
+    expect((await w.c.asks({ taskId }))[0]).toMatchObject({ status: 'open' });
+    w.advance(31 * 60 * 1000);
+    await w.round();
+    expect(calls).toBe(2);
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
+  });
+
+  it.each([['a note alone', true], ['an empty reply', false], ['an invalid reply', null]] as const)('J2: %s about a task that changed while the run read it does not count: the comment is read again', async (_what, note) => {
+    let taskId = '';
+    let calls = 0;
+    const engine: JudgmentEngine = {
+      capabilities: { llm: false },
+      async prepare() {
+        if (++calls === 1) expect(await w.c.transition({ commandId: 's1', taskId, event: 'hold', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'user', evidence: { reason: 'later' } })).toMatchObject({ ok: true });
+        return { kind: 'result', result: { summary: 's', actions: note ? [{ op: 'note', taskId, text: 'read it' }] : note === null && calls < 3 ? [{ op: 'note', taskId: 'nope', text: 'x' }] : [] } };
+      },
+    };
+    const w = await world({ engine, maxAttempts: 1 });
+    taskId = await task(w);
+    await w.round(); // starts the batch
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'hm' } as never);
+    for (let n = 0; n < 3; n++) {
+      await w.round();
+      expect((await w.c.thread({ taskId, limit: 50 })).filter((e) => e.text === 'read it')).toHaveLength(note && n > 0 ? 1 : 0);
+      w.advance(31 * 60 * 1000);
+    }
+    expect(calls).toBe(note === null ? 3 : 2); // an invalid reply is tried twice in one judgment
+  });
+
+  it('J2: the owner answers while the run reads the task: the action of the run is refused, also with a revision that matches by luck, no attempt is used, and the next run reads the task again', async () => {
+    let taskId = '';
+    let during: (() => Promise<number>) | null = null;
+    const seen: Array<{ state: string }> = [];
+    const engine: JudgmentEngine = {
+      capabilities: { llm: false },
+      async prepare(i) {
+        seen.push((i.bundle.context as { task: { state: string } }).task);
+        const change = during;
+        during = null;
+        const rev = change ? await change() : 0; // the reply names the revision after the change, which nobody gave it; the second reply a wrong one
+        return { kind: 'result', result: { summary: 's', actions: [{ op: 'note', taskId, text: 'read it' }, { op: 'hold', taskId, rev, reason: 'stop' }] } };
+      },
+    };
+    const w = await world({ engine });
+    taskId = await task(w);
+    await w.round(); // starts the batch
+    w.advance(1000);
+    await w.c.transition({ commandId: 's1', taskId, event: 'run-start', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+    await w.c.transition({ commandId: 's2', taskId, event: 'run-end:ask', rev: (await w.c.get({ id: taskId }))!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which', question: 'Which way?', options: ['a', 'b'] } } });
+    const askId = (await w.c.asks({ taskId, status: 'open' }))[0]!.id;
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'hm' } as never);
+    during = async () => {
+      expect(await w.c.answerTodo({ commandId: 'own', itemId: `ask:${askId}`, actor: 'user', choice: 'a' })).toMatchObject({ ok: true });
+      return (await w.c.get({ id: taskId }))!.rev;
+    };
+    await w.round();
+    expect((await w.c.get({ id: taskId }))!.state).toBe('ready');
+    const notes = async () => (await w.c.thread({ taskId, limit: 50 })).filter((e) => e.text === 'read it').length;
+    expect(await notes()).toBe(0); // nothing of the reply is applied
+    expect((await w.events()).filter((e) => e.name === 'ledger.judgment.settled' && e.reason === 'task-changed')).toHaveLength(1);
+    w.advance(31 * 60 * 1000);
+    await w.round();
+    expect(seen.map((x) => x.state)).toEqual(['running', 'ready']);
+    expect((await w.c.get({ id: taskId }))!.state).toBe('held'); // the wrong number of the second reply decides nothing either
+    expect(await notes()).toBe(1);
   });
 
   it('J2: an empty reply is a decision (nothing to do): the comment is handled once', async () => {

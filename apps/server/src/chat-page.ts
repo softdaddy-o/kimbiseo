@@ -141,9 +141,11 @@ ${reportSlots.toString()}
     }
 
     /** The answer a pressed option or typed words stand for (as in the command line). */
-    function answerFor(ask, typed, reason) {
+    function answerFor(ask, typed, reason, own) {
       var text = String(typed).trim();
       if (text === '') return { ok: false, reason: 'an answer is empty' };
+      // The owner's own words are the answer as typed; they are never read as an option.
+      if (own) return { ok: true, answer: { text: String(typed) } };
       if (ask.options.length === 0) return { ok: true, answer: { text: text } };
       var n = /^\\d+$/.test(text) ? Number(text) : 0;
       var choice = n >= 1 && n <= ask.options.length ? ask.options[n - 1] : ask.options.filter(function (o) { return o.toLowerCase() === text.toLowerCase(); })[0];
@@ -155,15 +157,15 @@ ${reportSlots.toString()}
     }
 
     /** One V14 answer. The command id is the question (the same as the command line), so a second press or the same answer from the terminal writes nothing. */
-    async function answer(ask, typed, reason) {
-      var a = answerFor(ask, typed, reason);
+    async function answer(ask, typed, reason, own) {
+      var a = answerFor(ask, typed, reason, own);
       if (!a.ok) return a.reason;
       if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
       var task = await call('get', { id: ask.taskId });
       if (!task) return 'no such task ' + ref(ask.taskId);
       var r = await call('transition', { commandId: 'chat-answer:' + ask.id, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
       if (!r.ok) return 'the answer was refused: ' + r.reason;
-      var stored = (await call('asks', { taskId: ask.taskId, limit: 200 })).filter(function (x) { return x.id === ask.id; })[0];
+      var stored = (await call('asks', { taskId: ask.taskId, limit: 1000 })).filter(function (x) { return x.id === ask.id; })[0];
       if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
       return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state;
     }
@@ -334,9 +336,9 @@ ${reportSlots.toString()}
       }
       var actions = el('div', 'actions');
       var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
-      var press = function (typed, reason) {
+      var press = function (typed, reason, own) {
         lock();
-        core.answer(ask, typed, reason).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
+        core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
       if (review) {
         var ok = el('button', 'primary', T('Finish as is')); ok.type = 'button';
@@ -366,10 +368,16 @@ ${reportSlots.toString()}
           actions.appendChild(b);
         });
         card.appendChild(actions);
+        var od = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
+        var own = el('textarea'); own.value = od.text; own.placeholder = T('Write your own answer'); own.setAttribute('aria-label', T('Your own answer'));
+        var sendOwn = el('button', '', T('Send my own answer')); sendOwn.type = 'button'; sendOwn.disabled = own.value.trim() === '';
+        own.addEventListener('input', function () { od.text = own.value; sendOwn.disabled = own.value.trim() === ''; });
+        sendOwn.addEventListener('click', function () { press(own.value, undefined, true); });
+        card.appendChild(own); card.appendChild(sendOwn);
       } else {
         var input = el('input'); input.type = 'text'; input.placeholder = T('Answer'); input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
         var go = el('button', 'primary', T('Reply')); go.type = 'button';
-        go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value); });
+        go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value, undefined, true); });
         actions.appendChild(input); actions.appendChild(go);
         card.appendChild(actions);
       }

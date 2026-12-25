@@ -269,6 +269,8 @@ export const ledgerSchema: CollectionSchema[] = [
     },
     indexes: [['taskId']],
   },
+  /** The one home of the attempt counts and the handled mark of judgment entries (id = the key of the entry). An added collection: the schema version does not change, a program that does not know it leaves it alone. */
+  { name: 'judgments', fields: { state: { type: 'string', enum: ['open', 'done', 'given-up'] }, attempts: { type: 'int' }, runFailures: { type: 'int' }, updatedAt: { type: 'timestamp' } } },
   { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' } } },
   traceOutboxSchema,
 ];
@@ -390,6 +392,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V14:approve', rule: 'V14', event: 'answer', from: ['running'], to: ['done'], summary: 'result_review approved' },
   { id: 'V14:continue', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'result_review accepted and continued: the owner words are the next step of the task' },
   { id: 'V14:changes', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'result_review answered with changes: the next step is work again' },
+  { id: 'V14:words', rule: 'V14', event: 'answer', from: ['running'], to: ['waiting'], summary: 'escalated or conflict question answered in words alone: a judgment wait that holds the question and the words, queued at once' },
   { id: 'V14:keep-waiting', rule: 'V14', event: 'answer', from: ['running'], to: ['waiting'], summary: 'escalated question answered keep-waiting: a new wait' },
   { id: 'V14:proceed', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'escalated question answered proceed, or keep-waiting could not be rebuilt' },
   { id: 'V14:hold', rule: 'V14', event: 'answer', from: ['running'], to: ['held'], summary: 'escalated question answered hold' },
@@ -524,7 +527,8 @@ const taskOn = z.object({ mode: z.enum(['all', 'any']) }).strict();
 const leaseOn = z.object({ leaseIds: z.array(z.string().min(1)).min(1) }).strict();
 const fileOn = z.object({ path: z.string().min(1), after: iso }).strict();
 const externalOn = z.object({ source: z.string().min(1), key: z.string().min(1) }).strict();
-const judgmentOn = z.object({ question: z.string().min(1) }).strict();
+/** `askId`: the owner answered this question in own words (V14:words); the judgment run reads them and an `escalate` asks that question again. */
+const judgmentOn = z.object({ question: z.string().min(1), askId: z.string().min(1).optional() }).strict();
 /** The VCS fact a task waits on (vcs-conflicts.md 4.1): where to ask and what is held. */
 export const VcsWaitOn = z.object({ machine: z.string().nullable(), project: z.string().nullable(), plugin: z.string().min(1), conflicts: z.array(StoredConflictSchema).min(1) }).strict();
 

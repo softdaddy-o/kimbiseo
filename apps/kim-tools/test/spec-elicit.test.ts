@@ -71,8 +71,8 @@ const full = {
 };
 const other = { id: 'x-other', when: { kind: 'other' }, action: 'skip-record', reversible: true };
 
-async function withMilestone(engine: JudgmentEngine) {
-  const w = await world({ engine });
+async function withMilestone(engine: JudgmentEngine, o: Parameters<typeof world>[0] = {}) {
+  const w = await world({ ...o, engine });
   await w.c.putMilestone({ commandId: 'ms', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
   return w;
 }
@@ -124,6 +124,58 @@ describe('SP1b: a milestone draft by the spec site', () => {
     await w.round();
     expect(calls).toHaveLength(n);
     expect(await gaps(w.c)).toHaveLength(2);
+  });
+
+  it('an answer in words alone goes back to the engine once, and the new draft is asked about again', async () => {
+    const { engine, calls } = engineOf((i) => {
+      if (i.site !== 'spec') return { actions: [] };
+      const o = (i.bundle.context.specOwners as Array<{ ownerId: string; specRev: number; ownerWords: string | null }>)[0]!;
+      return { actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: o.ownerId, expectSpecRev: o.specRev, spec: o.ownerWords === null ? full : { ...full, goal: o.ownerWords } }] };
+    });
+    const w = await withMilestone(engine);
+    await w.round();
+    expect(await w.c.answerTodo({ commandId: 'w1', itemId: `ask:${(await gaps(w.c))[0]!.id}`, actor: 'user', text: 'retry twice, then stop' })).toMatchObject({ ok: true, outcome: 'words' });
+    await w.round();
+    await w.round();
+    expect(calls).toHaveLength(2);
+    const open = (await gaps(w.c)).filter((a) => a.status === 'open');
+    expect(open).toHaveLength(1);
+    expect((await w.c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ specState: 'draft', spec: { goal: 'retry twice, then stop' } });
+  });
+
+  it('words are read again a day after an outage in which every started run failed', async () => {
+    let outage = false;
+    let reads = 0;
+    let owner = { ownerId: '', specRev: 0 };
+    const engine: JudgmentEngine = {
+      capabilities: { llm: true },
+      async prepare(i): Promise<JudgmentPrepared> {
+        const o = (i.bundle.context.specOwners as Array<{ ownerId: string; specRev: number }> | undefined)?.[0];
+        if (o) owner = o;
+        reads++;
+        return { kind: 'run', runSpec: { prompt: 'draft' } };
+      },
+    };
+    const view = () =>
+      ({ id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, ...(outage ? { outcome: 'error', result: { reason: 'limit' } } : { outcome: 'result', result: { text: JSON.stringify({ summary: 'ok', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: owner.ownerId, expectSpecRev: owner.specRev, spec: full }] }) } }) }) as unknown as RunView;
+    const w = await withMilestone(engine, {
+      sessions: { reserveRun: async () => ({ run: view(), created: true }), start: async () => ({ ok: true, reason: null, run: view() }), refresh: async () => ({ run: view() }) },
+      tokens: { reserve: async () => ({ allow: true, account: 'acc', reservationId: 'res', reasonCode: 'ok', retryAt: null }), record: async () => ({ ok: true, recorded: true }), release: async () => ({ ok: true }) },
+      providers: [{ id: 'fake', capabilities: { resume: false, structuredOutput: true, usageProbe: false, modelSelect: true } }],
+    });
+    await w.round();
+    w.advance(60 * 1000);
+    expect(await w.c.answerTodo({ commandId: 'w1', itemId: `ask:${(await gaps(w.c))[0]!.id}`, actor: 'user', text: 'retry twice' })).toMatchObject({ ok: true });
+    outage = true;
+    for (let n = 0; n < 40; n++) {
+      await w.round();
+      w.advance(31 * 60 * 1000);
+    }
+    expect(reads).toBeGreaterThan(8); // so many that the entry is capped
+    outage = false;
+    w.advance(24 * 60 * 60 * 1000);
+    await w.round();
+    expect((await gaps(w.c)).filter((a) => a.status === 'open')).toHaveLength(1); // drafted, and asked about again
   });
 
   it('the spec site waits behind J1: an entry is judged first', async () => {

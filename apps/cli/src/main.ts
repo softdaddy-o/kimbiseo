@@ -1863,7 +1863,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('[option]', 'the option to choose')
     .option('--value <path=value...>', 'a value of a specification question (repeat for each path)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--accept-recommended', 'choose the recommended option or accept the recommended values')
-    .option('--text <text>', 'your words: the answer of a decision or of a question without options, or the reason that goes with an option (feedback, or what to do next with the option continue); `-` reads standard input')
+    .option('--text <text>', 'your words: without an option they are the answer itself (of any question), with an option the reason that goes with an option (feedback, or what to do next with the option continue); `-` reads standard input')
     .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item)')
     .option('--json', 'print one JSON document')
     .description('answer an item that is a question')

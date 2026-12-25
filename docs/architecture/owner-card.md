@@ -26,7 +26,7 @@
 
 ## 2. The card (fields and their single source)
 
-`ownerCard(item)` returns `{ kind, rows, answerWith, missing }`. `rows` is an ordered list of `{ key, label, text | list }`; the CLI prints each row, the web draws each row.
+`ownerCard(item)` returns `{ kind, rows, answerWith, missing }`. `rows` is an ordered list of `{ key, label, text | list }`; the CLI prints each row, the web draws each row. A row of options also carries `parts`, the pieces its `list` lines are joined from, so the web can translate the word before each piece (`then`, `pros`, `cons`); `fixed` marks a text that is a sentence of the code, which the web translates too.
 
 | Key | Meaning (one line) | Single source | Required at |
 |---|---|---|---|
@@ -47,7 +47,7 @@
 
 Wording rules: `whyNow` and `waitCost` are one short sentence in the owner's language (Korean for this owner) of plain cause and effect ("B cannot start before A is done", "waiting loses nothing"), nothing beyond that: no background, no hedging. `effect` is one sentence of what happens next. The source code and the labels of the card are English; the web translates the labels through the installation string file, and the texts a session writes are data in the owner's language.
 
-`answerWith` has, per option, the exact CLI command and the web button label on one line (`A  kim decision decide <id> A   [button: A. Label]`), so the owner reads what to do and how in one line. A decision has one more line, for an answer in the owner's own words (`own words  kim decision decide <id> --text "..."   [button: Send my own answer]`). For a review: `Finish as is  kim todo answer <id> approve  [button: Finish as is]`, `Give feedback  kim todo answer <id> changes --text "..."  [button: Give feedback]` and `Accept and continue  kim todo answer <id> continue --text "..."  [button: Accept and continue]` (accepts the result, keeps the words as the thread comment and as the next step of the same task; the words are required).
+`answerWith` has, per option, the exact CLI command and the web button label on one line (`A  kim decision decide <id> A   [button: A. Label]`), so the owner reads what to do and how in one line. Every card of a question that can be answered has one more line, for an answer in the owner's own words (`own words  kim decision decide <id> --text "..."   [button: Send my own answer]`; `kim todo answer <id> --text "..."` for any other question). For a review: `Finish as is  kim todo answer <id> approve  [button: Finish as is]`, `Give feedback  kim todo answer <id> changes --text "..."  [button: Give feedback]` and `Accept and continue  kim todo answer <id> continue --text "..."  [button: Accept and continue]` (accepts the result, keeps the words as the thread comment and as the next step of the same task; the words are required).
 
 `missing` is a row of the card itself (the first row when not empty, `Missing: whyNow, undo`), so a weak card is visible at a glance, in the CLI and the web alike.
 

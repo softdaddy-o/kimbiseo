@@ -50,13 +50,16 @@ describe('the review card (the shape of the review of #2206)', () => {
     expect(row('evidence')?.list).toEqual(['independent review: PASS-WITH-NOTES', 'CL 76837']);
     expect(row('whyNow')?.text).toBe('task #2206 is ready for your OK since 2026-12-21 14:26');
     expect(row('waitCost')?.text).toBe('#2210 wait for this task');
-    expect(row('options')?.list).toEqual(['approve. Finish as is  then: The task becomes done.', 'changes. Give feedback  then: The task becomes ready to run.', 'continue. Accept and continue  then: The task becomes ready to run.']);
+    expect(row('options')?.list).toEqual(['approve. Finish as is | then: The task becomes done.', 'changes. Give feedback | then: The task becomes ready to run.', 'continue. Accept and continue | then: The task becomes ready to run.']);
     expect(row('recommend')?.text).toBe('approve: the worker submitted the result as finished');
     expect(card.answerWith).toEqual([
       'approve  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 approve   [button: Finish as is]',
       'changes  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 changes --text "..."   [button: Give feedback]',
       'continue  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 continue --text "..."   [button: Accept and continue]',
+      'own words  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 --text "..."   [button: Send my own answer]',
     ]);
+    // The page translates the word before a part, so the part is there by itself too; the line is made from it.
+    expect(row('options')?.parts?.[0]).toEqual({ head: 'approve. Finish as is', notes: [{ word: 'then', text: 'The task becomes done.' }] });
   });
   it('names code that is not on the base branch, and a rejected landing with its reasons', () => {
     const card = ownerCardOfReview(reviewItem, reviewAsk, 'Done.', undefined, optionTexts, [
@@ -80,7 +83,7 @@ describe('the review card (the shape of the review of #2206)', () => {
   it('a result that could not be read shows Missing: result and still lists the answers', () => {
     const card = ownerCardOfReview(reviewItem, reviewAsk, null);
     expect(card.missing).toEqual(['result']);
-    expect(card.answerWith).toHaveLength(3);
+    expect(card.answerWith).toHaveLength(4);
     // without the workflow words the options are still listed by their ids
     expect(card.rows.find((r) => r.key === 'options')?.list).toEqual(['approve', 'changes', 'continue']);
   });
@@ -114,7 +117,8 @@ describe('the spec gap card (the shape of the question on the market research mi
   it('an item with no proposed value must be answered, and no accept-everything line is offered', () => {
     const card = ownerCardOfSpecGap({ id: 'ask:x', title: 'M', since: ask.createdAt }, { ...ask, items: [{ path: 'goal', reason: 'missing' }] });
     expect(card.rows.find((r) => r.key === 'item:goal')?.list).toEqual(['missing', 'no proposed value: give one', 'give: --value goal=<value>']);
-    expect(card.answerWith).toHaveLength(1);
+    expect(card.answerWith).toHaveLength(2);
+    expect(card.answerWith[1]).toBe('own words  kim todo answer ask:x --text "..."   [button: Send my own answer]');
   });
   it('a question that carries no items shows Missing: items', () => {
     expect(ownerCardOfSpecGap({ id: 'ask:x', title: 'M', since: ask.createdAt }, { ...ask, items: null }).missing).toEqual(['items']);
@@ -126,7 +130,9 @@ describe('ownerCardOfItem and the printer', () => {
     const base = { id: 'ask:a1', taskId: '5', title: 'A task', since: '2030-01-02T03:04:05.000Z' };
     expect(ownerCardOfItem({ ...base, origin: { source: 'task', taskId: '5', state: 'ready' } })).toBeNull();
     const act = ownerCardOfItem({ ...base, origin: { source: 'ask', askId: 'a1', askKind: 'user_action', question: 'Plug in the cable', options: ['done'] } });
-    expect(act).toMatchObject({ kind: 'act', answerWith: ['done  kim todo answer ask:a1 done   [button: done]'] });
+    expect(act).toMatchObject({ kind: 'act', answerWith: ['done  kim todo answer ask:a1 done   [button: done]', 'own words  kim todo answer ask:a1 --text "..."   [button: Send my own answer]'] });
+    const notice = ownerCardOfItem({ ...base, origin: { source: 'ask', askId: 'n1', askKind: 'notice', question: 'Read this', options: [] } });
+    expect(notice!.answerWith).toEqual([]); // a notice is seen, not answered
     const change = ownerCardOfItem({ ...base, id: 'change:3401', origin: { source: 'change', ref: '3401', description: 'Fix the bake' } });
     expect(change?.rows[0]).toEqual({ key: 'what', label: 'To submit', text: '3401: Fix the bake' });
   });

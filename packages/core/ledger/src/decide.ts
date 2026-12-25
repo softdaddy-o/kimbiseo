@@ -46,7 +46,7 @@ export interface Plan {
   newNotice?: Rec;
   /** `change` registrations written with the transition (V30, V31), in the same transaction. */
   newArtifacts?: Rec[];
-  thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
+  thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null; ref?: Rec }>;
   events: Array<{ type: string; payload: Rec }>;
   extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number }; title?: { from: string; to: string } };
   /** Fields to add to the evidence stored with the transition (for example both artifacts of an approved review). */
@@ -167,8 +167,8 @@ export async function buildWait(env: Env, task: TaskView, spec: WaitSpec, rev: n
 }
 
 /** The wait a task gets when no retry is left (V11). */
-async function judgmentWait(env: Env, task: TaskView, rev: number, question: string): Promise<Rec> {
-  const b = await buildWait(env, task, { kind: 'judgment', on: { question }, until: iso(env.now), label: question, onExpire: 'judgment' }, rev);
+async function judgmentWait(env: Env, task: TaskView, rev: number, question: string, words?: { askId: string; label: string }): Promise<Rec> {
+  const b = await buildWait(env, task, { kind: 'judgment', on: { question, ...(words ? { askId: words.askId } : {}) }, until: iso(env.now), label: words?.label ?? question, onExpire: 'judgment' }, rev);
   if (!b.ok) throw new Error(`judgment wait could not be built: ${b.reason}`);
   return b.row;
 }
@@ -278,6 +278,8 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
     const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
     return plan('V16', 'V16:wait', 'waiting', base, {
       waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
+      // The owner's words that nobody has read yet are read now, not at the next `until`.
+      ...(typeof (wait.on as Rec).askId === 'string' ? { events: [{ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } }] } : {}),
     });
   }
   if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
@@ -421,6 +423,9 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (ev.until !== undefined && ev.until !== null) return reject('hold-until-removed');
       if (task.state === 'done' || task.state === 'held') return reject('not-holdable');
       const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: null, runId: null, nextRunAt: null });
+      // The judgment run read the owner's words in this wait and they say stop: the words are used, so a later resume goes on. Any other hold leaves them to be read.
+      const read = actorClass(actor) === 'judgment' && typeof ev.waitId === 'string' ? await openWaitOf(tx, task.id) : null;
+      if (read && read.id === ev.waitId) p.waitUpdates.push({ id: read.id, patch: { resolvedAt: at, resolution: 'met' } });
       p.events.push({ type: 'task.held', payload: { reason: ev.reason as string, decider: (ev.decider as string | undefined) ?? 'owner' } });
       // A run that was active has to be stopped by its owner; the dispatcher hears it from this event (a late result then fails on rev).
       if (isRunning(task)) p.events.push({ type: 'task.run-cancel-requested', payload: { runId: task.runId } });
@@ -855,7 +860,8 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   const prior = (await tx.find('asks', { where: { taskId: task.id, subject: spec.subject as string }, orderBy: [{ field: 'createdAt', dir: 'desc' }], limit: 5 })).find((a) => a.status !== 'cancelled');
   if (prior && prior.status === 'answered') {
     // The same question key was answered already: the run does not ask again. It gets the answer as its next step (like V7).
-    const text = stepText('answer-on-file', { subject: String(spec.subject), answer: JSON.stringify(prior.answer) });
+    const given = prior.answer as Rec | null;
+    const text = stepText('answer-on-file', { subject: String(spec.subject), answer: isWordsOnly(given) ? String(given!.text) : JSON.stringify(given) });
     const p = plan('V9', 'V9:answered', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
     p.extra = { askId: prior.id as string, answer: (prior.answer as Rec) ?? {} };
     if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-answered', { subject: String(spec.subject) }), runId: task.runId });
@@ -1144,12 +1150,15 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
   return readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null }, { waitUpdates: [close] });
 }
 
-function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Plan {
-  const ask = escalationAsk(env, task, wait);
+async function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Promise<Plan> {
+  // The owner's words did not settle the question they answered: that question is asked again as it was (its options, what they do and the wait behind it), not a question about the reading of the words.
+  const source = typeof (wait.on as Rec).askId === 'string' ? await env.tx.get('asks', (wait.on as Rec).askId as string) : null;
+  const ask: Rec = source ? { ...source, id: env.ids(), status: 'open', createdAt: iso(env.now), answeredAt: null, answer: null, answeredBy: null, dueAt: null, onDue: null } : escalationAsk(env, task, wait);
   return plan('V13e', branch, 'running', { runId: null }, {
     waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(env.now), resolution: 'expired' } }],
     newAsk: ask,
     extra: { askId: ask.id as string },
+    ...(source ? { thread: [{ by: 'ledger', kind: 'system', text: stepText('words-unsettled') }] } : {}),
   });
 }
 
@@ -1161,6 +1170,7 @@ async function waitingOn(env: Env, task: TaskView, wait: WaitView): Promise<stri
     if (t && t.state !== 'done') open.push(`#${id} ${String(t.state)}`);
   }
   if (open.length > 0) return open.join(', ');
+  if (typeof (wait.on as Rec).askId === 'string') return 'a judgment run to read the owner answer'; // the words are for J3 alone; this line is read by others
   const q = (wait.on as Rec).question;
   return typeof q === 'string' ? q.slice(0, 300) : wait.kind;
 }
@@ -1218,6 +1228,9 @@ async function resolveJudgment(env: Env, task: TaskView, ev: Rec): Promise<Plan 
 // ---------------------------------------------------------------------------------------------
 // V14: the user answers
 
+/** The owner's words alone (action-items.md 3.1): `{text}` and nothing else. */
+const isWordsOnly = (a: Rec | null | undefined): boolean => typeof a?.text === 'string' && Object.keys(a).length === 1;
+
 async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise<Plan | Reject> {
   const { tx, now } = env;
   if (task.state !== 'running') return reject('not-running');
@@ -1225,6 +1238,9 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!ask) return reject('no-open-ask');
   if (ask.id !== ev.askId) return reject('ask-mismatch');
   const ans = ev.answer as Rec;
+  // Words alone (no option, no approval) are an answer of every kind of question (action-items.md 3.1); blank words are none.
+  const wordsOnly = isWordsOnly(ans);
+  if (wordsOnly && (ans.text as string).trim() === '') return reject('answer-empty');
   // AI4: who may answer is decided here, where the answer is written (see `answerRefusal`).
   if (actorClass(actor) === 'user') {
     const refused = answerRefusal(ask, actor);
@@ -1240,7 +1256,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   // The words of an answer are the owner's own: they go to the task thread as a comment, whatever the branch, so the task page shows them. The ask row and the next step keep them too, but no page reads those.
   const said = typeof ans.text === 'string' ? ans.text.trim() : '';
   const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan =>
-    plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra, thread: [...(extra.thread ?? []), ...(said !== '' ? [{ by: actor, kind: 'comment' as const, text: said }] : [])] });
+    plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra, thread: [...(extra.thread ?? []), ...(said !== '' ? [{ by: actor, kind: 'comment' as const, text: said, ...(branch === 'V14:words' ? { ref: { askId: ask.id, readBy: 'wait' } } : {}) }] : [])] });
 
   if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
@@ -1256,6 +1272,11 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   const from = ask.fromWait as { kind: WaitView['kind']; on: Rec; span: number } | null;
   if (!from) return done('ready', 'V14', { nextRunAt: null });
 
+  // V14:words: no option is guessed from words. A judgment wait holds the question and the words, queued now, so a judgment run reads them (J3). A judgment run that relays an answer has read the words already: it names an option.
+  if (wordsOnly && ev.relayedBy !== 'judgment') {
+    const row = await judgmentWait(env, task, task.rev + 1, stepText('answered-in-words', { subject: ask.question, answer: said }), { askId: ask.id, label: stepText('reading-words', { answer: said }) });
+    return done('waiting', 'V14:words', { nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, events: [{ type: 'wait.judgment-queued', payload: { waitId: row.id, wakeKey: row.wakeKey } }] });
+  }
   const choice = ans.choice;
   const vcsAsk = ask.decision === 'vcs-conflict';
   const known = vcsAsk ? [...ESCALATION_OPTIONS, 'adopt'] : (ESCALATION_OPTIONS as readonly string[]);

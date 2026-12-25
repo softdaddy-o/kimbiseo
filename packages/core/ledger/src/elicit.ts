@@ -68,6 +68,15 @@ export function createElicitation(d: ElicitDeps) {
   /** The one test of "this milestone is to be split" (SV6): it used its questions, or code requested a split for this `specRev` (an answer that changed nothing while the gate still fails). */
   const splitWanted = async (tx: Tx, o: Owner, asks: Rec[]): Promise<boolean> => usedOf(asks) >= SPEC_GAP_QUESTION_LIMIT || (await seenAt(tx, o, 'spec.split_requested'));
 
+  /** The owner's words that no draft has read yet (SV5w): a question was answered in words alone and no `spec.drafted` event names it, whatever changed the specification since. */
+  const wordsOf = async (tx: Tx, o: Owner, asks: Rec[]): Promise<{ askId: string; text: string } | null> => {
+    const inWords = asks.filter((x) => x.status === 'answered' && typeof (x.answer as Rec | null)?.text === 'string');
+    if (inWords.length === 0) return null;
+    const read = new Set((await tx.find('events', { where: { taskId: o.subjectId, type: 'spec.drafted' }, limit: 1000 })).map((e) => (e.payload as Rec | null)?.readWords));
+    const ask = inWords.filter((x) => !read.has(x.id)).sort((a, b) => String(a.answeredAt).localeCompare(String(b.answeredAt))).at(-1);
+    return !ask ? null : { askId: ask.id as string, text: (ask.answer as Rec).text as string };
+  };
+
   /** Writes `spec.split_requested` once for a `specRev`. */
   async function requestSplit(tx: Tx, env: Env, o: Owner, used: number): Promise<void> {
     if (!(await seenAt(tx, o, 'spec.split_requested'))) await event(tx, o, env, 'spec.split_requested', 'code', { questionsUsed: used });
@@ -137,8 +146,10 @@ export function createElicitation(d: ElicitDeps) {
     // A milestone that an import wrote and nobody changed since is not drafted (and so never gets a `proposed` or a `spec_gap` from here).
     if (o.row.importedBy !== null && o.row.importedBy !== undefined) return { ok: false, reason: 'imported' };
     if (o.specRev !== a.expectSpecRev) return { ok: false, reason: 'spec-rev-mismatch' };
-    // A milestone that used its questions is to be split, not drafted again.
-    if (await splitWanted(tx, o, await gapAsks(tx, o))) return { ok: false, reason: 'split-requested' };
+    // A milestone that used its questions is to be split, not drafted again; the owner's words are read by one draft first.
+    const asks = await gapAsks(tx, o);
+    const words = await wordsOf(tx, o, asks);
+    if (words === null && (await splitWanted(tx, o, asks))) return { ok: false, reason: 'split-requested' };
     const parsed = Spec.safeParse(a.spec);
     if (!parsed.success) return { ok: false, reason: 'spec-invalid' };
     const next = claimBasis(parsed.data, o.spec, false);
@@ -148,7 +159,7 @@ export function createElicitation(d: ElicitDeps) {
       o.spec = next;
       await tx.update('milestones', o.id, { spec: next, specRev: o.specRev, specState: 'draft', importedBy: null });
     }
-    await event(tx, o, env, 'spec.drafted', 'judgment', { changed });
+    await event(tx, o, env, 'spec.drafted', 'judgment', { changed, ...(words !== null ? { readWords: words.askId } : {}) });
     return { ok: true, ...(await gateEval(tx, env, o.id, a.recommend)) };
   }
 
@@ -169,6 +180,15 @@ export function createElicitation(d: ElicitDeps) {
     const o = await owner(tx, ask.ownerId as string);
     if (!o) return { ok: false, reason: 'no-such-owner' };
     if (ask.subject !== `spec-gap:${o.specRev}`) return { ok: false, reason: 'spec-gap-stale' };
+    if (ans.text !== undefined) {
+      // SV5w: words alone fill no item and approve nothing. The milestone stays a draft and goes back to the drafting run (J4), which reads them (`wordsOf`).
+      // `specRev` goes up although the specification is the same: a draft written before the words is refused by its `expectSpecRev`, and the next draft may ask again.
+      o.specRev += 1;
+      await tx.update('milestones', o.id, { specRev: o.specRev });
+      await tx.update('asks', req.askId, { status: 'answered', answeredAt: stampOf(env), answer: { text: ans.text }, answeredBy: req.actor });
+      await event(tx, o, env, 'spec.answered_in_words', req.actor, { askId: req.askId, ...(req.via ? { via: req.via } : {}) });
+      return { ok: true, ownerKind: 'milestone', ownerId: o.id, specRev: o.specRev, specState: o.specState, outcome: 'words' };
+    }
     let spec: SpecT | null = o.spec;
     const written: string[] = [];
     for (const item of (ask.items ?? []) as SpecGapItem[]) {
@@ -221,22 +241,25 @@ export function createElicitation(d: ElicitDeps) {
   /**
    * The milestones whose specification a judgment run may fill in now (J4): per project the active ones, or the first open one when none is
    * active (so a project imported with many milestones is not asked all at once); draft, not done or dropped, no open question, and either no
-   * question for this `specRev` yet and fewer than the limit used, or the limit used and no split proposed for this `specRev`.
+   * question for this `specRev` yet and fewer than the limit used, or the limit used and no split proposed for this `specRev`, or the owner's words that no draft has read yet.
    */
-  async function drafts(tx: Tx, limit: number): Promise<Array<{ ownerKind: 'milestone'; ownerId: string; title: string; project: string | null; specRev: number; spec: SpecT | null; missing: Array<{ path: string; reason: string }>; risk: string[]; questionsUsed: number; splitRequested: boolean }>> {
+  async function drafts(tx: Tx, limit: number): Promise<Array<{ ownerKind: 'milestone'; ownerId: string; title: string; project: string | null; specRev: number; spec: SpecT | null; missing: Array<{ path: string; reason: string }>; risk: string[]; questionsUsed: number; splitRequested: boolean; ownerWords: { askId: string; text: string } | null }>> {
     const out: Awaited<ReturnType<typeof drafts>> = [];
     const consider = async (o: Owner): Promise<void> => {
-      if (out.length >= limit || o.closed || o.specState !== 'draft') return;
+      if (o.closed || o.specState !== 'draft') return;
       const a = analyse(o);
       const asks = (await gapAsks(tx, o)).filter((x) => x.status !== 'cancelled');
       if (asks.some((x) => x.status === 'open')) return;
       const used = usedOf(asks);
       let splitRequested = false;
-      if (await splitWanted(tx, o, asks)) {
+      const ownerWords = await wordsOf(tx, o, asks);
+      if (ownerWords !== null) {
+        // The words are read by one draft, whatever was asked for this `specRev` and however many questions were used.
+      } else if (await splitWanted(tx, o, asks)) {
         if (await seenAt(tx, o, 'spec.split_proposed')) return;
         splitRequested = true;
       } else if (asks.some((x) => x.subject === `spec-gap:${o.specRev}`)) return;
-      out.push({ ownerKind: 'milestone', ownerId: o.id, title: o.title, project: o.project, specRev: o.specRev, spec: o.spec, missing: a.missing, risk: a.risk, questionsUsed: used, splitRequested });
+      out.push({ ownerKind: 'milestone', ownerId: o.id, title: o.title, project: o.project, specRev: o.specRev, spec: o.spec, missing: a.missing, risk: a.risk, questionsUsed: used, splitRequested, ownerWords });
     };
     for (const p of await tx.find('projects', { limit: 1000 })) {
       // A project that is retired, done or parked is not worked on, and a milestone that an import wrote and nobody changed since (`importedBy`) is not drafted: its text is the old system's.
@@ -250,7 +273,8 @@ export function createElicitation(d: ElicitDeps) {
         if (o) await consider(o);
       }
     }
-    return out;
+    // The owner's words come first, so drafts that cannot be made now never keep them out of the limit.
+    return [...out.filter((x) => x.ownerWords !== null), ...out.filter((x) => x.ownerWords === null)].slice(0, limit);
   }
 
   /**

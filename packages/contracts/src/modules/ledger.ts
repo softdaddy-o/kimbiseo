@@ -622,6 +622,15 @@ export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 export const JudgmentAction = z.object({ op: z.string() }).passthrough();
 export type JudgmentAction = z.infer<typeof JudgmentAction>;
 
+/** The task a judgment run read, at the revision it had then, and the wait it was given to decide (J3). */
+export const JudgmentRead = z.object({ taskId: z.string(), rev: z.number().int(), waitId: z.string().optional() });
+export type JudgmentRead = z.infer<typeof JudgmentRead>;
+/** What a judgment run that gave nothing usable costs its entry: an unusable reply, or a run that failed while the provider works. */
+export const JudgmentCharge = z.enum(['attempts', 'runFailures']);
+export type JudgmentCharge = z.infer<typeof JudgmentCharge>;
+/** The one record of what became of a judgment entry: the counts and whether it is handled. */
+export const JudgmentMark = z.object({ key: z.string(), state: z.enum(['open', 'done', 'given-up']), attempts: z.number().int(), runFailures: z.number().int() });
+export type JudgmentMark = z.infer<typeof JudgmentMark>;
 export const JudgmentResult = z.object({
   index: z.number().int(),
   op: z.string(),
@@ -693,7 +702,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.31.0',
+  version: '2.32.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -734,11 +743,35 @@ export const ledgerContract = defineContract({
     waitFor: { req: WaitForReq, res: TransitionRes },
     /** V28: moves a task to another project (or none) for the owner or a coordinator; refused while a run holds it or while it has a milestone. `rev` is neither compared nor raised. */
     setProject: { req: SetProjectReq, res: TransitionRes },
-    /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
+    /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: the end of a run goes through `settleJudgment`, which applies them in one transaction. `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),
       res: z.object({ results: z.array(JudgmentResult) }),
     },
+    /**
+     * The one end of a judgment run (core.md, "Settling a judgment run"). In one transaction the revision of the task the run read is compared and then either everything of the end is written
+     * (actions, notes, the mark of the entry, the trace) or, when the task changed, nothing but the trace `task-changed`: the entry stays open and is read again.
+     */
+    settleJudgment: {
+      req: z.object({
+        commandId: z.string(),
+        key: z.string().min(1),
+        site: JudgmentSite,
+        /** What the run read (`claimJudgment`); null at a site that reads no task (J1, J4). */
+        read: JudgmentRead.nullable().default(null),
+        tries: z.number().int().default(1),
+        /** Counts at which the entry is given up (settings of the dispatcher). */
+        limits: z.object({ attempts: z.number().int().min(1), runFailures: z.number().int().min(1) }),
+        end: z.discriminatedUnion('kind', [
+          /** `allowed`: the ops the site may request (the policy of the dispatcher); another op is refused as `op-not-allowed`. */
+          z.object({ kind: z.literal('reply'), summary: z.string().default(''), allowed: z.array(z.string()), actions: z.array(JudgmentAction) }),
+          z.object({ kind: z.literal('failed'), reason: z.string(), detail: z.string().default(''), charge: JudgmentCharge.nullable() }),
+        ]),
+      }),
+      res: z.object({ outcome: z.enum(['applied', 'partial', 'refused', 'failed', 'task-changed']), results: z.array(JudgmentResult), mark: JudgmentMark }),
+    },
+    /** The author of a given-up entry wrote again: its mark is `open` with no counts. */
+    reopenJudgment: { req: z.object({ commandId: z.string(), key: z.string().min(1) }), res: JudgmentMark },
     addThread: {
       req: z.object({
         commandId: z.string(),
@@ -1137,6 +1170,16 @@ export const ledgerContract = defineContract({
       req: z.object({ store: MediaStoreId, capBytes: z.number().int().positive(), storeUsage: StoreUsage }),
       res: MediaStatus,
     },
+    /** The marks of judgment entries, in the order of the keys; an entry nobody has settled is `open` with no counts. */
+    judgmentMarks: { req: z.object({ keys: z.array(z.string().min(1)).max(1000) }), res: z.array(JudgmentMark) },
+    /** What a judgment run is given to read about a task, as one snapshot. Refused when the entry is settled, the task is gone, or the wait is not open on a waiting task any more. */
+    claimJudgment: {
+      req: z.object({ key: z.string().min(1), taskId: z.string(), waitId: z.string().optional(), threadLimit: z.number().int().min(1).max(100) }),
+      res: z.union([
+        z.object({ ok: z.literal(true), read: JudgmentRead, task: TaskView, wait: WaitView.nullable(), asks: z.array(AskView), thread: z.array(ThreadView) }),
+        z.object({ ok: z.literal(false), reason: z.enum(['settled', 'task-changed']) }),
+      ]),
+    },
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
     projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
@@ -1159,6 +1202,8 @@ export const ledgerContract = defineContract({
           questionsUsed: z.number().int(),
           /** The owner used its questions and is to be split: a model may `propose-split` (J4). */
           splitRequested: z.boolean(),
+          /** The owner answered the last question in words alone (SV5w) and no draft has read them yet; the draft that comes next does. */
+          ownerWords: z.object({ askId: z.string(), text: z.string() }).nullable(),
         }),
       ),
     },

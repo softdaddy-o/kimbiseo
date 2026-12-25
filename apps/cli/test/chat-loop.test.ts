@@ -154,6 +154,7 @@ describe('specGapAnswerFor: the answer to a specification question', () => {
     expect(specGapAnswerFor({ options: [] }, '{"values": {"budget": {"maxTurns": 5, "maxMinutes": 9}}, "approve": true}')).toEqual({ ok: true, answer: { values: { budget: { maxTurns: 5, maxMinutes: 9 } }, approve: true } });
     expect(specGapAnswerFor({ options: [] }, 'yes')).toMatchObject({ ok: false });
     expect(specGapAnswerFor({ options: ['accept-recommended'] }, '{oops')).toMatchObject({ ok: false, reason: 'the answer is not a JSON object' });
+    expect(specGapAnswerFor({ options: [] }, '{"text": "my own words"}')).toMatchObject({ ok: false, reason: 'words are not given as JSON' });
   });
 });
 

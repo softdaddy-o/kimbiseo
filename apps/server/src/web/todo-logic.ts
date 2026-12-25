@@ -6,7 +6,7 @@
 // Everything here is decided from the items and the state table of action-items-web.md section 3: the page state, the groups, the buttons an item has, the
 // second tap of an irreversible question, and the request an answer sends. The view draws what these functions return and decides nothing.
 
-import { ACTION_KIND_NAMES, ACTION_KINDS, MAX_DECISION_ANSWER, MAX_DECISION_NOTE } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, ACTION_KINDS, MAX_DECISION_ANSWER, MAX_DECISION_NOTE, OWN_WORDS } from '@kimbiseo/contracts';
 
 const KIND_ORDER = JSON.stringify([...ACTION_KIND_NAMES]);
 const KIND_LABELS = JSON.stringify(Object.fromEntries(ACTION_KIND_NAMES.map((k) => [k, ACTION_KINDS[k].label])));
@@ -64,25 +64,28 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /**
    * What an item lets the owner do, from its data alone: a choice has one button per option (the recommended one marked), a value question has one field per
-   * path and "accept recommended", a decision can also be answered in the owner's own words ("own"), a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
+   * path and "accept recommended", every question can also be answered in the owner's own words ("own" names what the words then do, see OWN_HINT), a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
    */
   function controls(item) {
     if (item.origin && item.origin.source !== 'ask' && item.origin.source !== 'decision') return { kind: 'none', options: [], accept: false, ack: false };
     if (item.kind === 'read') return { kind: 'none', options: [], accept: false, ack: true };
     if (item.input && item.input.type === 'choice') {
       var rec = item.input.options.some(function (o) { return o.recommended; });
-      var out = { kind: 'choice', options: item.input.options.map(function (o) { return { id: o.id, recommended: o.recommended === true }; }), accept: rec, ack: false };
-      if (item.origin && item.origin.source === 'decision') out.own = true;
-      return out;
+      return { kind: 'choice', options: item.input.options.map(function (o) { return { id: o.id, recommended: o.recommended === true }; }), accept: rec, ack: false, own: item.origin && (item.origin.source === 'decision' ? 'decision' : item.origin.words) };
     }
-    if (item.input && item.input.type === 'value') return { kind: 'value', options: [], accept: true, ack: false };
+    if (item.input && item.input.type === 'value') return { kind: 'value', options: [], accept: true, ack: false, own: item.origin && (item.origin.source === 'decision' ? 'decision' : item.origin.words) };
     return { kind: 'none', options: [], accept: false, ack: false };
   }
 
-  var OWN_HINT = { ok: 'Kept exactly as you type it. If you press an option instead, your words go with it as a note.', long: 'Too long: at most {max} characters.', noNote: 'Too long for a note on an option (at most {max} characters); it can be sent as your own answer.' };
-  /** What the words typed on a decision can do now: be sent as the answer or not, and the line that says why. Counted from the draft, so the line stays while the page refreshes. */
-  function ownWords(text) {
+  var OWN_HINT = { ok: 'Kept exactly as you type it. If you press an option instead, your words go with it as a note.', long: 'Too long: at most {max} characters.', noNote: 'Too long for a note on an option (at most {max} characters); it can be sent as your own answer.',
+    review: 'Sent without an option, your words send the task back to work and are its next step.',
+    wait: 'Sent without an option, your words are read by KimBiseo, which then decides how the task goes on.',
+    question: 'Sent without an option, your words go to the next run of the task, word for word.',
+    spec: 'KimBiseo writes the specification again from your words and asks you to approve it. To accept the proposed values instead, leave this empty.' };
+  /** What the words typed on a question can do now (use: the "own" of its controls; only a decision has limits): be sent as the answer or not, and the line that says why. Counted from the draft, so the line stays while the page refreshes. */
+  function ownWords(text, use) {
     var words = String(text || '');
+    if (use !== 'decision') return { send: words.trim() !== '', hint: OWN_HINT[use] };
     if (words.trim() === '') return { send: false, hint: OWN_HINT.ok };
     if (words.length > MAX_ANSWER) return { send: false, hint: OWN_HINT.long, max: MAX_ANSWER };
     if (words.trim().length > MAX_NOTE) return { send: true, hint: OWN_HINT.noNote, max: MAX_NOTE };
@@ -207,6 +210,6 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, ownWords: ownWords, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, OWN_WORDS: ${JSON.stringify(OWN_WORDS)}, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, ownWords: ownWords, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

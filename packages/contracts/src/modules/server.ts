@@ -36,7 +36,7 @@ export const OwnerCardsDocument = z.object({
     z.string(),
     z.object({
       kind: z.enum(['decide', 'review', 'submit', 'act', 'spec']),
-      rows: z.array(z.object({ key: z.string(), label: z.string(), text: z.string().optional(), list: z.array(z.string()).optional() })),
+      rows: z.array(z.object({ key: z.string(), label: z.string(), text: z.string().optional(), fixed: z.literal(true).optional(), list: z.array(z.string()).optional(), parts: z.array(z.object({ head: z.string(), notes: z.array(z.object({ word: z.string(), text: z.string() })) })).optional() })),
       answerWith: z.array(z.string()),
       missing: z.array(z.string()),
     }),

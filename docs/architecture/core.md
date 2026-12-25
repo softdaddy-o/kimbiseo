@@ -363,10 +363,10 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
   "summary": "one line",
   "actions": [
     { "op": "create",  "via": "<inbox id>", "title": "", "project": "<project id>", "kind": "work", "milestone": "<milestone id or null>", "spec": { "goal": "", "check": {}, "output": {} }, "lane": "normal", "tier": "small|large", "blockedBy": [] },
-    { "op": "promote|demote", "taskId": "", "rev": 0, "reason": "" },
-    { "op": "answer",  "taskId": "", "rev": 0, "askId": "", "answer": {}, "via": "<source entry id>" },
-    { "op": "hold",    "taskId": "", "rev": 0, "reason": "", "until": "ISO|null" },
-    { "op": "close",   "taskId": "", "rev": 0, "evidence": "" },
+    { "op": "promote|demote", "taskId": "", "reason": "" },
+    { "op": "answer",  "taskId": "", "askId": "", "answer": {}, "via": "<source entry id>" },
+    { "op": "hold",    "taskId": "", "reason": "", "until": "ISO|null" },
+    { "op": "close",   "taskId": "", "evidence": "" },
     { "op": "resolve-judgment", "waitId": "", "verdict": "met|extend|escalate", "until": "ISO|null" },
     { "op": "note",    "taskId": "", "text": "" },
     { "op": "route",   "inboxId": "", "taskId": "" },
@@ -379,7 +379,7 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 | op | Corresponding transition | Condition (decided by code) |
 |---|---|---|
 | `create` | V1 (`lane=normal` only) | The inbox entry in `via` is in `new` state. Only the user creates a fast-track task. The task must be complete for its tier (core-schema 5.3b: a `micro` task is completed by code from the template of its `kind`, and a `light` task needs a goal and one check), and code checks it before anything is written: `title`, `project` (an id that exists in `projects`; a project is never guessed), the fields of its specification tier (core-schema 5.3b, in place of the former `body.purpose`, `body.successDefinition` and `body.detail`): a `micro` task needs only the request text, and a `light` task a `goal` and a check (there is no heavier task tier: the result specification lives on the milestone); `body.userWords` is filled by code with the text of the `via` entry, verbatim (a different value is overwritten); when the create pairs a `clarifying` entry with its follow-up (see `clarify`), it is the texts of both entries in time order, each verbatim, joined by one newline. A missing field is refused with `create-incomplete` and the field names, an unknown project with `create-project-unknown`, and an open task of the same project with the same title (case and spacing ignored) with `create-duplicate:<taskId>`. When J1 cannot find a matching project it uses `clarify` instead of creating a task; when an open task already has the same goal it routes the entry to that task (`route`) instead of creating a second one |
-| `promote`, `demote` | V2, V3 | `rev` matches |
+| `promote`, `demote` | V2, V3 | a reason |
 | `answer` | V14 | `via` is a user entry that was written after the target question was created. Recorded with `actor=user` |
 | `hold` | V15 | A reason is required |
 | `close` | V17 | Only when there is no unanswered question (if there is one, only the user closes) |
@@ -389,7 +389,29 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 | `clarify` | none (inbox state only) | The inbox entry is `new`; it becomes `clarifying` and stores a one-line `reply` for the user (site J1 only). Pairing rule: the next entry of the same author on the same channel is read by J1 together with the `clarifying` entry; when that creates a task, both entries become `created` with the same `taskId`. An author has at most one `clarifying` entry per channel (a second `clarify` is refused). Close: J1 may `drop` the paired entries, and code sets a `clarifying` entry with no follow-up within `clarifyExpireHours` (default 72, at least 1, a setting; counted from the question, the ledger event `inbox.clarifying`, not from the time the entry was written) to `dropped` with reason `clarify-expired` (no LLM call; the age appears in `ledger.inbox_age`) |
 | `assign` (user-facing name: import issue) | V1 (tracker chat assignment, 4.10, saga S5) | `via` is a user entry and that entry hands over the external issue. A judgment run never assigns by itself without a user entry. V1 is recorded with `actor=tracker:<id>` and `evidence.via=<user entry id>` (the same rule as 5.3 V1 and I8) |
 
-- Allowed op set (decided by code, 4.17.3 `JUDGMENT_SITE_OPS` of `contracts`): a judgment run records its site (`inbox`, `thread`, `wait`) or `role:<id>` (4.17.4) in `runs.step`. The ledger does not know this policy: it checks the data of each action (fields, ids, the state transition, repeats) and refuses an op it has no schema for (`op-not-requestable`). The set check is one step of the dispatcher (`validateSiteActions` before and `applySiteActions` when applying): an op outside the set of the site is not sent to the ledger and is reported as `op-not-allowed`. The condition table above applies to the actions that reach the ledger.
+- The end of a judgment run is one write of the ledger: see "Settling a judgment run" below. A `rev` in the reply decides nothing.
+- Allowed op set (decided by code, 4.17.3 `JUDGMENT_SITE_OPS` of `contracts`): a judgment run records its site (`inbox`, `thread`, `wait`) or `role:<id>` (4.17.4) in `runs.step`. The ledger does not know this policy: the dispatcher checks it (`validateSiteActions`) and hands the set to the ledger with the reply (`settleSite`), which refuses an op outside it as `op-not-allowed`. Else the ledger checks the data of each action (fields, ids, the state transition, repeats) and refuses an op it has no schema for (`op-not-requestable`).
+
+#### Settling a judgment run
+
+What became of a judgment entry has one home, the collection `judgments` of the ledger (core-schema 5.1): the attempt counts and whether it is handled. The dispatcher keeps when it started runs (interval, cap, backoff) and how far it has read in two logs (`judgment_cursor`: the thread of a task, the queue events of a wait). Such a position moves only over an entry that cannot wake a run or that the ledger says is settled; it decides nothing.
+
+"State read" below = task exists; with a wait: the task is `waiting` and that judgment wait is open. "Same revision" = state read, and `rev` equals the one the claim returned.
+
+| Event | Who | Condition (in the same ledger transaction) | What changes |
+|---|---|---|---|
+| claim (`claimJudgment`), before a run is counted or started | dispatcher | mark `open`, state read | nothing; returns task, wait, open questions and last thread as one snapshot, from which the prompt is built |
+| claim | dispatcher | mark not `open`, or state not read | nothing; no run is started |
+| reply (`settleJudgment`) | dispatcher | same revision (J1 and J4 read no task: always) | all actions and notes of the reply; then the mark: J2 `done` (also for an empty reply), J3 `done` when an action was applied; every action refused, or an empty reply at J1, J3, J4: `attempts` + 1; trace `applied`, `partial` or `refused` |
+| reply | dispatcher | not the same revision | nothing but the trace `task-changed`; the mark stays `open`, so the entry is read again |
+| failed run (`settleJudgment`) | dispatcher | same revision | `attempts` + 1 (unusable reply) or `runFailures` + 1 (run failed while the provider works), or neither (outage); trace `failed` |
+| failed run | dispatcher | not the same revision | nothing but the trace `task-changed` |
+| a count reaches its limit | ledger, in the settle that raised it | limits given by the dispatcher settings | mark `given-up`, trace `attempts-used` |
+| the author of a given-up inbox entry writes again (`reopenJudgment`) | dispatcher | mark `given-up` | mark `open`, counts 0 |
+| the same command again | dispatcher | command id known | nothing; the first result is returned |
+
+An error inside the settle rolls all of it back. A broken invariant is a refusal of the whole reply: nothing of it is applied, `attempts` + 1.
+
 - The results of a judgment run are applied one action per independent transaction. An action whose condition fails is left in `transitions` with a rejection reason, and the rest are applied. A judgment run cannot request V4 to V11 (run results), V18 or V22.
 - The sentence the assistant says back is kept on the entry itself. `create`, `route` and `drop` may carry one optional `reply` (one line, at most 300 characters; code refuses a longer or multi-line one with `reply-invalid` and writes nothing), `clarify` always carries one, and a `drop` also stores its `reason`. The ledger query `recentExchanges` (`by`, `channel`, `limit`) returns the answered entries (`created`, `routed`, `dropped`) of one author on one channel, oldest first, each with its text, outcome, task id, drop reason and the assistant's sentence. It reads the entries and stores nothing, so the recent conversation window of J1 (`context.recent`: the newest `recentCount` exchanges, default 12, set in `persona.json`, passed on as they are; the one size rule: when the prompt is over the profile's start budget, the oldest exchanges are dropped first until it fits) has the entries as its only source of truth. When the query fails the window is empty and the judgment goes on.
 - A user chat message that has no task (a new work request, small talk) becomes an entry in the `inbox` collection (owned by the ledger). Structured commands (buttons, `/commands`) are handled directly by code. The other `new` entries call a judgment run with `wakeKey='inbox'`. The judgment run closes the entry with one of `create`, `route` or `drop`, or marks it `clarifying` with `clarify` until the user's next entry. The age of unprocessed `new` entries is a metric.

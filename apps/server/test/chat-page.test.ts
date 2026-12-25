@@ -129,7 +129,7 @@ describe('the chat page', () => {
       if (m[3] === 'find' && states?.[0] === 'done') return { ok: true, json: async () => ({ ok: true, res: [{ id: 'T3', title: 'Old', project: null, state: 'done', rev: 1, updatedAt: 'x' }] }) };
       return { ok: true, json: async () => ({ ok: true, res: answers[m[1] + '/' + m[3]] ?? { ok: true, taskId: 'T1', state: 'done', body: init.body } }) };
     };
-    type Core = { load(): Promise<any>; detail(id: string): Promise<any>; answer(a: unknown, typed: string, reason?: string): Promise<string>; answerFor(a: unknown, typed: string, reason?: string): any };
+    type Core = { load(): Promise<any>; detail(id: string): Promise<any>; answer(a: unknown, typed: string, reason?: string): Promise<string>; answerFor(a: unknown, typed: string, reason?: string, own?: boolean): any };
     const core = (ctx.KimChat as { makeCore(env: unknown): Core }).makeCore({ fetch, token: 't', major: 2, sessionsMajor: 1, now: Date.now, random: Math.random });
     const state = await core.load();
     expect(state.questions[0]).toMatchObject({ title: 'Fix the parser', project: 'docs-code', summary: 'Fixed it in two files.', artifacts: [{ path: 'out/summary.txt' }] });
@@ -142,6 +142,8 @@ describe('the chat page', () => {
     expect(d.thread).toHaveLength(1);
     expect(d.artifacts[0].path).toBe('out/summary.txt');
     expect(core.answerFor(ask, 'changes', ' split it ')).toEqual({ ok: true, answer: { choice: 'changes', text: 'split it' } });
+    expect(core.answerFor(ask, ' my\nown ', undefined, true)).toEqual({ ok: true, answer: { text: ' my\nown ' } });
+    expect(core.answerFor(ask, '  ', undefined, true)).toMatchObject({ ok: false });
     expect(core.answerFor(ask, 'approve')).toEqual({ ok: true, answer: { choice: 'approve' } });
   });
 

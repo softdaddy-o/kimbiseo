@@ -156,6 +156,7 @@ export function specGapAnswerFor(ask: Pick<AskView, 'options'>, typed: string): 
   if (text.startsWith('{')) {
     try {
       const v = JSON.parse(text) as unknown;
+      if (typeof v === 'object' && v !== null && 'text' in v) return { ok: false, reason: 'words are not given as JSON' };
       if (typeof v === 'object' && v !== null && !Array.isArray(v)) return { ok: true, answer: v as Record<string, unknown> };
     } catch {
       // falls through to the reason below
@@ -170,23 +171,26 @@ export function specGapAnswerFor(ask: Pick<AskView, 'options'>, typed: string): 
 /** A question that asks for values of a specification (the kind of act `answer`): it is answered by `answerSpecGap`, not by a task transition. */
 const isSpecQuestion = (ask: AskView): boolean => actionKindOfAsk(ask.kind) === 'answer';
 
+/** How to answer in own words from here: a typed line that names no option is never taken as words, so a mistyped option is not an answer. */
+const ownWordsHint = (ask: AskView): string => `; or in your own words: kim todo answer ask:${ask.id} --text "..."`;
+
 async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<string> {
   if (isSpecQuestion(ask)) {
     const g = specGapAnswerFor(ask, typed);
-    if (!g.ok) return g.reason;
+    if (!g.ok) return g.reason + ownWordsHint(ask);
     const r = await b.ledger.answerSpecGap({ commandId: `chat-answer:${ask.id}`, askId: ask.id, answer: g.answer, actor: AUTHOR } as never);
     if (!r.ok) return `the answer was refused: ${r.reason}`;
     return `answered: the specification of ${r.ownerKind} ${r.ownerId} is now ${r.specState}${r.outcome === 'asked' ? ' (one more question was asked)' : r.outcome === 'split-requested' ? ' (it is too big to settle in two questions: it is to be split)' : ''}`;
   }
   const a = answerFor(ask, typed);
-  if (!a.ok) return a.reason;
+  if (!a.ok) return a.reason + ownWordsHint(ask);
   if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
   const task = await b.ledger.get({ id: ask.taskId });
   if (!task) return `no such task ${formatTaskId(ask.taskId)}`;
   const r = await b.ledger.transition({ commandId: `chat-answer:${ask.id}`, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
   if (!r.ok) return `the answer was refused: ${r.reason}`;
   // The command id is the question, so an answer sent twice (or from another session) gives back the first one: say which answer stands.
-  const stored = (await b.ledger.asks({ taskId: ask.taskId, limit: 200 })).find((x) => x.id === ask.id);
+  const stored = (await b.ledger.asks({ taskId: ask.taskId, limit: 1000 })).find((x) => x.id === ask.id);
   if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return `already answered: ${JSON.stringify(stored.answer)} stands; this answer was not recorded`;
   return `answered: task ${formatTaskId(r.taskId)} is now ${r.state}`;
 }

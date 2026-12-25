@@ -93,7 +93,7 @@ describe('dispatcher run prompt', () => {
 
   const baseTask = { id: 't1', rev: 1, state: 'ready', title: 'job', body: { prompt: 'continue the export fix' }, lane: 'fast', tier: 'small', priority: 0, runId: null, nextRunAt: null, ack: 'auto', createdAt: NOW } as unknown as TaskView;
 
-  async function start(opts: { body?: Record<string, unknown>; thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown>; project?: string }) {
+  async function start(opts: { answered?: Array<Record<string, unknown>>; body?: Record<string, unknown>; thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown>; project?: string }) {
     const named = opts.body ? ({ ...baseTask, body: opts.body } as unknown as TaskView) : baseTask;
     const task = opts.project ? { ...named, project: opts.project } : named;
     const reserved: Array<{ spec: { prompt: string; startBudget?: number; taskContext?: Record<string, unknown> } }> = [];
@@ -103,7 +103,7 @@ describe('dispatcher run prompt', () => {
       find: async () => [task],
       projects: async () => [],
       transitions: async () => [],
-      asks: async () => [],
+      asks: async () => opts.answered ?? [],
       registerArtifact: async () => ({ ok: true, id: 'a' }),
       transition: async () => ({ ok: true, state: 'running', rev: 2, rule: 'x', replayed: false }),
       thread: async (req: { limit: number; order: string }) => {
@@ -165,6 +165,20 @@ describe('dispatcher run prompt', () => {
   it('tells the run the description that replaced the filed request', async () => {
     const { spec } = await start({ thread: [], files: [], body: { description: 'implement it now', replacedPrompt: 'do not implement yet' } });
     expect(bare(spec?.prompt)).toBe('job\n\nimplement it now');
+  });
+
+  it('gives the run the newest answer to a question whole, whatever the history leaves out', async () => {
+    const words = `  ${'long words '.repeat(300)}END `;
+    const thread = [entry(0, words.trim()), ...Array.from({ length: 30 }, (_, i) => entry(i + 1, `note ${i}`))];
+    const answered = [
+      { question: 'Which disk?', answeredAt: '2029-06-01T10:00:00.000Z', answer: { text: words } },
+      { question: 'Older?', answeredAt: '2029-06-01T08:00:00.000Z', answer: { text: 'old words' } },
+    ];
+    const { spec } = await start({ thread, files: [], answered });
+    expect(spec?.prompt).toContain(`Question: Which disk?\nAnswer: ${words}\n`);
+    expect(spec?.prompt).not.toContain('old words');
+    const off = await start({ thread: [], files: [], answered, extra: { contextEntries: 0 } });
+    expect(off.spec?.prompt).toContain(words);
   });
 
   it('gives a task with no thread and no file the same prompt as before, with no context record', async () => {

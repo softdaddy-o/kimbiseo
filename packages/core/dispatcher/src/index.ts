@@ -168,6 +168,19 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const clock = opts.clock ?? systemClock;
   const contextEntries = opts.contextEntries ?? CONTEXT_DEFAULT_ENTRIES;
 
+  /** The owner's words of the newest answered question of a task, whole, from the question itself: the history block is bounded and may leave them out. Fail-open like the history. */
+  async function ownerAnswer(taskId: string): Promise<string> {
+    try {
+      const last = (await ledger.asks({ taskId, status: 'answered', limit: 1000 })).sort((a, b) => (a.answeredAt ?? '').localeCompare(b.answeredAt ?? '')).at(-1);
+      const given = last?.answer as { text?: unknown; choice?: unknown } | null | undefined;
+      if (!last || typeof given?.text !== 'string' || given.text.trim() === '') return '';
+      return `--- The newest answer to a question of this task (${last.answeredAt}) ---\nQuestion: ${last.question}\n${typeof given.choice === 'string' ? `Chosen: ${given.choice}\n` : ''}Answer: ${given.text}\n--- End of the answer ---`;
+    } catch (e) {
+      say(`task ${taskId}: its answered questions could not be read (${(e as Error).message})`);
+      return '';
+    }
+  }
+
   /** The bounded history block of a task, or an empty text when there is nothing to show (or it cannot be read: the run goes on without it). */
   async function taskHistory(taskId: string, startBudget: number | undefined): Promise<{ text: string; meta: TaskContextMeta }> {
     const none = { text: '', meta: { entries: 0, artifacts: 0, bytes: 0, cap: 0, truncated: false } };
@@ -955,9 +968,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
       const history = await taskHistory(task.id, profile.startBudget);
       const filed = profile.role !== 'judgment' && typeof task.body.userWords === 'string' ? `${filedTaskLine(task.id, task.title)}\n\n${basePrompt}` : basePrompt;
-      const promptBase = history.text ? `${filed}
-
-${history.text}` : filed;
+      const promptBase = [filed, history.text, await ownerAnswer(task.id)].filter((x) => x !== '').join('\n\n');
       // Every worker run ends with the way to say a tool is missing (abilities.md): the claim is read by code, so a gap never becomes a result for review.
       const prompt = profile.role === 'judgment' ? promptBase : `${promptBase}\n\n${CAPABILITY_PROTOCOL}\n\n${RESULT_PROTOCOL}\n\n${OUTCOME_PROTOCOL}`;
       // The units the task owns on this machine and project go with the run, for a plugin that honours them (vcs-conflicts.md 5): `prepare` opens the run inside them, and a conflict is attributed to this run.

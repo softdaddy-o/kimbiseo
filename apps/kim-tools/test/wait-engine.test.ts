@@ -15,17 +15,30 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const T0 = '2030-01-01T00:00:00.000Z';
 
-async function world(o: { leases?: Record<string, string>; engine?: JudgmentEngine; waitMinGapMin?: number; waitDailyMax?: number; dailyMax?: number } = {}) {
+async function world(o: { afterCandidate?: () => Promise<void>; leases?: Record<string, string>; engine?: JudgmentEngine; waitMinGapMin?: number; waitDailyMax?: number; dailyMax?: number } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(ledgerContract, ledger.handlers);
   const c = client(ledgerContract, t);
+  // `afterCandidate` runs once the wait site has read its candidate (the capped read of the open waits, then the task), before the prompt is built.
+  let sawWaits = false;
+  const watched = new Proxy(c, {
+    get: (target, name) => async (req: { limit?: number }) => {
+      const r = await (target as unknown as Record<string, (x: unknown) => Promise<unknown>>)[name as string]!(req);
+      if (name === 'waits' && req.limit === 5) sawWaits = true;
+      else if (name === 'get' && sawWaits) {
+        sawWaits = false;
+        await o.afterCandidate!();
+      }
+      return r;
+    },
+  });
   const resources = o.leases ? { lease: async ({ leaseId }: { leaseId: string }) => (o.leases![leaseId] ? { state: o.leases![leaseId] } : null) } : undefined;
   const d = await createDispatcher({
     storage: storage.namespace('dispatcher'),
-    ledger: c,
+    ledger: o.afterCandidate ? watched : c,
     sessions: { active: async () => [] as RunView[], byTask: async () => [] as RunView[] } as never,
     tokens: {} as never,
     ...(resources ? { resources: resources as never } : {}),
@@ -65,7 +78,7 @@ async function world(o: { leases?: Record<string, string>; engine?: JudgmentEngi
     await d.judgmentIdle();
   };
   const wait = async (id: string) => (await c.waits({ taskId: id }))[0]!;
-  const events = async () => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })) as unknown as Array<{ name: string; reason?: string }>;
+  const events = async () => [...(await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })), ...(await c.traceOutbox({ afterSeq: 0, limit: 1000 }))] as unknown as Array<{ name: string; reason?: string; outcome?: string }>;
   return { c, d, clock, round, waiting, close, mk, get, wait, events, iso: (ms = 0) => new Date(clock.now().getTime() + ms).toISOString() };
 }
 
@@ -269,13 +282,129 @@ describe('J3: the judgment wait site', () => {
     await w.round();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.site).toBe('wait');
-    expect(calls[0]!.persona.allowedOps).toEqual(['resolve-judgment']);
+    expect(calls[0]!.persona.allowedOps).toEqual(['resolve-judgment', 'hold', 'close']);
     expect(calls[0]!.persona.sitePrompt).toMatch(/^Site J3/);
     expect(calls[0]!.bundle.entries[0]).toMatchObject({ id: `wait:${t.waitId}`, text: 'is the build fixed?', taskId: t.id });
     expect((await w.get(t.id)).state).toBe('ready');
     expect(await w.wait(t.id)).toMatchObject({ resolution: 'met' });
     await w.round();
     expect(calls).toHaveLength(1);
+  });
+
+  it('the owner answers a wait that ran out in words alone: J3 reads them in the next round, with the question, without waiting for a deadline', async () => {
+    const { engine, calls } = scripted((i) => (i.site === 'wait' ? [{ op: 'resolve-judgment', waitId: waitIdOf(i), verdict: 'met' }] : []));
+    const w = await world({ engine });
+    const t = await w.waiting({ kind: 'external', on: { source: 's', key: 'k' }, until: w.iso(HOUR), onExpire: 'escalate_user', label: 'the build' });
+    w.clock.advance(HOUR);
+    await w.round();
+    const ask = (await w.c.asks({ taskId: t.id, status: 'open' }))[0]!;
+    const r = await w.c.answerTodo({ commandId: 'own', itemId: `ask:${ask.id}`, actor: 'user', text: 'Use the old build and go on.' });
+    expect(r).toMatchObject({ ok: true, state: 'waiting' });
+    for (let i = 0; i < 3; i++) await w.round();
+    const read = calls.filter((x) => x.site === 'wait');
+    expect(read).toHaveLength(1);
+    expect(read[0]!.bundle.entries[0]!.text).toContain('Use the old build and go on.');
+    expect(read[0]!.bundle.entries[0]!.text).toContain('the build');
+    expect(read[0]!.persona.sitePrompt).toContain('own words');
+    expect((await w.get(t.id)).state).toBe('ready');
+    expect(calls.filter((x) => x.site === 'thread')).toHaveLength(0); // one reader: the comment of these words does not wake J2
+  });
+
+  it('words that stop the task: J3 holds it itself', async () => {
+    const { engine } = scripted((i) => {
+      const x = i.bundle.context as { task: { id: string; rev: number } };
+      return i.site === 'wait' ? [{ op: 'hold', taskId: x.task.id, rev: x.task.rev, reason: 'the owner said stop' }] : [];
+    });
+    const w = await world({ engine });
+    const t = await w.waiting({ kind: 'external', on: { source: 's', key: 'k' }, until: w.iso(HOUR), onExpire: 'escalate_user' });
+    w.clock.advance(HOUR);
+    await w.round();
+    const ask = (await w.c.asks({ taskId: t.id, status: 'open' }))[0]!;
+    await w.c.answerTodo({ commandId: 'stop', itemId: `ask:${ask.id}`, actor: 'user', text: 'Stop this for now.' });
+    for (let i = 0; i < 3; i++) await w.round();
+    expect((await w.get(t.id)).state).toBe('held');
+    expect((await w.c.waits({ taskId: t.id, open: true, limit: 5 })).length).toBe(0); // read: a later resume goes on
+  });
+
+  it.each([
+    ['clears the wait', 'hold', 'ready'],
+    ['holds the task', 'close', 'held'],
+  ] as const)('the owner %s while the prompt is built: J3 cannot %s the task any more', async (_what, op, state) => {
+    let armed = false;
+    let rev = 0;
+    let id = '';
+    const { engine, calls } = scripted((i) => (i.site === 'wait' ? [op === 'hold' ? { op, taskId: id, rev, reason: 'the owner said stop' } : { op, taskId: id, rev, evidence: 'the owner said stop' }] : []));
+    const w: Awaited<ReturnType<typeof world>> = await world({
+      engine,
+      afterCandidate: async () => {
+        if (!armed) return;
+        armed = false;
+        const act = op === 'hold' ? w.c.clearWait({ commandId: 'clear', taskId: id, reason: 'go on now', actor: 'user' }) : w.c.transition({ commandId: 'clear', taskId: id, event: 'hold', rev: (await w.get(id)).rev, actor: 'user', evidence: { reason: 'later' } });
+        expect(await act).toMatchObject({ ok: true });
+        rev = (await w.get(id)).rev;
+      },
+    });
+    ({ id } = await w.waiting({ kind: 'external', on: { source: 's', key: 'k' }, until: w.iso(HOUR), onExpire: 'escalate_user' }));
+    w.clock.advance(HOUR);
+    await w.round();
+    const ask = (await w.c.asks({ taskId: id, status: 'open' }))[0]!;
+    await w.c.answerTodo({ commandId: 'stop', itemId: `ask:${ask.id}`, actor: 'user', text: 'Stop this for now.' });
+    armed = true;
+    for (let i = 0; i < 3; i++) await w.round();
+    expect(armed).toBe(false);
+    expect(calls.filter((x) => x.site === 'wait')).toEqual([]); // nothing is left to decide, so no run is started
+    expect((await w.get(id)).state).toBe(state);
+  });
+
+  it.each(['close', 'resolve-judgment'] as const)('the owner holds the task while J3 reads its words: `%s` is refused, whatever revision the reply names', async (op) => {
+    let id = '';
+    let armed = true;
+    const engine: JudgmentEngine = {
+      capabilities: { llm: false },
+      async prepare(i) {
+        if (i.site !== 'wait' || !armed) return { kind: 'result', result: { summary: 's', actions: [] } };
+        armed = false;
+        expect(await w.c.transition({ commandId: 'later', taskId: id, event: 'hold', rev: (await w.get(id)).rev, actor: 'user', evidence: { reason: 'later' } })).toMatchObject({ ok: true });
+        const rev = (await w.get(id)).rev;
+        return { kind: 'result', result: { summary: 's', actions: [op === 'close' ? { op, taskId: id, rev, evidence: 'done' } : { op, waitId: waitIdOf(i), rev, verdict: 'met' }] } };
+      },
+    };
+    const w = await world({ engine });
+    ({ id } = await w.waiting({ kind: 'external', on: { source: 's', key: 'k' }, until: w.iso(HOUR), onExpire: 'escalate_user' }));
+    w.clock.advance(HOUR);
+    await w.round();
+    const ask = (await w.c.asks({ taskId: id, status: 'open' }))[0]!;
+    await w.c.answerTodo({ commandId: 'done', itemId: `ask:${ask.id}`, actor: 'user', text: 'This is done.' });
+    for (let i = 0; i < 3; i++) await w.round();
+    expect(armed).toBe(false);
+    expect((await w.get(id)).state).toBe('held');
+    expect((await w.events()).some((e) => e.name === 'ledger.judgment.settled' && e.reason === 'task-changed')).toBe(true);
+  });
+
+  it('a verdict on a wait that moved on while J3 read it (same state, new revision) is refused and the wait is read again', async () => {
+    let reads = 0;
+    let id = '';
+    const engine: JudgmentEngine = {
+      capabilities: { llm: false },
+      async prepare(i) {
+        if (i.site !== 'wait') return { kind: 'result', result: { summary: 's', actions: [] } };
+        if (++reads === 1) {
+          const until = Date.parse((await w.c.waits({ taskId: id, open: true, limit: 5 }))[0]!.until);
+          w.clock.advance(until - w.clock.now().getTime());
+          expect(await w.c.transition({ commandId: 'moved', taskId: id, event: 'wait-expired', rev: (await w.get(id)).rev, actor: 'dispatcher', evidence: { waitId: waitIdOf(i) } })).toMatchObject({ ok: true, state: 'waiting' });
+        }
+        return { kind: 'result', result: { summary: 's', actions: [{ op: 'resolve-judgment', waitId: waitIdOf(i), verdict: 'met' }] } };
+      },
+    };
+    const w = await world({ engine });
+    ({ id } = await w.waiting({ kind: 'judgment', on: { question: 'q?' }, until: w.iso(HOUR), onExpire: 'judgment' }));
+    w.clock.advance(HOUR);
+    await w.round();
+    expect((await w.get(id)).state).toBe('waiting');
+    w.clock.advance(31 * 60 * 1000);
+    await w.round();
+    expect(reads).toBe(2);
+    expect((await w.get(id)).state).toBe('ready');
   });
 
   it('extend moves until (cut to escalateAfter) and the same queueing is not asked again; the next until queues it again', async () => {
@@ -314,7 +443,7 @@ describe('J3: the judgment wait site', () => {
     await v.round();
     expect(bad.calls.length).toBeGreaterThanOrEqual(1);
     expect((await v.get(u.id)).state).toBe('waiting');
-    expect((await v.events()).some((e) => e.name === 'dispatcher.judgment.failed')).toBe(true);
+    expect((await v.events()).some((e) => e.name === 'ledger.judgment.settled' && e.outcome === 'failed')).toBe(true);
   });
 
   it('J3 keeps its own minimum interval of judgmentMinGapMin between two wait runs', async () => {

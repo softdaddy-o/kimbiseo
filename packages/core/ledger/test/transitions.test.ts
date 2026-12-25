@@ -376,6 +376,12 @@ const scenarios: Record<string, Scenario> = {
     expect((await h.c.thread({ taskId: id })).filter((p) => p.kind === 'comment').map((p) => [p.by, p.text])).toEqual([['user', 'The design is fine. Start the implementation.']]);
     return id;
   },
+  'V14:words': async (h) => {
+    const e = await escalated(h);
+    await ok(tr(h, e.id, 'answer', 'user', { askId: e.askId, answer: { text: 'wait for Kim, then go on' } }));
+    expect(await get(h, e.id)).toMatchObject({ state: 'waiting' });
+    return e.id;
+  },
   'V14:keep-waiting': async (h) => {
     const e = await escalated(h);
     const r = await ok(tr(h, e.id, 'answer', 'user', { askId: e.askId, answer: { choice: 'keep-waiting' } }));
