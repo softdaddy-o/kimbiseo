@@ -66,7 +66,7 @@ describe('dispatcher with a cron schedule', () => {
     await storage.close();
   });
 
-  async function build(nowMs: () => number, specs: ScheduleSpec[], created: Array<Record<string, unknown>>) {
+  async function build(nowMs: () => number, specs: ScheduleSpec[], created: Array<Record<string, unknown>>, audit?: Parameters<typeof createDispatcher>[0]['audit']) {
     const ledger = {
       create: async (req: Record<string, unknown>) => {
         created.push(req);
@@ -87,6 +87,7 @@ describe('dispatcher with a cron schedule', () => {
       workDir: '/w',
       clock: { now: () => new Date(nowMs()) },
       schedules: () => specs,
+      ...(audit ? { audit } : {}),
       acceptNew: () => false,
     });
   }
@@ -106,5 +107,33 @@ describe('dispatcher with a cron schedule', () => {
     now = at(2030, 1, 2, 9, 0, 5).getTime();
     await d.tick();
     expect(created).toHaveLength(2);
+  });
+
+  it('an audit round that cannot be read stores and tells nothing, does not stop the round, and is tried again in the next slot', async () => {
+    let now = at(2030, 1, 1, 9, 0, 0).getTime();
+    let broken = true;
+    let loads = 0;
+    const wrote: string[] = [];
+    const d = await build(() => now, [], [], {
+      load: async () => {
+        loads++;
+        if (broken) throw new Error('no read');
+        return { tasks: [{ id: 7, state: 'running', updatedAt: new Date(now - 3_600_000).toISOString() }] };
+      },
+      addThread: async () => void wrote.push('told'),
+      persist: async (f) => void wrote.push(f.id),
+    });
+    await d.tick();
+    now += 1_800_000;
+    await d.tick();
+    await d.tick();
+    expect(loads).toBeGreaterThan(0);
+    const failed = loads;
+    expect(wrote).toEqual([]);
+    broken = false;
+    now += 1_800_000;
+    await d.tick();
+    expect(loads).toBe(failed + 1);
+    expect(wrote).toEqual(['audit:stalled-task:7', 'told']);
   });
 });

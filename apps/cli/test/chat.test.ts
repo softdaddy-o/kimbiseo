@@ -299,11 +299,15 @@ describe('kim chat with no server', { timeout: 150_000 }, () => {
     expect(await inLedger(h, (be) => be.ledger.inbox({}))).toHaveLength(1);
   });
 
-  it('one word that is a slip away from a command name is not sent as a sentence', async () => {
+  it('one word that is no command is refused and written nowhere', async () => {
     const h = home();
     const r = await kim(h, ['stauts']);
     expect(r.code).not.toBe(0);
     expect(r.stderr).toMatch(/unknown command 'stauts'/);
+    expect((await kim(h, ['doctor'])).stderr).toMatch(/unknown command 'doctor', did you mean `kim health`\? \(nothing was sent/);
+    const hello = await kim(h, ['hello', '--task', '1']);
+    expect(hello.code).toBe(1);
+    expect(hello.stderr).toMatch(/unknown command 'hello'; kim --help lists the commands \(nothing was sent/);
     expect(await inLedger(h, (be) => be.ledger.inbox({}))).toHaveLength(0);
   });
 });

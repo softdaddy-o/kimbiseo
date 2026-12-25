@@ -59,7 +59,7 @@ export function bareChatArgv(argv: string[]): string[] {
 }
 
 /** Words a user tries for a command that is named differently; the answer says the real command. */
-const COMMAND_GUESSES: Readonly<Record<string, string>> = { resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls', doctor: 'kim health' };
+const COMMAND_GUESSES: ReadonlyMap<string, string> = new Map(Object.entries({ resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls', doctor: 'kim health' }));
 
 /**
  * A single word that names no command: it is refused and never becomes a request, because a mistyped or guessed command must not become a task. `command` is
@@ -72,7 +72,7 @@ export function unknownWord(argv: string[], commandNames: ReadonlySet<string>, n
   if (word === '' || commandNames.has(word) || /\s/.test(word)) return null;
   const lower = word.toLowerCase();
   const near = [...commandNames].find((c) => nearMiss(lower, c));
-  return { word, command: nested.get(lower) ?? COMMAND_GUESSES[lower] ?? (near === undefined ? null : `kim ${near}`) };
+  return { word, command: nested.get(lower) ?? COMMAND_GUESSES.get(lower) ?? (near === undefined ? null : `kim ${near}`) };
 }
 
 /** One insertion, deletion, replacement or swap of two neighbours turns one word into the other. */
