@@ -29,43 +29,10 @@ const AUTHOR = 'user';
 const CHANNEL = 'cli';
 const NO_JUDGMENT = 'no judgment plugin is installed, so the entry stays new until one is';
 /** Options that take a value, so that the bare form can tell the text from an option value. */
-const VALUE_OPTIONS = new Set(['--task', '--wait', '--command-id', '--owner-words']);
+const VALUE_OPTIONS = new Set(['--task', '--wait', '--command-id', '--owner-words', '--file']);
 
-/**
- * The bare form `kim "<text>" [--task <id>]`: when the only positional argument is not a command name, it is the text of
- * `kim chat`. A word that is a command name runs the command, and two or more positional words are not text (`kim do x` stays an
- * unknown command). Returns the arguments to parse.
- */
-export function bareChatArgv(argv: string[], commandNames: ReadonlySet<string>): string[] {
-  const positional: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i] as string;
-    if (a === '-h' || a === '--help' || a === '-V' || a === '--version') return argv;
-    if (a.startsWith('-')) {
-      if (VALUE_OPTIONS.has(a)) i++;
-      continue;
-    }
-    positional.push(a);
-  }
-  const word = positional[0] as string;
-  if (positional.length !== 1 || commandNames.has(word)) return argv;
-  // A single word that is one slip away from a command name is a typo, not a sentence: the parser answers with its own suggestion.
-  if (word.length >= 4 && !/\s/.test(word) && [...commandNames].some((c) => nearMiss(word, c))) return argv;
-  return ['chat', ...argv];
-}
-
-/** Words a user tries for a command that is named differently; the answer says the real command. */
-const COMMAND_GUESSES: Readonly<Record<string, string>> = { resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls' };
-
-/** Sub-command names that are also ordinary words: a lone one may be text, so it is not refused. */
-const PLAIN_WORDS: ReadonlySet<string> = new Set(['test', 'start', 'wait', 'check', 'add', 'remove', 'set', 'request', 'title', 'map', 'install', 'away', 'progress']);
-
-/**
- * A single bare word that names a sub-command of another command (`whoami` is `auth whoami`), or a guess from the table above, is
- * a slip, not a request: it must not become a task. Returns the command to suggest, or null when the word may be text.
- * `nested` maps a sub-command name to the full command that has it.
- */
-export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string>, nested: ReadonlyMap<string, string>): { word: string; command: string } | null {
+/** The words of a command line that are no option and no value of one; null when it asks for the help or the version. */
+function positionalOf(argv: readonly string[]): string[] | null {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
@@ -76,12 +43,36 @@ export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string
     }
     positional.push(a);
   }
-  const word = positional[0];
-  if (positional.length !== 1 || word === undefined || commandNames.has(word) || /\s/.test(word)) return null;
+  return positional;
+}
+
+/**
+ * The bare form `kim "<text>" [--task <id>]`: when the only positional argument is a sentence (it has a space), it is the text of `kim chat`. One word is
+ * never sent this way (`unknownWord` refuses it), and two or more positional words are not text (`kim do x` stays an unknown command). Returns the
+ * arguments to parse.
+ */
+export function bareChatArgv(argv: string[]): string[] {
+  const positional = positionalOf(argv);
+  if (positional === null) return argv;
+  const sentence = positional.length === 1 && /\s/.test((positional[0] as string).trim());
+  return sentence || (positional.length === 0 && argv.includes('--file')) ? ['chat', ...argv] : argv;
+}
+
+/** Words a user tries for a command that is named differently; the answer says the real command. */
+const COMMAND_GUESSES: Readonly<Record<string, string>> = { resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls', doctor: 'kim health' };
+
+/**
+ * A single word that names no command: it is refused and never becomes a request, because a mistyped or guessed command must not become a task. `command` is
+ * the one it probably meant (a sub-command of another command, a guess from the table above, or a name one slip away), or null. `nested` maps a sub-command
+ * name to the full command that has it.
+ */
+export function unknownWord(argv: string[], commandNames: ReadonlySet<string>, nested: ReadonlyMap<string, string>): { word: string; command: string | null } | null {
+  const positional = positionalOf(argv);
+  const word = positional?.length === 1 ? (positional[0] as string).trim() : '';
+  if (word === '' || commandNames.has(word) || /\s/.test(word)) return null;
   const lower = word.toLowerCase();
-  if (PLAIN_WORDS.has(lower)) return null;
-  const command = nested.get(lower) ?? COMMAND_GUESSES[lower];
-  return command === undefined ? null : { word, command };
+  const near = [...commandNames].find((c) => nearMiss(lower, c));
+  return { word, command: nested.get(lower) ?? COMMAND_GUESSES[lower] ?? (near === undefined ? null : `kim ${near}`) };
 }
 
 /** One insertion, deletion, replacement or swap of two neighbours turns one word into the other. */
@@ -416,7 +407,7 @@ export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
     .option('--wait <seconds>', 'one-shot: wait up to this long for the assistant\'s reply', '0')
     .option('--command-id <id>', 'one-shot: the command id, so that a repeat writes nothing')
     .option('--json', 'one-shot: print one JSON document')
-    .description('talk to KimBiseo in plain sentences: `kim chat "<text>"` sends one and exits, `kim chat` opens a conversation; `kim "<text>"` is the same as the first form. ' + FILE_HELP)
+    .description('talk to KimBiseo in plain sentences: `kim chat "<text>"` sends one and exits, `kim chat` opens a conversation; `kim "<text>"` is the same as the first form when the text has a space (one word that is no command is refused). ' + FILE_HELP)
     .action(async (given: string | undefined, o: { task?: string; wait: string; commandId?: string; json?: boolean; file?: string; ownerWords: string[] }) => {
       const got = textFrom(given, o.file);
       if (!got.ok) {

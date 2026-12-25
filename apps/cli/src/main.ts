@@ -30,7 +30,7 @@ import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
 import { FILE_HELP, addTextFileOptions, textFrom } from './text-input.js';
 import { webBaseOf, decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
-import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
+import { bareChatArgv, registerChat, unknownWord } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
@@ -4443,17 +4443,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // A refused pack command is silent on other runs; it is said when the user names that pack.
   for (const w of packWarnings) if (argv[0] !== undefined && w.startsWith(`pack ${argv[0]}:`)) io.err(w);
 
-  // `kim "<text>"` is `kim chat "<text>"` when the one word is not a command name.
+  // `kim "<text>"` is `kim chat "<text>"` when the text is a sentence.
   const commandNames = new Set([...program.commands.flatMap((c) => [c.name(), ...c.aliases()]), 'help']);
-  // A one-word slip such as `kim whoami` must not become a task: name the command it probably meant.
+  // One word that is no command must not become a task: refuse it and name the command it probably meant.
   const nested = new Map<string, string>();
   for (const c of program.commands) for (const sub of c.commands) if (!nested.has(sub.name()) || c.name() === 'auth') nested.set(sub.name(), `kim ${c.name()} ${sub.name()}`);
-  const slip = mistypedCommand(argv, commandNames, nested);
+  const slip = unknownWord(argv, commandNames, nested);
   if (slip !== null) {
-    io.err(`error: unknown command '${slip.word}', did you mean \`${slip.command}\`? (nothing was sent; to send it as a request, write it as a sentence or use kim chat "<text>")`);
+    io.err(`error: unknown command '${slip.word}'${slip.command === null ? '; kim --help lists the commands' : `, did you mean \`${slip.command}\`?`} (nothing was sent; to send it as a request, write it as a sentence or use kim chat "<text>")`);
     process.exitCode = 1;
     return;
   }
   addTextFileOptions(program);
-  await program.parseAsync(grantRunArgv(bareChatArgv(argv, commandNames)), { from: 'user' });
+  await program.parseAsync(grantRunArgv(bareChatArgv(argv)), { from: 'user' });
 }

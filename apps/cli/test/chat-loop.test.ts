@@ -4,49 +4,42 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
-import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, mistypedCommand, chatLoop, specGapAnswerFor } from '../src/chat.js';
+import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, chatLoop, specGapAnswerFor, unknownWord } from '../src/chat.js';
 import type { Backend } from '../src/backend.js';
 
 // The conversation loop and the argument rules against a stand-in ledger: no process, no socket, no database.
 
 const COMMANDS = new Set(['run', 'show', 'status', 'chat', 'help', 'take']);
 
-describe('bareChatArgv: `kim "<text>"` is `kim chat "<text>"`', () => {
-  it('turns one word or one sentence that is not a command into chat, keeping the options', () => {
-    expect(bareChatArgv(['fix the build'], COMMANDS)).toEqual(['chat', 'fix the build']);
-    expect(bareChatArgv(['fix the build', '--task', 'task-1'], COMMANDS)).toEqual(['chat', 'fix the build', '--task', 'task-1']);
-    expect(bareChatArgv(['--task', 'task-1', 'fix it'], COMMANDS)).toEqual(['chat', '--task', 'task-1', 'fix it']);
-    expect(bareChatArgv(['hello', '--json'], COMMANDS)).toEqual(['chat', 'hello', '--json']);
+describe('bareChatArgv: `kim "<sentence>"` is `kim chat "<sentence>"`', () => {
+  it('turns a sentence or a text file into chat, keeping the options', () => {
+    expect(bareChatArgv(['fix the build'])).toEqual(['chat', 'fix the build']);
+    expect(bareChatArgv(['fix the build', '--task', 'task-1'])).toEqual(['chat', 'fix the build', '--task', 'task-1']);
+    expect(bareChatArgv(['--task', 'task-1', 'fix it'])).toEqual(['chat', '--task', 'task-1', 'fix it']);
+    expect(bareChatArgv(['--file', 'a.txt', '--task', '7'])).toEqual(['chat', '--file', 'a.txt', '--task', '7']);
   });
 
-  it('leaves a command name, several words, help and version alone, so `kim do x` is still an unknown command', () => {
-    expect(bareChatArgv(['show', 'task-1'], COMMANDS)).toEqual(['show', 'task-1']);
-    expect(bareChatArgv(['status'], COMMANDS)).toEqual(['status']);
-    expect(bareChatArgv(['do', 'x'], COMMANDS)).toEqual(['do', 'x']);
-    expect(bareChatArgv(['chat', 'hi'], COMMANDS)).toEqual(['chat', 'hi']);
-    expect(bareChatArgv(['--help'], COMMANDS)).toEqual(['--help']);
-    expect(bareChatArgv(['-V'], COMMANDS)).toEqual(['-V']);
-    expect(bareChatArgv([], COMMANDS)).toEqual([]);
-    expect(bareChatArgv(['--task', 'task-1'], COMMANDS)).toEqual(['--task', 'task-1']);
-    // one word a slip away from a command name is a typo: the parser's own suggestion answers it
-    expect(bareChatArgv(['stauts'], COMMANDS)).toEqual(['stauts']);
-    expect(bareChatArgv(['shw'], COMMANDS)).toEqual(['chat', 'shw']);
-    expect(bareChatArgv(['hello'], COMMANDS)).toEqual(['chat', 'hello']);
+  it('leaves one word, a command, several words, help and version alone', () => {
+    for (const argv of [['hello'], ['hello', '--json'], ['status'], ['do', 'x'], ['show', 'task-1'], ['chat', 'hi'], ['--help'], ['fix the build', '--help'], ['-V'], [], ['--task', 'task-1']]) expect(bareChatArgv(argv)).toEqual(argv);
   });
 });
 
-describe('mistypedCommand: a one-word slip is not a request', () => {
-  const nested = new Map([['whoami', 'kim auth whoami']]);
-  it('names the command for a sub-command word and for a known guess, and leaves real text alone', () => {
-    expect(mistypedCommand(['whoami'], COMMANDS, nested)).toEqual({ word: 'whoami', command: 'kim auth whoami' });
-    expect(mistypedCommand(['--task', '12', 'whoami'], COMMANDS, nested)?.word).toBe('whoami');
-    expect(mistypedCommand(['test'], COMMANDS, new Map([['test', 'kim plugin test']]))).toBeNull();
-    expect(mistypedCommand(['resources'], COMMANDS, nested)?.command).toBe('kim machines');
-    expect(mistypedCommand(['whoami', '--json'], COMMANDS, nested)?.command).toBe('kim auth whoami');
-    expect(mistypedCommand(['hello'], COMMANDS, nested)).toBeNull();
-    expect(mistypedCommand(['fix the build'], COMMANDS, nested)).toBeNull();
-    expect(mistypedCommand(['whoami', 'x'], COMMANDS, nested)).toBeNull();
-    expect(mistypedCommand(['status'], COMMANDS, nested)).toBeNull();
+describe('unknownWord: one word that is no command is refused, never sent', () => {
+  const nested = new Map([['whoami', 'kim auth whoami'], ['test', 'kim plugin test']]);
+  const said = (...argv: string[]) => unknownWord(argv, COMMANDS, nested);
+  it('names the command it probably meant, or none', () => {
+    expect(said('whoami')).toEqual({ word: 'whoami', command: 'kim auth whoami' });
+    expect(said('whoami', '--json')?.command).toBe('kim auth whoami');
+    expect(said('--task', '12', 'test')?.command).toBe('kim plugin test');
+    expect(said('resources')?.command).toBe('kim machines');
+    expect(said('doctor')?.command).toBe('kim health');
+    expect(said('stauts')?.command).toBe('kim status');
+    expect(said('shw')?.command).toBe('kim show');
+    expect(said('hello')).toEqual({ word: 'hello', command: null });
+    expect(said('hello', '--task', '12')).toEqual({ word: 'hello', command: null });
+  });
+  it('says nothing for a command, a sentence, several words, a text file and help', () => {
+    for (const argv of [['status'], ['fix the build'], ['whoami', 'x'], ['chat', 'hello'], ['--file', 'a.txt'], ['doctor', '--help'], []]) expect(said(...argv)).toBeNull();
   });
 });
 
