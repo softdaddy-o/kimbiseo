@@ -1246,11 +1246,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('<id>', 'the decision id')
     .argument('[option]', 'the option letter (A to F)')
     .option('--accept-recommended', 'choose the recommended option')
-    .option('--note <text>', 'why (at most 400 characters)')
+    .option('--text <text>', 'answer in your own words instead of an option (at most 4000 characters, kept as typed)')
+    .option('--note <text>', 'why, with an option (at most 400 characters)')
     .option('--json', 'print one JSON document')
-    .description('decide an open decision (the owner only); the same path as kim todo answer decision:<id> and the web button')
-    .action(async (id: string, option: string | undefined, o: { acceptRecommended?: boolean; note?: string; json?: boolean }) => {
-      if ((option === undefined) === (o.acceptRecommended !== true)) {
+    .description('decide an open decision with an option or in your own words (the owner only); the same path as kim todo answer decision:<id> and the web button')
+    .action(async (id: string, option: string | undefined, o: { acceptRecommended?: boolean; text?: string; note?: string; json?: boolean }) => {
+      if ([option !== undefined, o.acceptRecommended === true, o.text !== undefined].filter(Boolean).length !== 1) {
         io.err(decisionRefusedText('answer-shape'));
         process.exitCode = 2;
         return;
@@ -1258,7 +1259,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await b.ledger.decideDecision({ commandId: newCommandId('dcd'), id, by: 'user', ...(option !== undefined ? { choice: option.toUpperCase() } : { acceptRecommended: true }), ...(o.note !== undefined ? { note: o.note } : {}) } as never);
+          const r = await b.ledger.decideDecision({ commandId: newCommandId('dcd'), id, by: 'user', ...(option !== undefined ? { choice: option.toUpperCase() } : o.text !== undefined ? { answer: o.text } : { acceptRecommended: true }), ...(o.note !== undefined ? { note: o.note } : {}) } as never);
           emit(io, o.json, r, () => (r.ok ? io.out(`decided ${id}`) : io.err(decisionRefusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
         },
@@ -1862,7 +1863,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('[option]', 'the option to choose')
     .option('--value <path=value...>', 'a value of a specification question (repeat for each path)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--accept-recommended', 'choose the recommended option or accept the recommended values')
-    .option('--text <text>', 'your words: the answer of a question without options, or the reason that goes with an option (feedback, or what to do next with the option continue); `-` reads standard input')
+    .option('--text <text>', 'your words: the answer of a decision or of a question without options, or the reason that goes with an option (feedback, or what to do next with the option continue); `-` reads standard input')
     .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item)')
     .option('--json', 'print one JSON document')
     .description('answer an item that is a question')

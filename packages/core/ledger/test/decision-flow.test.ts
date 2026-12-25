@@ -149,6 +149,45 @@ describe('D2: decide', () => {
   });
 });
 
+describe('D2: an answer in the own words of the owner (2287)', () => {
+  const WORDS = '  Not A, not B.\n\n- first this\n- then \u201cthat\u201d  ';
+  it('closes the decision like an option: the same event and thread line, the words in the decision and as the comment of the owner', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    expect(await decide(h, USER, id, { choice: undefined, answer: WORDS })).toMatchObject({ ok: true, id, chosen: null });
+    expect(await meta(h, id)).toMatchObject({ state: 'decided', chosen: null, note: null, answer: WORDS, decidedBy: 'user', closedAt: null });
+    expect((await events(h, 'decision.decided')).map((e) => e.payload)).toEqual([{ artifactId: id }]);
+    const lines = (await h.c.thread({ taskId: t.id, limit: 100 } as never)) as Array<{ text: string; kind: string; by: string }>;
+    expect(lines.filter((e) => e.kind === 'system' && e.text.includes('decision.decided')).map((e) => JSON.parse(e.text))).toEqual([{ event: 'decision.decided', decisionId: id }]);
+    expect(lines.filter((e) => e.kind === 'comment').map((e) => [e.by, e.text])).toEqual([['user', WORDS]]);
+    // the task may file its next decision
+    expect(await file(h, session, t.id)).toMatchObject({ ok: true });
+  });
+  it('refuses blank words, more than one answer, a note with it, a caller that is not the owner, and a decision that is closed; nothing is written then', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    for (const [over, reason] of [[{ choice: undefined, answer: '' }, 'answer-empty'], [{ choice: undefined, answer: ' \n' }, 'answer-empty'], [{ answer: 'x' }, 'answer-shape'], [{ choice: undefined, answer: 'x', note: 'n' }, 'answer-shape'], [{ choice: undefined, answer: 'x'.repeat(4001) }, 'text-too-long']] as const) {
+      expect(await decide(h, USER, id, over)).toMatchObject({ ok: false, reason });
+    }
+    expect(await decide(h, session, id, { choice: undefined, answer: 'x' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await meta(h, id)).toMatchObject({ state: 'open' });
+    await ok(decide(h, USER, id, { choice: 'A' }));
+    expect(await decide(h, USER, id, { choice: undefined, answer: 'x' })).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await meta(h, id)).toMatchObject({ state: 'decided', chosen: 'A' });
+    expect(((await h.c.thread({ taskId: t.id, limit: 100 } as never)) as Array<{ kind: string }>).filter((e) => e.kind === 'comment')).toHaveLength(0);
+  });
+  it('an option and own words at once: one of them wins, the other is refused', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    const rs = await Promise.all([decide(h, USER, id, { choice: undefined, answer: 'mine' }), decide(h, USER, id, { choice: 'A' })]);
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    expect(rs.find((r) => !r.ok)).toMatchObject({ reason: 'not-open' });
+  });
+});
+
 describe('D2: the note of a decision is shown in the task thread (2212)', () => {
   it('a note on the choice becomes a comment of the owner; no note, no comment', async () => {
     const h = await boot();

@@ -762,6 +762,50 @@ describe('the todo page in a DOM', () => {
     expect(d.getElementById('page')!.textContent).toContain('Dismiss');
   });
 
+  it('a decision takes an answer in own words: the field keeps the draft and the focus over a refresh, sends it as typed once, and the closed page shows it', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    fake.ownerCards = { cards: cardsFixture(), notes: [] };
+    fake.decisionRow = { id: 'd1', taskId: 't1', kind: 'decision', meta: decisionMeta };
+    const dom = boot(fake, '#/decision/d1');
+    await signIn(dom);
+    await tick(60);
+    const d = dom.window.document;
+    const field = () => d.querySelector('#page .kw-todo-actions textarea') as HTMLTextAreaElement;
+    expect(field().getAttribute('aria-label')).toBe('Your own answer');
+    expect(d.querySelector('#page .kw-todo-dismiss input')).not.toBeNull(); // the reason of a dismissal stays its own field
+    expect(byText(d, 'Send my own answer').disabled).toBe(true);
+    const words = '  Neither.\nWait <b>a week</b>. ';
+    const first = field();
+    first.focus();
+    first.value = words;
+    first.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    expect(byText(d, 'Send my own answer').disabled).toBe(false);
+    fake.todoItems = cardItems().slice(1); // the data changes under the typing
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(80);
+    expect(field()).toBe(first);
+    expect(d.activeElement).toBe(first);
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    byText(d, 'Send my own answer').click();
+    await tick();
+    expect(d.getElementById('page')!.textContent).toContain('This item is not open any more.');
+    expect(field().value).toBe(words); // a refusal keeps the draft
+    fake.answerTodoRes = undefined;
+    fake.todoItems = [];
+    fake.decisionRow = { id: 'd1', taskId: 't1', kind: 'decision', meta: { ...decisionMeta, state: 'decided', answer: words, decidedBy: 'user', decidedAt: '2026-12-25T00:00:00.000Z' } };
+    const send = byText(d, 'Send my own answer');
+    send.click();
+    send.click(); // a double tap
+    await tick(80);
+    const calls = fake.calls.filter((c) => c.op === 'answerTodo');
+    expect(calls).toHaveLength(2); // the refused one and one more
+    expect(calls[1]!.req).toMatchObject({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', text: words });
+    expect(calls[1]!.req.choice).toBeUndefined();
+    expect(d.querySelector('#page .kw-own-answer')!.textContent).toBe(words);
+    expect(d.querySelector('#page textarea')).toBeNull();
+  });
+
   it('a failed todo read shows no list and no buttons, and the status says the refresh failed', async () => {
     const fake = fresh();
     fake.failOps.add('todo');

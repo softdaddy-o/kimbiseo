@@ -62,6 +62,35 @@ describe('kim decision', () => {
     expect((await kim(home, ['decision', 'show', next])).stdout).toContain(`link: http://example.test:1/#/decision/${next}`);
   });
 
+  it('takes an answer in own words, from an argument and from a file, and show, list and --json print it as typed', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-dec-'));
+    folders.push(dir);
+    const file = join(dir, 'd.json');
+    writeFileSync(file, JSON.stringify(body));
+    const task = await seedTask(home, 'work');
+    const fileOne = async () => (JSON.parse((await kim(home, ['decision', 'file', '--task', task, '--from', file, '--json'])).stdout) as { id: string }).id;
+    const id = await fileOne();
+    expect((await kim(home, ['decision', 'decide', id, '--text', '  '])).stderr).toContain('refused: answer-empty');
+    expect((await kim(home, ['decision', 'decide', id, 'A', '--text', 'x'])).stderr).toContain('refused: answer-shape');
+    const words = '\uB458 \uB2E4 \uC544\uB2C8\uB2E4.\n  C\uB85C \uD55C\uB2E4. `x` $(y)';
+    writeFileSync(join(dir, 'a.txt'), words);
+    const done = await kim(home, ['decision', 'decide', id, '--text-file', join(dir, 'a.txt')]);
+    expect(done.code, done.stderr).toBe(0);
+    const shown = (await kim(home, ['decision', 'show', id])).stdout;
+    expect(shown).toContain('decided in own words by user at ');
+    expect(shown).toContain(words.split('\n').map((l) => `  ${l}`).join('\n'));
+    expect((JSON.parse((await kim(home, ['decision', 'show', id, '--json'])).stdout) as { meta: { answer: string; chosen: null } }).meta).toMatchObject({ answer: words, chosen: null });
+    expect((await kim(home, ['decision', 'list', '--state', 'decided'])).stdout).toContain('decided (own words) ');
+    expect((await kim(home, ['show', task])).stdout).toContain(words.split('\n')[0]);
+    expect((await kim(home, ['decision', 'decide', id, '--text', 'again'])).stderr).toContain('refused: not-open');
+    const id2 = await fileOne();
+    const answered = await kim(home, ['todo', 'answer', `decision:${id2}`, '--text', 'my words']);
+    expect(answered.code, answered.stderr).toBe(0);
+    expect((await kim(home, ['decision', 'show', id2])).stdout).toContain('  my words');
+  });
+
   it('answers through kim todo answer decision:<id>, withdraws an open one, and refuses an unknown id and a bad file', async () => {
     const home = makeHome();
     homes.push(home);

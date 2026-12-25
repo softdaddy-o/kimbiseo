@@ -51,6 +51,13 @@ const paths: Array<[string, (h: H) => Promise<string>]> = [
     await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `decision:${filed.id}`, actor: 'user', choice: 'A', text: WORDS }));
     return t.id;
   }],
+  ['todo answer: a decision answered with words alone (the words are its answer)', async (h) => {
+    const t = await mk(h);
+    const opt = (label: string) => ({ label, pros: [], cons: [], effect: 'Does it.' });
+    const filed = (await h.c.fileDecision({ commandId: h.cid(), taskId: t.id, by: 'user', decision: { question: 'Which?', context: 'c', options: [opt('Keep'), opt('Change')], recommend: null, recommendWhy: null, reversible: true, whyNow: 'Blocks it.', waitCost: 'Idle.', undo: 'Redo.', evidence: [{ label: 'r', ref: 'report:1' }], noImages: 'nothing to compare' } })) as { ok: true; id: string };
+    await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `decision:${filed.id}`, actor: 'user', text: WORDS }));
+    return t.id;
+  }],
   ['the comment box of the task page (addThread comment)', async (h) => {
     const t = await mk(h);
     await ok(h.c.addThread({ commandId: h.cid(), taskId: t.id, by: 'user', kind: 'comment', text: WORDS } as never));

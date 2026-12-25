@@ -62,11 +62,31 @@ describe('answerTodo on a decision item', () => {
     const t = await mk(h);
     const id = await filed(h, t.id);
     expect(await answer(h, session, `decision:${id}`, { choice: 'A' })).toMatchObject({ ok: false });
-    expect(await answer(h, USER, `decision:${id}`, { text: 'x' })).toMatchObject({ ok: false, reason: 'answer-shape' });
+    expect(await answer(h, session, `decision:${id}`, { text: 'x' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await answer(h, USER, `decision:${id}`, { text: ' \n ' })).toMatchObject({ ok: false, reason: 'answer-empty' });
+    expect(await answer(h, USER, `decision:${id}`, { text: 'x'.repeat(4001) })).toMatchObject({ ok: false, reason: 'text-too-long' });
     expect(await answer(h, USER, `decision:${id}`, {})).toMatchObject({ ok: false, reason: 'answer-shape' });
     expect(await answer(h, USER, `decision:${id}`, { choice: 'A', acceptRecommended: true })).toMatchObject({ ok: false, reason: 'answer-shape' });
     expect(await answer(h, USER, `decision:${id}`, { choice: 'Z' })).toMatchObject({ ok: false });
     expect((await h.c.artifactsGet({ id }))?.meta).toMatchObject({ state: 'open' });
+  });
+
+  it('words alone are the answer, kept as typed, and close the item; sent twice they are one answer', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const id = await filed(h, t.id);
+    const words = '  Neither: wait for the next build.\n  Then ask again.\n';
+    const send = (over: Record<string, unknown> = {}) => h.as(USER).answerTodo({ commandId: 'todo-answer:x', itemId: `decision:${id}`, actor: 'user', text: words, ...over } as never);
+    const first = await send();
+    expect(first).toMatchObject({ ok: true, outcome: 'answered', taskId: t.id });
+    expect(await send()).toEqual(first);
+    const m = (await h.c.artifactsGet({ id }))?.meta as Record<string, unknown>;
+    expect(m).toMatchObject({ state: 'decided', chosen: null, note: null, answer: words, decidedBy: 'user' });
+    expect((await h.c.thread({ taskId: t.id, limit: 100 } as never) as Array<{ kind: string; text: string }>).filter((e) => e.kind === 'comment').map((e) => e.text)).toEqual([words]);
+    expect((await h.as(USER).todo({})).some((i) => i.id === `decision:${id}`)).toBe(false);
+    // the same command id with another answer was not taken, and is told so
+    expect(await send({ text: 'something else' })).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await send({ text: undefined, choice: 'A' })).toMatchObject({ ok: false, reason: 'not-open' });
   });
 
   it('replays the same command id to the same result', async () => {

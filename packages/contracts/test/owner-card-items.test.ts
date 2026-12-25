@@ -133,7 +133,7 @@ describe('ownerCardOfItem and the printer', () => {
   it('a decision item whose meta could not be read still shows its question and options, with Missing: decision-details', () => {
     const card = ownerCardOfItem({ id: 'decision:d1', taskId: '5', title: 'A task', since: '2030-01-02T03:04:05.000Z', origin: { source: 'decision', decisionId: 'd1', by: 'session:x', question: 'Which?', options: [{ id: 'A', label: 'Keep' }], recommend: null } });
     expect(card?.missing).toEqual(['decision-details']);
-    expect(card?.answerWith).toEqual(['A  kim decision decide d1 A   [button: A. Keep]']);
+    expect(card?.answerWith).toEqual(['A  kim decision decide d1 A   [button: A. Keep]', 'own words  kim decision decide d1 --text "..."   [button: Send my own answer]']);
   });
   it('prints lists as dashes and the answer lines under Answer with', () => {
     expect(renderOwnerCard({ kind: 'act', rows: [{ key: 'what', label: 'To do', text: 'x' }, { key: 'o', label: 'Options', list: ['a', 'b'] }], answerWith: ['a  cmd'], missing: [] }, '  ')).toEqual(['  To do: x', '  Options:', '    - a', '    - b', '  Answer with:', '    a  cmd']);

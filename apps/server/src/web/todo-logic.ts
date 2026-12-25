@@ -6,7 +6,7 @@
 // Everything here is decided from the items and the state table of action-items-web.md section 3: the page state, the groups, the buttons an item has, the
 // second tap of an irreversible question, and the request an answer sends. The view draws what these functions return and decides nothing.
 
-import { ACTION_KIND_NAMES, ACTION_KINDS } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, ACTION_KINDS, MAX_DECISION_ANSWER, MAX_DECISION_NOTE } from '@kimbiseo/contracts';
 
 const KIND_ORDER = JSON.stringify([...ACTION_KIND_NAMES]);
 const KIND_LABELS = JSON.stringify(Object.fromEntries(ACTION_KIND_NAMES.map((k) => [k, ACTION_KINDS[k].label])));
@@ -19,6 +19,8 @@ export const TODO_LOGIC_SCRIPT = String.raw`
   var KIND_LABELS = ${KIND_LABELS};
   /** The second tap of an irreversible answer must come within this time of the first. */
   var ARM_MS = 5000;
+  var MAX_ANSWER = ${MAX_DECISION_ANSWER};
+  var MAX_NOTE = ${MAX_DECISION_NOTE};
 
   function isOverdue(item, nowMs) { return typeof item.dueAt === 'string' && Date.parse(item.dueAt) <= nowMs; }
 
@@ -62,17 +64,29 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /**
    * What an item lets the owner do, from its data alone: a choice has one button per option (the recommended one marked), a value question has one field per
-   * path and "accept recommended", a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
+   * path and "accept recommended", a decision can also be answered in the owner's own words ("own"), a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
    */
   function controls(item) {
     if (item.origin && item.origin.source !== 'ask' && item.origin.source !== 'decision') return { kind: 'none', options: [], accept: false, ack: false };
     if (item.kind === 'read') return { kind: 'none', options: [], accept: false, ack: true };
     if (item.input && item.input.type === 'choice') {
       var rec = item.input.options.some(function (o) { return o.recommended; });
-      return { kind: 'choice', options: item.input.options.map(function (o) { return { id: o.id, recommended: o.recommended === true }; }), accept: rec, ack: false };
+      var out = { kind: 'choice', options: item.input.options.map(function (o) { return { id: o.id, recommended: o.recommended === true }; }), accept: rec, ack: false };
+      if (item.origin && item.origin.source === 'decision') out.own = true;
+      return out;
     }
     if (item.input && item.input.type === 'value') return { kind: 'value', options: [], accept: true, ack: false };
     return { kind: 'none', options: [], accept: false, ack: false };
+  }
+
+  var OWN_HINT = { ok: 'Kept exactly as you type it. If you press an option instead, your words go with it as a note.', long: 'Too long: at most {max} characters.', noNote: 'Too long for a note on an option (at most {max} characters); it can be sent as your own answer.' };
+  /** What the words typed on a decision can do now: be sent as the answer or not, and the line that says why. Counted from the draft, so the line stays while the page refreshes. */
+  function ownWords(text) {
+    var words = String(text || '');
+    if (words.trim() === '') return { send: false, hint: OWN_HINT.ok };
+    if (words.length > MAX_ANSWER) return { send: false, hint: OWN_HINT.long, max: MAX_ANSWER };
+    if (words.trim().length > MAX_NOTE) return { send: true, hint: OWN_HINT.noNote, max: MAX_NOTE };
+    return { send: true, hint: OWN_HINT.ok };
   }
 
   /**
@@ -86,7 +100,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
       id: row.id, taskId: row.taskId, state: m.state, question: m.question, context: m.context, reversible: m.reversible !== false, by: m.by,
       options: m.options.map(function (o) { return { id: o.id, label: o.label, pros: o.pros || [], cons: o.cons || [], recommended: o.id === m.recommend }; }),
       recommendWhy: m.recommend ? m.recommendWhy : null,
-      result: m.state === 'decided' ? { chosen: m.chosen, by: m.decidedBy, at: m.decidedAt, note: m.note } : m.state === 'withdrawn' ? { at: m.closedAt, by: m.closedBy || null, reason: m.closeReason || null, dismissed: !!m.closedBy && m.closedBy !== m.by } : null
+      result: m.state === 'decided' && typeof m.answer === 'string' ? { answer: m.answer, by: m.decidedBy, at: m.decidedAt } : m.state === 'decided' ? { chosen: m.chosen, by: m.decidedBy, at: m.decidedAt, note: m.note } : m.state === 'withdrawn' ? { at: m.closedAt, by: m.closedBy || null, reason: m.closeReason || null, dismissed: !!m.closedBy && m.closedBy !== m.by } : null
     };
   }
 
@@ -100,12 +114,13 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     return { kind: c.kind, rows: c.rows, missing: c.missing || [], commands: (c.answerWith || []).map(function (l) { return String(l).replace(/\s+\[button: .*\]$/, ''); }) };
   }
 
-  /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, ack. The command id is made from the item, so a double tap is one answer. */
+  /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, own (the owner's words alone, sent as typed), ack. The command id is made from the item, so a double tap is one answer. */
   function answerRequest(item, input) {
     var req = { commandId: 'todo-answer:' + item.id, itemId: item.id };
     if (input.ack) { req.commandId = 'todo-ack:' + item.id; req.ack = true; }
     else if (input.acceptRecommended) req.acceptRecommended = true;
     else if (input.values) req.values = input.values;
+    else if (input.own) { req.text = String(input.text); return req; }
     else req.choice = input.choice;
     // The owner's words go with the choice (feedback, or what to do next): one answer, one request, whichever surface.
     if (input.text && !input.ack && !input.values) { var said = String(input.text).trim(); if (said) req.text = said; }
@@ -128,6 +143,8 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     'invalid-choice': 'That option is not one of the choices.',
     'no-recommendation': 'This item has no recommended answer.',
     'answer-shape': 'Give exactly one answer.',
+    'answer-empty': 'Write your answer first.',
+    'text-too-long': 'Your words are too long. Nothing was sent.',
     'text-required': 'Write what to do next: Accept and continue needs your words.',
     'not-a-notice': 'This item cannot be acknowledged.',
     'item-not-answerable': 'This item is completed by its own fact, not by an answer.',
@@ -190,6 +207,6 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, ownWords: ownWords, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

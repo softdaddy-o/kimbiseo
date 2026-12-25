@@ -95,6 +95,8 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
     'w.name': () => Object.values(table('HELD_BY') as Record<string, { name: string; fixed?: boolean }>).filter((w) => w.fixed).map((w) => w.name),
     's.title': sectionTitles,
     's.emptyNote': () => all(report, `\\bemptyNote:[^\\n]*?\\?\\s*${QUOTED}`),
+    'w.hint': () => values('OWN_HINT'),
+    'TD.reasonText(todoState.reason)': () => all(/var REASONS = \{([\s\S]*?)\n  \};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
     't.label': () => ['In review', 'Question open'],
     'r.label': () => {
       const card = contracts('owner-card.ts');

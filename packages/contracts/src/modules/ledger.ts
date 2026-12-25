@@ -693,7 +693,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.30.0',
+  version: '2.31.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -936,10 +936,13 @@ export const ledgerContract = defineContract({
       req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), decision: json }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ existing: z.string().optional(), current: json.optional() })]),
     },
-    /** D2: the owner chooses an option (a letter), or takes the recommendation; nobody else may. The choice is stored in the decision only. */
+    /**
+     * D2: the owner chooses an option (a letter), takes the recommendation, or answers in their own words (`answer`, kept as typed); nobody else may. Exactly one of the three; `note` goes
+     * with an option only. The answer is stored in the decision only. `chosen` is null for an answer in own words.
+     */
     decideDecision: {
-      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), choice: z.string().optional(), acceptRecommended: z.boolean().optional(), note: z.string().max(400).optional() }),
-      res: z.union([z.object({ ok: z.literal(true), id: z.string(), chosen: z.string() }), Rejected.extend({ current: json.optional() })]),
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), choice: z.string().optional(), acceptRecommended: z.boolean().optional(), answer: z.string().optional(), note: z.string().max(400).optional() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), chosen: z.string().nullable() }), Rejected.extend({ current: json.optional() })]),
     },
     /** D3: the requester or the owner withdraws an `open` decision; the owner doing it is a dismissal of a wrong request, and an optional reason (up to 200 characters) is kept with it. */
     withdrawDecision: {

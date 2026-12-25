@@ -162,10 +162,24 @@ describe('the decision page (decision-requests.md 6)', () => {
   });
 
   it('has one button per option, the recommended one marked, and answers with the one answer request of kim todo answer', () => {
-    expect(T.controls(dItem())).toEqual({ kind: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }], accept: true, ack: false });
+    expect(T.controls(dItem())).toEqual({ kind: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }], accept: true, ack: false, own: true });
+    expect(T.controls(item()).own).toBeUndefined();
     expect(T.answerRequest(dItem(), { choice: 'A' })).toEqual({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', choice: 'A' });
     const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'choice:A', input: { choice: 'A' } }, NOW);
     expect(s.effect).toBeNull(); // irreversible: the first tap only arms
+  });
+
+  it('sends own words as typed, says when they cannot be sent, and keeps them with an option as its note', () => {
+    const words = '  mine\n ';
+    expect(T.answerRequest(dItem(), { own: true, text: words })).toEqual({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', text: words });
+    expect(T.answerRequest(dItem(), { choice: 'A', text: words })).toMatchObject({ choice: 'A', text: 'mine' });
+    expect(T.answerRequest(dItem(), { acceptRecommended: true, text: words })).toMatchObject({ acceptRecommended: true, text: 'mine' });
+    expect(T.ownWords(' \n').send).toBe(false);
+    expect(T.ownWords('x')).toMatchObject({ send: true });
+    expect(T.ownWords('x'.repeat(401))).toMatchObject({ send: true, max: 400 });
+    expect(T.ownWords('x'.repeat(4001))).toMatchObject({ send: false, max: 4000 });
+    const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'own', input: { own: true, text: 'x' } }, NOW);
+    expect(s.effect).toBeNull(); // irreversible: the first tap only arms, as for an option
   });
 
   it('dismisses a decision with a reason by the withdraw call, without a second tap, one command per item', () => {
@@ -182,6 +196,7 @@ describe('the decision page (decision-requests.md 6)', () => {
     expect(v).toMatchObject({ question: 'Which?', state: 'open', recommendWhy: 'w', result: null });
     expect(v.options.map((o: any) => [o.id, o.recommended, o.pros, o.cons])).toEqual([['A', false, ['p'], []], ['B', true, [], ['x']]]);
     expect(T.decisionView(row({ state: 'decided', chosen: 'A', decidedBy: 'user', decidedAt: 'T', note: 'ok' })).result).toEqual({ chosen: 'A', by: 'user', at: 'T', note: 'ok' });
+    expect(T.decisionView(row({ state: 'decided', answer: ' my\nwords ', decidedBy: 'user', decidedAt: 'T' })).result).toEqual({ answer: ' my\nwords ', by: 'user', at: 'T' });
     expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2' })).result).toEqual({ at: 'T2', by: null, reason: null, dismissed: false });
     expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2', closedBy: 'session:abc' })).result.dismissed).toBe(false);
     expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2', closedBy: 'user', closeReason: 'wrong' })).result).toEqual({ at: 'T2', by: 'user', reason: 'wrong', dismissed: true });

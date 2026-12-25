@@ -5,7 +5,7 @@ import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kim
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
-import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta } from '@kimbiseo/contracts';
+import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta, readDecisionReply } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
@@ -2109,33 +2109,34 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (!isDecisionOwner(caller)) throw new RequestRefused('not-owner');
           return null;
         });
-        if (early) return early;
         const row = await tx.get('artifacts', req.id);
         if (!row || row.kind !== 'decision') throw new RequestRefused('unknown');
         const parsed = DecisionMeta.safeParse(row.meta);
         if (!parsed.success) throw new RequestRefused('unreadable');
         const stored = parsed.data;
-        if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
-        if ((req.choice !== undefined) === (req.acceptRecommended === true)) throw new RequestRefused('answer-shape');
-        let chosen: string;
-        if (req.acceptRecommended === true) {
-          if (stored.recommend === null) throw new RequestRefused('no-recommendation');
-          chosen = stored.recommend;
-        } else {
-          chosen = req.choice as string;
-          if (!stored.options.some((o) => o.id === chosen)) throw new RequestRefused('invalid-choice');
+        const reply = readDecisionReply(stored, req);
+        // D4: a repeat is the same command id with the same answer. Another answer under a used id was not taken, so it is never told that it was.
+        if (early) {
+          const same = reply.ok && stored.state === 'decided' && reply.fields.chosen === stored.chosen && reply.fields.note === stored.note && reply.fields.answer === stored.answer;
+          if (!same) throw new RequestRefused('not-open', { current: { state: stored.state } });
+          return early;
         }
+        if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
+        if (!reply.ok) throw new RequestRefused(reply.reason);
+        const { chosen, note, answer } = reply.fields;
         const at = stamp(mkEnv(tx));
-        const next = DecisionMeta.parse({ ...stored, state: 'decided', chosen, note: req.note ?? null, decidedBy: caller, decidedAt: at });
+        const next = DecisionMeta.parse({ ...stored, state: 'decided', ...reply.fields, decidedBy: caller, decidedAt: at });
         if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
         const taskId = row.taskId as string;
         // History is not state: the event and the thread line name the decision and nothing else; the choice is read from the decision.
         await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: caller, payload: { artifactId: req.id }, at });
         await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: req.id }), runId: null, ref: null });
-        // The owner's note on the choice is their own words: the task thread carries it as a comment, so the task page shows it (the system line above stays id-only).
-        if (req.note !== undefined && req.note.trim() !== '') {
-          await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: req.note.trim(), runId: null, ref: null });
-          if (caller === 'user') await reopenForOwner(tx, mkEnv(tx), taskId, req.note.trim(), req.commandId);
+        // The owner's words (their own answer, or the note on a choice) are also said in the task thread as their comment, so the task page and the next run read them. The comment is
+        // the record of what was said; the answer of the decision is read from the decision only (the system line above stays id-only).
+        const said = answer ?? note;
+        if (said !== null) {
+          await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: said, runId: null, ref: null });
+          if (caller === 'user') await reopenForOwner(tx, mkEnv(tx), taskId, said, req.commandId);
         }
         const result = { ok: true as const, id: req.id, chosen };
         await remember(tx, req.commandId, result, at);
@@ -2478,16 +2479,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async answerTodo(req) {
       const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
-      // A decision (`decision:<id>`) has one answer path, `decideDecision` (decision-requests.md 3, D2): the same operation `kim decision decide` and the web click call. Only a choice or the
-      // recommendation answers it; who may is judged there (the owner), with the caller this call already carries.
+      // A decision (`decision:<id>`) has one answer path, `decideDecision` (decision-requests.md 3, D2): the same operation `kim decision decide` and the web click call. A choice, the
+      // recommendation or the owner's words alone answer it; who may is judged there (the owner), with the caller this call already carries.
       const decisionId = decisionIdOfItem(req.itemId);
       if (decisionId !== null) {
-        // The owner's words may come with the choice: they are the note of the decision, and the decision writes the note to the task thread (one answer path for every surface).
-        if (req.ack === true || req.values !== undefined || [req.choice !== undefined, req.acceptRecommended === true].filter(Boolean).length !== 1) return rej('answer-shape') as never;
-        // A decision keeps at most 400 characters of words; longer words are refused, never cut (the owner words stay verbatim or are not taken).
-        const note = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : undefined;
-        if (note !== undefined && note.length > 400) return rej('text-too-long') as never;
-        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...(req.choice !== undefined ? { choice: req.choice } : { acceptRecommended: true }), ...(note !== undefined ? { note } : {}) } as never, undefined as never)) as { ok: boolean; reason?: string };
+        // Words alone are the answer, exactly as typed; words with a choice are its note. The decision judges both and writes them to the task thread (one answer path for every surface).
+        if (req.ack === true || req.values !== undefined) return rej('answer-shape') as never;
+        const picked = { ...(req.choice !== undefined ? { choice: req.choice } : {}), ...(req.acceptRecommended === true ? { acceptRecommended: true } : {}) };
+        const words = req.text === undefined ? {} : Object.keys(picked).length > 0 ? { note: req.text } : { answer: req.text };
+        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...picked, ...words } as never, undefined as never)) as { ok: boolean; reason?: string };
         if (!r.ok) return rej(r.reason ?? 'refused') as never;
         const row = await storage.transaction((tx) => tx.get('artifacts', decisionId));
         return { ok: true, itemId: req.itemId, taskId: (row?.taskId as string | undefined) ?? null, state: null, outcome: 'answered' } as never;

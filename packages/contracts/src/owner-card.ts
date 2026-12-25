@@ -6,6 +6,9 @@ import { DecisionMeta, decisionFieldsMissing } from './decision.js';
 export type OwnerCardRow = { key: string; label: string; text?: string; list?: string[] };
 export type OwnerCard = { kind: 'decide' | 'review' | 'submit' | 'act' | 'spec'; rows: OwnerCardRow[]; answerWith: string[]; missing: string[] };
 
+/** The answer lines of a decision: one per option, then the owner's own words. */
+const decisionAnswerLines = (id: string, options: readonly { id: string; label: string }[]): string[] => [...options.map((o) => `${o.id}  kim decision decide ${id} ${o.id}   [button: ${o.id}. ${o.label}]`), `own words  kim decision decide ${id} --text "..."   [button: Send my own answer]`];
+
 /** The card of a decision. `missing` names the required fields a row filed before them lacks; it is also the first row, so a weak card is visible at a glance. */
 export function ownerCardOfDecision(id: string, meta: DecisionMeta): OwnerCard {
   const missing = decisionFieldsMissing(meta);
@@ -24,7 +27,7 @@ export function ownerCardOfDecision(id: string, meta: DecisionMeta): OwnerCard {
   if (meta.evidence.length > 0) rows.push({ key: 'evidence', label: 'Evidence', list: meta.evidence.map((e) => `${e.label}: ${e.ref}`) });
   else if (meta.noEvidence !== null) rows.push({ key: 'evidence', label: 'Evidence', text: `none (${meta.noEvidence})` });
   rows.push({ key: 'undo', label: 'Undo', text: meta.reversible ? (meta.undo ?? '(not written)') : 'cannot be undone' });
-  return { kind: 'decide', rows, answerWith: meta.options.map((o) => `${o.id}  kim decision decide ${id} ${o.id}   [button: ${o.id}. ${o.label}]`), missing };
+  return { kind: 'decide', rows, answerWith: decisionAnswerLines(id, meta.options), missing };
 }
 
 // ---- the result report (a review card reads it, `kim submit` checks it) --------------------------------------------------------
@@ -216,7 +219,7 @@ export function ownerCardOfItem(item: { id: string; taskId: string | null; title
     const id = String(o.decisionId);
     if (src.decision) return ownerCardOfDecision(id, src.decision);
     const options = (o.options as { id: string; label: string }[]) ?? [];
-    return { kind: 'decide', rows: [{ key: 'missing', label: 'Missing', text: 'decision-details' }, { key: 'what', label: 'To decide', text: String(o.question) }, { key: 'options', label: 'Options', list: options.map((x) => `${x.id}. ${x.label}`) }], answerWith: options.map((x) => `${x.id}  kim decision decide ${id} ${x.id}   [button: ${x.id}. ${x.label}]`), missing: ['decision-details'] };
+    return { kind: 'decide', rows: [{ key: 'missing', label: 'Missing', text: 'decision-details' }, { key: 'what', label: 'To decide', text: String(o.question) }, { key: 'options', label: 'Options', list: options.map((x) => `${x.id}. ${x.label}`) }], answerWith: decisionAnswerLines(id, options), missing: ['decision-details'] };
   }
   if (o.source === 'change') return ownerCardOfChange(item, { ref: String(o.ref), description: String(o.description) });
   if (o.source !== 'ask') return null;

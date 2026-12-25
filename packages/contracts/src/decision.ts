@@ -15,6 +15,9 @@ export type DecisionState = z.infer<typeof DecisionState>;
 export const MAX_OPEN_DECISIONS = 20;
 /** The most serialized bytes of the stored meta of one decision. */
 export const MAX_DECISION_BYTES = 16384;
+/** The most characters of the owner's own answer (as the comment box of a task), and of the note that goes with an option. Longer words are refused, never cut. */
+export const MAX_DECISION_ANSWER = 4000;
+export const MAX_DECISION_NOTE = 400;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** One evidence link of the owner card (owner-card.md 2): a short label and where it is (a report ref, a link, a change list). */
@@ -69,8 +72,11 @@ export const DecisionMeta = z
     recommendWhy: text(400).nullable(),
     reversible: z.boolean(),
     ...cardFields,
+    /** The answer of a `decided` decision is exactly one of `chosen` (an option, `note` may go with it) and `answer` (the owner's own words, kept as typed: never trimmed). */
     chosen: DecisionOptionId.nullable(),
-    note: text(400).nullable(),
+    note: text(MAX_DECISION_NOTE).nullable(),
+    /** Present only on a decision answered in the owner's own words, so every other row is the same as before this field. */
+    answer: z.string().max(MAX_DECISION_ANSWER).refine((s) => s.trim() !== '', 'blank').optional(),
     decidedBy: z.string().min(1).nullable(),
     decidedAt: z.string().nullable(),
     closedAt: z.string().nullable(),
@@ -78,7 +84,12 @@ export const DecisionMeta = z
     closedBy: z.string().min(1).nullable().default(null),
     closeReason: text(200).nullable().default(null),
   })
-  .strict();
+  .strict()
+  .superRefine((d, ctx) => {
+    const answers = (d.chosen !== null ? 1 : 0) + (d.answer !== undefined ? 1 : 0);
+    if (answers !== (d.state === 'decided' ? 1 : 0)) ctx.addIssue({ code: 'custom', path: ['answer'], message: 'a decided decision has one answer, any other has none' });
+    if (d.answer !== undefined && d.note !== null) ctx.addIssue({ code: 'custom', path: ['note'], message: 'only with an option' });
+  });
 export type DecisionMeta = z.infer<typeof DecisionMeta>;
 
 /** The meta of a decision just filed: the letters are assigned in order, and nothing is chosen. */
@@ -106,6 +117,34 @@ export function newDecisionMeta(input: DecisionInput, by: string): DecisionMeta 
     closedBy: null,
     closeReason: null,
   };
+}
+
+/** What the owner sends to decide: exactly one of an option letter, the recommendation and their own words; a note goes with an option only. */
+export interface DecisionReply {
+  choice?: string | undefined;
+  acceptRecommended?: boolean | undefined;
+  answer?: string | undefined;
+  note?: string | undefined;
+}
+/** The answer as the stored meta keeps it. */
+export type DecisionAnswer = Pick<DecisionMeta, 'chosen' | 'note' | 'answer'>;
+
+/** The one reading of a reply against a decision (decision-requests.md 3, D2): the fields to store, or the reason it is refused. */
+export function readDecisionReply(d: Pick<DecisionMeta, 'options' | 'recommend'>, r: DecisionReply): { ok: true; fields: DecisionAnswer } | { ok: false; reason: string } {
+  const no = (reason: string) => ({ ok: false as const, reason });
+  if ([r.choice !== undefined, r.acceptRecommended === true, r.answer !== undefined].filter(Boolean).length !== 1) return no('answer-shape');
+  if (r.answer !== undefined) {
+    if (r.note !== undefined) return no('answer-shape');
+    if (r.answer.trim() === '') return no('answer-empty');
+    if (r.answer.length > MAX_DECISION_ANSWER) return no('text-too-long');
+    return { ok: true, fields: { chosen: null, note: null, answer: r.answer } };
+  }
+  if (r.acceptRecommended === true && d.recommend === null) return no('no-recommendation');
+  const chosen = r.acceptRecommended === true ? d.recommend : (d.options.find((o) => o.id === r.choice)?.id ?? null);
+  if (chosen === null) return no('invalid-choice');
+  const note = r.note?.trim() ?? '';
+  if (note.length > MAX_DECISION_NOTE) return no('text-too-long');
+  return { ok: true, fields: { chosen, note: note === '' ? null : note } };
 }
 
 /**

@@ -35,15 +35,20 @@ describe('decision text forms', () => {
     expect(out).toContain('Undo: cannot be undone');
     expect(out).toContain('Answer with:');
     expect(out).toContain('  B  kim decision decide d1 B   [button: B. Change]');
+    expect(out).toContain('  own words  kim decision decide d1 --text "..."   [button: Send my own answer]');
     expect(out.at(-1)).toBe('link: http://host:1/#/decision/d1');
     expect(decisionLine(row(meta))).toContain('open  Which?  by session:abc  task #7');
   });
 
   it('shows a decided one with the choice and an unreadable one as such, and every refusal of the handlers has a next step', () => {
     expect(renderDecision(row({ ...meta, state: 'decided', chosen: 'A', decidedBy: 'user', decidedAt: 'T', note: 'ok' }))).toContain('decided: A by user at T: ok');
+    const own = row({ ...meta, state: 'decided', answer: 'Neither.\n  Wait a week.', decidedBy: 'user', decidedAt: 'T' });
+    expect(renderDecision(own).slice(-3)).toEqual(['decided in own words by user at T:', '  Neither.', '    Wait a week.']);
+    expect(renderDecision(own).join('\n')).not.toContain('Answer with:');
+    expect(decisionLine(own)).toContain('decided (own words) "Neither. Wait a week."  Which?');
     expect(decisionLine(row({ x: 1 }))).toContain('unreadable');
     expect(renderDecision(row({ x: 1 }))).toEqual(['d1  (unreadable decision)']);
-    for (const r of ['identity-required', 'caller-not-allowed', 'evidence-invalid:decision', 'decision-too-large', 'no-such-task', 'task-closed', 'open-decision-exists', 'too-many-open', 'not-owner', 'unknown', 'unreadable', 'not-open', 'answer-shape', 'no-recommendation', 'invalid-choice']) expect(DECISION_HINTS[r], r).toBeTruthy();
+    for (const r of ['identity-required', 'caller-not-allowed', 'evidence-invalid:decision', 'decision-too-large', 'no-such-task', 'task-closed', 'open-decision-exists', 'too-many-open', 'not-owner', 'unknown', 'unreadable', 'not-open', 'answer-shape', 'no-recommendation', 'invalid-choice', 'answer-empty', 'text-too-long']) expect(DECISION_HINTS[r], r).toBeTruthy();
     expect(decisionRefusedText('not-open')).toContain('refused: not-open (');
   });
 });

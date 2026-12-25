@@ -16,7 +16,7 @@ Status: design, no code. Written against main `4aeed2e`.
 2. **The item reuses the kind `decide`.** `ACTION_KINDS.decide` (input `choice`, bucket `decide`) already says "the owner picks an option"; the owner report and `kim todo` list it with no change. Only the source differs: `origin = {source: 'decision', decisionId, by, taskId}`.
 3. **Option ids are letters the ledger assigns (A, B, C, ...).** The chair clicks "B"; a session cannot invent an id that collides or is hard to type. The CLI and the web show the letter next to the label.
 4. **One decide path.** `kim decision decide`, `kim todo answer decision:<id>` and the web button all end in `ledger.decideDecision`. The web has no logic of its own (core.md NOD 25: the CLI is 1:1 with the web).
-5. **Choosing writes the choice, not the consequence.** The ledger cannot know what "B" means for a task. It stores `chosen`, `decidedBy` and `decidedAt` in the artifact `meta`, the only place they live, and appends one thread line and one event that carry only the decision id; a session reads the choice with `kim decision show`. Automatic follow-up (wake the requester, promote the task) is an open point, not hidden behaviour.
+5. **Choosing writes the choice, not the consequence.** The ledger cannot know what "B" means for a task. It stores the answer (`chosen`, or `answer` for the owner's own words), `decidedBy` and `decidedAt` in the artifact `meta`, the only place they live, and appends one thread line and one event that carry only the decision id; a session reads the choice with `kim decision show`. Automatic follow-up (wake the requester, promote the task) is an open point, not hidden behaviour.
 6. **The owner decides; a coordinator does not.** A decision request exists so that the choice is the owner's. This is the opposite of `REQUEST_ACTORS.resolve`, where a coordinator may apply. "Owner" is one rule, `callerOf(...) = user` (section 4), and the assignee of the item is not a choice of the requester (point 7). Changing it is one constant (open point D-1).
 7. **A decision is the owner's by definition; there is no assignee field.** The chair asked that the assignee be the owner. Making that a stored field would let a session name someone else (or nobody), and sessions may not assign. So the rule is fixed and derived: the item of an open decision is always assigned to the owners of the task's project (`settings.actors.owners`, default `DEFAULT_OWNERS` = `person:owner`), whatever the task's own assignees are, so it is always on the owner's to-do list. The task's own assignees are not changed by a decision: they say who works the task, and a decision about a task that nobody is working (a backlog task) is not work on it. The owner is told by the item, not by a reassignment of the task.
 
@@ -53,11 +53,16 @@ Status: design, no code. Written against main `4aeed2e`.
 | `recommendWhy` | text up to 400 characters; required when `recommend` is set | D1 |
 | `reversible` | boolean: whether the choice can be undone later (shown to the owner) | D1 |
 | `chosen` | an option id or null; set by D2 only | D2 |
-| `note` | owner comment up to 400 characters or null | D2 |
+| `answer` | the owner's own words, 1 to 4000 characters, not blank, kept exactly as typed (never trimmed or cut); the key is absent unless the owner answered this way | D2 |
+| `note` | owner comment on the chosen option up to 400 characters or null; never with `answer` | D2 |
 | `decidedBy`, `decidedAt` | the principal, a timestamp or null | D2 |
 | `closedAt` | a timestamp or null (D3) | D3 |
 | `closedBy` | the principal that closed it, or null (D3; rows written before this field read as null) | D3 |
 | `closeReason` | text up to 200 characters or null: why it was taken back or dismissed (D3) | D3 |
+
+**The kind of an answer is read from these fields, never from prose.** A `decided` row has exactly one of `chosen` and `answer`; an `open` or `withdrawn` row has neither (`DecisionMeta` refuses any other shape). `chosen !== null` is an option, `answer` present is an answer in the owner's own words. There is no third field that repeats which one it is. `readDecisionReply` (`packages/contracts/src/decision.ts`) is the one place that turns what the owner sent into these fields or a refusal.
+
+`answer` is written only when it is used, so a row without it is byte for byte what the version before it wrote. After a rollback to such a version a decision answered in own words reads as unreadable there (the strict schema refuses the key); its row and the owner's comment in the task thread stay, and the newer version reads it again.
 
 Bounds: at most `MAX_OPEN_DECISIONS = 20` open decisions per requester and 16 KB serialized `meta` (a flood guard, as `MAX_OPEN_REQUESTS`). The artifact row has `kind = 'decision'`, `taskId` the owner task, `path` empty, `hash` the sha256 of the canonical JSON of the filed `meta`.
 
@@ -70,13 +75,13 @@ Derived item (nothing stored): `ActionItem` with `id = decision:<artifactId>`, `
 | Row | From | To | When | Who | Conditions | Effect |
 |---|---|---|---|---|---|---|
 | D1 file | none | open | `fileDecision` | `user`, `coordinator`, `session`, `declared` (the bound principal; `unknown` is refused `identity-required`) | the task exists and is not `done` (`task-closed`); `DecisionMeta` valid; 2 to 6 options; `recommend` is an option id; the task has no other open decision (`open-decision-exists`); the requester holds fewer than `MAX_OPEN_DECISIONS` (`too-many-open`) | artifact row with `meta.state = open`, `meta.by` = the principal, `chosen`, `decidedBy`, `decidedAt` and `closedAt` null; no change to the task (its state, assignees and rev stay); event `decision.filed`; the item appears; result `{ok: true, id}` |
-| D2 decide | open | decided | `decideDecision` | the owner: the caller whose name resolves to `user` (see 4) | `state = open`; `choice` is an option id, or `acceptRecommended` and a recommendation exists; the write is conditional on `state = open` (a concurrent decide loses with `not-open`) | `meta.state = decided`, with `chosen`, `note`, `decidedBy`, `decidedAt` (the only place the choice is stored); `closedAt` stays null; event `decision.decided` and one thread line, both only a reference `{decisionId}`; the item disappears; result `{ok: true, id, chosen}` |
+| D2 decide | open | decided | `decideDecision` | the owner: the caller whose name resolves to `user` (see 4) | `state = open`; exactly one of: `choice` is an option id, `acceptRecommended` and a recommendation exists, `answer` is not blank and at most 4000 characters (else `answer-shape`, `invalid-choice`, `no-recommendation`, `answer-empty`, `text-too-long`); `note` only with an option; the write is conditional on `state = open` (a concurrent decide loses with `not-open`) | `meta.state = decided`, with `chosen` and `note`, or `answer`, and `decidedBy`, `decidedAt` (the only place the answer is stored); `closedAt` stays null; event `decision.decided` and one thread line, both only a reference `{decisionId}`; the owner's words (`answer` or `note`) are also said in the task thread as the owner's comment, and reopen a `done` task as any comment of the owner does; the item disappears; result `{ok: true, id, chosen}` (`chosen` null for own words) |
 | D3 withdraw | open | withdrawn | `withdrawDecision` | the requester (`meta.by`), or the owner | `state = open` | `meta.state = withdrawn`, `meta.closedAt` = now, `meta.closedBy` = the caller and `meta.closeReason` = the optional `reason` (at most 200 characters); `chosen`, `decidedBy` and `decidedAt` stay null; event `decision.withdrawn` (with the reason); when the caller is not the requester it is a dismissal of a wrong request (no new state) and the task thread gets a system line `decision.dismissed` naming the caller and the reason; the item disappears; result `{ok: true, id}` |
-| D4 replay | any | unchanged | the same command id | the same caller | the caller is judged first, then the command id is looked up (`judgedThenReplayed`): a stored result is the answer to its own caller only | `meta.state` and every other field stay as they are; the first result, nothing written |
+| D4 replay | any | unchanged | the same command id (for D2: and the same answer; another answer under a used id is refused `not-open`, because it was not taken) | the same caller | the caller is judged first, then the command id is looked up (`judgedThenReplayed`): a stored result is the answer to its own caller only | `meta.state` and every other field stay as they are; the first result, nothing written |
 
 A duplicate filing (D1 with an open decision on the task) writes nothing and changes nothing: the result is the refusal `{ok: false, reason: 'open-decision-exists', existing: <id of the open decision>}`, so a session shows the owner the link of the one that is open. It may file again after that one is decided or withdrawn (D-4).
 
-History is not state. The event and the thread line of D2 carry only the decision id; the choice, who chose and when are read from `meta` and nowhere else. A reader that wants the choice reads the artifact (`kim decision show`). The thread line exists so that a session reading the task sees that a decision was made and where to read it.
+History is not state. The event and the thread line of D2 carry only the decision id; the choice, who chose and when are read from `meta` and nowhere else. A reader that wants the choice reads the artifact (`kim decision show`). The comment with the owner's words is the record of what was said, for the task page and the next run; which answer the decision has is never read from it. It is an ordinary comment of the owner, so what follows an owner comment (the judgment of new comments, a push to a linked tracker) follows it too, as it does for a note. The thread line exists so that a session reading the task sees that a decision was made and where to read it.
 
 Refusals are `RequestRefused`-style: thrown inside the transaction, nothing written, not remembered. A closed task does not cancel its decision: the choice is still the owner's to make (as a request). A decision on a `done` task is refused at D1 (`task-closed`).
 
@@ -101,11 +106,11 @@ CLI (`apps/cli/src/main.ts`, view code in `decision-view.ts`):
 - `kim decision file --task <id> --from <file.json>`: the file carries `question`, `context`, `options[{label, pros, cons}]`, `recommend`, `recommendWhy`, `reversible` (no assignee: a decision is the owner's by definition). A file, not flags, because the text is long and multi-line. Prints the decision id and the owner link.
 - `kim decision show <id>`: context, question, the options with pros and cons side by side, the recommendation, the state and the link.
 - `kim decision list [--state open|decided|withdrawn|all] [--task <id>]`.
-- `kim decision decide <id> <option> [--note <text>]` and `--accept-recommended`.
+- `kim decision decide <id> <option> [--note <text>]`, `--accept-recommended`, or `--text <text>` (`--text-file <path>`) for an answer in own words. `show` prints those words whole, `list` prints `decided (own words)` and their start.
 - `kim decision withdraw <id>`.
-- `kim todo answer decision:<id> <option>` is the same operation as `decide` (`answerTodo` routes the id prefix to `decideDecision`).
+- `kim todo answer decision:<id> <option>`, or `--text <text>` alone, is the same operation as `decide` (`answerTodo` routes the id prefix to `decideDecision`).
 
-Web: the existing `#/todo` lists the item; its row links to `#/decision/<id>`, which shows the same fields as `kim decision show` and one button per option (the recommended one marked). The button calls the same answer path as `kim todo answer`; the page has no rule of its own. The link a session gives the owner is the full address of that page.
+Web: the existing `#/todo` lists the item; its row links to `#/decision/<id>`, which shows the same fields as `kim decision show` and one button per option (the recommended one marked). Under the options is one text field: sent with its own button it is the answer; when an option is pressed instead, the words go with it as the note. The field keeps its draft over a refresh and a refusal. It is separate from the reason of a dismissal (D3). The buttons call the same answer path as `kim todo answer`; the page has no rule of its own. The link a session gives the owner is the full address of that page.
 
 ## 6. Tests the code must have
 
@@ -161,7 +166,7 @@ Every row of `artifacts` with `kind = 'decision'` (open, decided or withdrawn) b
 | row `id` | `asks.id` (the same string; section 11.2a, 11.3) |
 | row `taskId` | `asks.taskId`, `ownerKind = 'task'`, `ownerId = taskId` |
 | `state = open` | `status = 'open'` |
-| `state = decided` | `status = 'answered'`; `answer = { choice: chosen }`; `answeredBy = decidedBy`; `answeredAt = decidedAt` |
+| `state = decided` | `status = 'answered'`; `answer = { choice: chosen }`, or `{ text: answer }` for an answer in own words; `answeredBy = decidedBy`; `answeredAt = decidedAt` |
 | `state = withdrawn` | `status = 'cancelled'`; `answeredAt = closedAt`; `answeredBy` = the `actor` of the one event `decision.withdrawn` whose payload `artifactId` is the row id (the handler writes it with the bound caller), and `null` when no such event exists; more than one event refuses the move (11.3) |
 | `question` | `question`; `subject` = the title of the task |
 | options (`id` letters) | `options` = the letters in order |
@@ -199,7 +204,7 @@ The link between a decision and its Ask is the id alone: the Ask `id` equals the
 - **Checks 1 to 5** (run on a real backup before the real move, and inside the transaction in the real move, see 11.3a):
   1. the count of decision artifacts equals the count of `choice` Asks, per state (open to open, decided to answered, withdrawn to cancelled);
   2. the set of artifact ids equals the set of `choice` Ask ids (no missing, no extra, no duplicate);
-  3. for every decided one, `answer.choice = chosen`, `answeredBy = decidedBy`, `answeredAt = decidedAt`;
+  3. for every decided one, `answer.choice = chosen` (or `answer.text` = the artifact's `answer`), `answeredBy = decidedBy`, `answeredAt = decidedAt`;
   4. `todoOf` over the artifacts (the old input, kept for the move) and `todoOf` over the new Asks give the same open decision items: the set of ids behind the item ids (`decision:<id>` and `ask:<id>`), the titles and the options are equal;
   5. a second run of the move would write nothing (every id is already moved).
 - **Withdrawn events.** For a withdrawn decision the move reads the events `decision.withdrawn` with that artifact id. Exactly one: its `actor` is `answeredBy`. None: `answeredBy = null`. More than one: the move is refused for that row, so as a whole, and lists the id.
