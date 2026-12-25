@@ -24,7 +24,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.18.0',
+  version: '1.19.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -137,6 +137,8 @@ export const dispatcherContract = defineContract({
     ...traceOutboxOps.commands,
   },
   queries: {
+    /** How far the judgment batch has read the thread of each task: an entry after `seq` is still new to it. */
+    judgmentPositions: { req: z.object({}).default({}), res: z.array(z.object({ taskId: z.string(), seq: z.number().int() })) },
     status: {
       req: z.object({}).default({}),
       res: z.object({

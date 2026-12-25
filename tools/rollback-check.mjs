@@ -3,10 +3,10 @@
 //
 //   node tools/rollback-check.mjs [--upgrade] [--allow-unread]
 //
-// 1. Waits until the server has scanned everything with no judgment run active, so the read positions the earlier version starts from are up to date, and hands the traces on.
-// 2. Lists what the earlier version would treat wrongly: inbox entries whose attempts are used up (it asks them again) and typed answers nobody has read yet (it does not know them).
+// 1. Waits until the server has scanned everything with no judgment run active, so the read positions the earlier version starts from are up to date.
+// 2. Lists what the earlier version would treat wrongly: inbox entries whose attempts are used up (it asks them again) typed answers nobody has read yet (it does not know them), and answers that were read but lie after the read position (it takes them for new comments).
 // 3. If there are any it stops with exit code 1 and has changed nothing; `--allow-unread` goes on anyway.
-// 4. With `--upgrade` it runs `kim service upgrade` at once, so little can happen in between. Land the revert first.
+// 4. With `--upgrade` it hands the traces on and runs `kim service upgrade` at once, so little can happen in between. Land the revert first.
 // What can still go wrong is in docs/architecture/core.md, "Going back".
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -38,22 +38,17 @@ export async function waitForScan({ server, sessions, sleep, now, maxMs = 300_00
 }
 
 /** What the earlier version would treat wrongly, one line each. */
-export async function openPoints(ledger) {
+export async function openPoints(ledger, dispatcher) {
   const lines = [];
   const inbox = await ledger.inbox({ statuses: ['new', 'clarifying'], limit: 1000 });
   const marks = inbox.length === 0 ? [] : await ledger.judgmentMarks({ keys: inbox.map((r) => `inbox:${r.id}`) });
   inbox.forEach((r, i) => marks[i].state === 'given-up' && lines.push(`inbox entry ${r.id}: its attempts are used up`));
-  const waits = await ledger.waits({ open: true, limit: 1000 });
-  for (const w of waits.filter((x) => x.kind === 'judgment')) {
-    for (let after = 0; ; ) {
-      const page = await ledger.thread({ taskId: w.taskId, afterSeq: after, limit: 200 });
-      if (page.some((e) => e.ref?.waitId === w.id)) lines.push(`task ${w.taskId}: a typed answer is not read yet`);
-      if (page.length < 200) break;
-      after = page.at(-1).seq;
-    }
+  if (inbox.length === 1000) lines.push('there are more inbox entries than one list holds, so this check is not complete');
+  const read = new Map((await dispatcher.judgmentPositions({})).map((x) => [x.taskId, x.seq]));
+  for (const a of await ledger.typedAnswers({})) {
+    if (!a.read) lines.push(`${a.taskId !== null ? `task ${a.taskId}` : `milestone ${a.milestoneId}`}: a typed answer is not read yet`);
+    else if (a.commentSeq > (read.get(a.taskId) ?? 0)) lines.push(`task ${a.taskId}: a typed answer was read already, but the earlier version would take it for a new comment`);
   }
-  for (const o of await ledger.specDrafts({ limit: 200 })) if (o.ownerWords !== null) lines.push(`milestone ${o.ownerId}: a typed answer is not read yet`);
-  if (inbox.length === 1000 || waits.length === 1000) lines.push('there are more inbox entries or waits than one list holds, so this check is not complete');
   return lines;
 }
 
@@ -63,15 +58,17 @@ export async function run({ backend, allowUnread, upgrade, out, sleep, now }) {
     out('stopped: the judgment runs did not come to rest in five minutes; nothing was changed');
     return 1;
   }
-  await backend.trace.pull({});
-  const found = await openPoints(backend.ledger);
+  const found = await openPoints(backend.ledger, backend.dispatcher);
   for (const l of found) out(l);
   if (found.length > 0 && !allowUnread) {
     out(`stopped: ${found.length} open; nothing was changed. Let them be handled and run this again, or give --allow-unread`);
     return 1;
   }
   out(found.length > 0 ? `going on with ${found.length} open (--allow-unread)` : 'nothing open');
-  if (upgrade) await upgrade();
+  if (upgrade) {
+    await backend.trace.pull({}); // the traces the earlier version does not know are handed on before it starts
+    await upgrade();
+  }
   return 0;
 }
 

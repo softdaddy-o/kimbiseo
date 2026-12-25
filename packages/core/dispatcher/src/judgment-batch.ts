@@ -99,6 +99,8 @@ export interface JudgmentBatch {
   tick(): Promise<void>;
   /** Resolves when no judgment run is in flight (tests and `drain`). */
   idle(): Promise<void>;
+  /** The read positions in the task threads. */
+  positions(): Promise<Array<{ taskId: string; seq: number }>>;
 }
 
 export function createJudgmentBatch(d: Deps): JudgmentBatch {
@@ -699,6 +701,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     tick,
     idle: async () => {
       while (inflight) await inflight;
+    },
+    positions: async () => {
+      if (!loaded) await load();
+      return [...cursors].map(([taskId, seq]) => ({ taskId, seq }));
     },
   };
 }

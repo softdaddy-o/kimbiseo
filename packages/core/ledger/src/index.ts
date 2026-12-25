@@ -2392,6 +2392,30 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       ];
     },
 
+    async typedAnswers() {
+      return storage.transaction(async (tx) => {
+        const out: Array<{ askId: string; taskId: string | null; milestoneId: string | null; commentSeq: number | null; read: boolean }> = [];
+        const inWords = (await tx.find('asks', { where: { status: 'answered' } })).filter((a) => typeof (a.answer as Rec | null)?.text === 'string');
+        for (const id of new Set(inWords.filter((a) => a.ownerKind === 'milestone').map((a) => a.ownerId as string))) {
+          const words = await elicit.unreadWords(tx, id);
+          if (words) out.push({ askId: words.askId, taskId: null, milestoneId: id, commentSeq: null, read: false });
+        }
+        for (const a of inWords.filter((x) => x.ownerKind !== 'milestone' && x.fromWait !== null)) {
+          const taskId = a.taskId as string;
+          if ((await tx.get('tasks', taskId))?.state === 'done') continue;
+          const said = (await tx.find('thread', { where: { taskId, kind: 'comment', at: a.answeredAt as string } })).find((e) => (e.ref as Rec | null)?.askId === a.id);
+          const waitId = (said?.ref as Rec | undefined)?.waitId;
+          if (!said || typeof waitId !== 'string') continue; // words together with an option: the option decided, no wait holds them
+          const wait = await tx.get('waits', waitId);
+          let read = !wait || wait.resolvedAt !== null;
+          // The wait is still open after a run extended it: a queueing that is done says the words were read.
+          if (!read) for (const e of await tx.find('events', { where: { taskId, type: 'wait.judgment-queued' } })) if ((e.payload as Rec | null)?.waitId === waitId && (await judgmentMark(tx, `wait:${waitId}:${String(e.seq)}`)).state === 'done') read = true;
+          out.push({ askId: a.id as string, taskId, milestoneId: null, commentSeq: said.seq as number, read });
+        }
+        return out;
+      }) as never;
+    },
+
     async judgmentMarks({ keys }) {
       return storage.transaction(async (tx) => {
         const out: JudgmentMark[] = [];

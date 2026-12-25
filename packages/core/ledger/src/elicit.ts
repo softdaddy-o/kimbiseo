@@ -313,5 +313,11 @@ export function createElicitation(d: ElicitDeps) {
     return { marked, open: stale.length };
   }
 
-  return { gateEval, draft, answer, proposeSplit, drafts, staleGaps, markStale };
+  /** Whether a milestone that is not closed has words of the owner that no draft has read, whatever its project's state; null when it is closed. */
+  async function unreadWords(tx: Tx, milestoneId: string): Promise<{ askId: string } | null> {
+    const o = await owner(tx, milestoneId);
+    return !o || o.closed ? null : wordsOf(tx, o, await gapAsks(tx, o));
+  }
+
+  return { gateEval, draft, answer, proposeSplit, drafts, staleGaps, markStale, unreadWords };
 }

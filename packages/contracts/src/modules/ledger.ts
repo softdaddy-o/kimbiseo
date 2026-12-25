@@ -1170,6 +1170,11 @@ export const ledgerContract = defineContract({
       req: z.object({ store: MediaStoreId, capBytes: z.number().int().positive(), storeUsage: StoreUsage }),
       res: MediaStatus,
     },
+    /** The owner's answers in own words that a judgment run is to read (a wait on an open task, a milestone that is not closed), and whether it did. Words that a later answer of the same milestone replaced are not listed. */
+    typedAnswers: {
+      req: z.object({}).default({}),
+      res: z.array(z.object({ askId: z.string(), taskId: z.string().nullable(), milestoneId: z.string().nullable(), /** The comment with the words, in the thread of the task. */ commentSeq: z.number().int().nullable(), read: z.boolean() })),
+    },
     /** The marks of judgment entries, in the order of the keys; an entry nobody has settled is `open` with no counts. */
     judgmentMarks: { req: z.object({ keys: z.array(z.string().min(1)).max(1000) }), res: z.array(JudgmentMark) },
     /** What a judgment run is given to read about a task, as one snapshot. Refused when the entry is settled, the task is gone, or the wait is not open on a waiting task any more. */

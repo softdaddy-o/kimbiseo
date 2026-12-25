@@ -176,7 +176,8 @@ async function judgmentWait(env: Env, task: TaskView, rev: number, question: str
 /** The question whose answer in words a judgment wait holds (V14:words), or null for any other wait. The link is on the comment with the words (`ref.waitId`), not in the wait: `on` is checked by a strict schema, also by an earlier version after a rollback. */
 export async function wordsAskId(tx: Tx, wait: WaitView): Promise<string | null> {
   if (wait.kind !== 'judgment') return null;
-  const said = await tx.find('thread', { where: { taskId: wait.taskId, kind: 'comment', at: { gte: wait.createdAt } }, orderBy: [{ field: 'seq' }], limit: 1000 });
+  // The comment is written with the wait, so it has the time of the wait.
+  const said = await tx.find('thread', { where: { taskId: wait.taskId, kind: 'comment', at: wait.createdAt } });
   const ref = said.map((e) => e.ref as { waitId?: unknown; askId?: unknown } | null).find((r) => r?.waitId === wait.id);
   return typeof ref?.askId === 'string' ? ref.askId : null;
 }

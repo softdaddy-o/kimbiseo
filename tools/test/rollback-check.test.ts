@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error a plain script without types
 import { run } from '../rollback-check.mjs';
 
-function world(o: { inbox?: Array<{ id: string; state: string }>; wait?: boolean; words?: boolean; draft?: boolean; busyRounds?: number } = {}) {
+interface Answer { taskId: string | null; milestoneId: string | null; commentSeq: number | null; read: boolean }
+function world(o: { inbox?: Array<{ id: string; state: string }>; answers?: Answer[]; busyRounds?: number } = {}) {
   let t = 0;
   let rounds = 0;
   const did: string[] = [];
@@ -15,10 +16,9 @@ function world(o: { inbox?: Array<{ id: string; state: string }>; wait?: boolean
     ledger: {
       inbox: async () => inbox,
       judgmentMarks: async ({ keys }: { keys: string[] }) => keys.map((k) => ({ key: k, state: inbox.find((r) => k === `inbox:${r.id}`)!.state })),
-      waits: async () => (o.wait ? [{ id: 'w1', taskId: '7', kind: 'judgment' }] : []),
-      thread: async ({ afterSeq }: { afterSeq: number }) => Array.from({ length: afterSeq === 0 ? 200 : 1 }, (_, i) => ({ seq: afterSeq + i + 1, ref: o.words && afterSeq > 0 ? { waitId: 'w1' } : null })),
-      specDrafts: async () => [{ ownerId: 'm1', ownerWords: o.draft ? { askId: 'a' } : null }],
+      typedAnswers: async () => o.answers ?? [],
     },
+    dispatcher: { judgmentPositions: async () => [{ taskId: '7', seq: 50 }] },
   };
   const go = (allowUnread = false) => run({ backend, allowUnread, upgrade: () => void did.push('upgrade'), out: (l: string) => void said.push(l), sleep: async (ms: number) => void (t += ms), now: () => t });
   return { go, did, said };
@@ -26,20 +26,22 @@ function world(o: { inbox?: Array<{ id: string; state: string }>; wait?: boolean
 
 describe('rollback-check', () => {
   it('nothing open: hands the traces on, then upgrades', async () => {
-    const w = world({ inbox: [{ id: 'a', state: 'open' }], wait: true });
+    const w = world({ inbox: [{ id: 'a', state: 'open' }], answers: [{ taskId: '7', milestoneId: null, commentSeq: 50, read: true }] });
     expect(await w.go()).toBe(0);
     expect(w.did.map((d) => d.split('@')[0])).toEqual(['pull', 'upgrade']);
   });
 
   it.each([
     ['a used-up inbox entry', { inbox: [{ id: 'a', state: 'given-up' }] }, 'inbox entry a'],
-    ['words on a wait, on the second page of the thread', { wait: true, words: true }, 'task 7'],
-    ['words on a specification', { draft: true }, 'milestone m1'],
+    ['an unread answer on a wait', { answers: [{ taskId: '7', milestoneId: null, commentSeq: 40, read: false }] }, 'task 7: a typed answer is not read yet'],
+    ['an unread answer on a specification', { answers: [{ taskId: null, milestoneId: 'm1', commentSeq: null, read: false }] }, 'milestone m1: a typed answer is not read yet'],
+    ['an answer that was read but lies after the read position', { answers: [{ taskId: '7', milestoneId: null, commentSeq: 51, read: true }] }, 'task 7: a typed answer was read already'],
+    ['the same on a task whose thread was never scanned', { answers: [{ taskId: '8', milestoneId: null, commentSeq: 1, read: true }] }, 'task 8: a typed answer was read already'],
   ])('%s stops it, unless --allow-unread is given', async (_what, o, line) => {
     const w = world(o);
     expect(await w.go()).toBe(1);
     expect(w.said.join('\n')).toContain(line);
-    expect(w.did).not.toContain('upgrade');
+    expect(w.did).toEqual([]); // it says that nothing was changed
     expect(await w.go(true)).toBe(0);
     expect(w.did).toContain('upgrade');
   });

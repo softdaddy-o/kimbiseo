@@ -1909,6 +1909,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         changesInFlight = null;
       }
     },
+    async judgmentPositions() {
+      return (await batch?.positions()) ?? [];
+    },
     async status() {
       const [readyAll, running, active] = await Promise.all([
         ledger.find({ states: ['ready'], limit: 1000 }),

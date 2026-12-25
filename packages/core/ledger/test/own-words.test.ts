@@ -83,6 +83,45 @@ describe('words alone on a question of a task', () => {
     expect((await openWaits(h, t.id))[0]!.kind).toBe('vcs');
   });
 
+  it('the question is found however many comments were written at the same moment', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const runId = await start(h, t.id);
+    const r = await ok(tr(h, t.id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [vcsConflict('other-identity')])));
+    for (let i = 0; i < 1001; i++) await h.c.addThread({ commandId: `c${i}`, taskId: t.id, by: 'user', kind: 'comment', text: 'x' } as never);
+    await ok(say(h, r.askId as string) as never);
+    const words = (await ns(h, 'thread', { taskId: t.id })).filter((e) => e.kind === 'comment');
+    expect(new Set(words.map((e) => e.at)).size).toBe(1); // the clock stands still: this is the case
+    await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: (await openWaits(h, t.id))[0]!.id, verdict: 'escalate' }));
+    expect((await ns(h, 'asks', { taskId: t.id, status: 'open' }))[0]).toMatchObject({ decision: 'vcs-conflict' });
+  });
+
+  it('typedAnswers: unread until a judgment run settled the wait or the wait ended; an extended wait counts as read; a done task is not listed', async () => {
+    const h = await boot();
+    const e = await escalated(h);
+    expect(await h.c.typedAnswers({})).toEqual([]);
+    await ok(say(h, e.askId) as never);
+    const seq = (await ns(h, 'thread', { taskId: e.id })).find((x) => x.kind === 'comment')!.seq;
+    const row = { askId: e.askId, taskId: e.id, milestoneId: null, commentSeq: seq };
+    expect(await h.c.typedAnswers({})).toEqual([{ ...row, read: false }]);
+    // A hold for another reason and a resume leave them unread.
+    await ok(tr(h, e.id, 'hold', 'user', { reason: 'later' }));
+    expect(await h.c.typedAnswers({})).toEqual([{ ...row, read: false }]);
+    await ok(tr(h, e.id, 'resume', 'user', {}));
+    const waitId = (await openWaits(h, e.id))[0]!.id as string;
+    const q = (await h.c.events({ afterSeq: 0, limit: 1000 })).filter((x) => x.type === 'wait.judgment-queued').at(-1)!;
+    const key = `wait:${waitId}:${q.seq}`;
+    const c = await h.c.claimJudgment({ key, taskId: e.id, waitId, threadLimit: 5 });
+    expect(c).toMatchObject({ ok: true, ownerWords: true });
+    const until = new Date(h.now() + 24 * 3_600_000).toISOString();
+    const settled = await h.c.settleJudgment({ commandId: 's', key, site: 'wait', read: (c as { read: unknown }).read, limits: { attempts: 3, runFailures: 3 }, end: { kind: 'reply', allowed: ['resolve-judgment'], actions: [{ op: 'resolve-judgment', waitId, verdict: 'extend', until }] } } as never);
+    expect(settled).toMatchObject({ outcome: 'applied', mark: { state: 'done' } });
+    expect(await openWaits(h, e.id)).toHaveLength(1);
+    expect(await h.c.typedAnswers({})).toEqual([{ ...row, read: true }]);
+    await ok(tr(h, e.id, 'close', 'user', { reason: 'x' }));
+    expect(await h.c.typedAnswers({})).toEqual([]);
+  });
+
   it('a judgment run that relays an answer to such a wait must name an option: words never go in a circle', async () => {
     const h = await boot();
     const e = await escalated(h);
@@ -236,6 +275,19 @@ describe('words alone on a specification question', () => {
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'a1', projectId: 'aaa', order: 1, status: 'done' }));
     expect(await draft(h, 'a failed sync is retried')).toMatchObject({ ok: true, outcome: 'asked' });
     expect(await h.c.specDrafts({ limit: 20 })).toEqual([]);
+  });
+
+  it('typedAnswers lists the words of a milestone whose project was parked before a draft read them', async () => {
+    const h = await asked();
+    const gap = (await openGap(h))!;
+    await ok(say(h, gap.id) as never);
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'parked' } as never));
+    expect(await h.c.specDrafts({ limit: 20 })).toEqual([]);
+    const row = { askId: gap.id, taskId: null, milestoneId: 'm1', commentSeq: null, read: false };
+    expect(await h.c.typedAnswers({})).toEqual([row]);
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' } as never));
+    await draft(h, 'goal two');
+    expect(await h.c.typedAnswers({})).toEqual([]);
   });
 
   it('the words of the second question are read too, before a split is asked for', async () => {
