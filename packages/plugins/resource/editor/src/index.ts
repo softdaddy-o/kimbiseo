@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { START_TOLERANCE_MS, runProgram } from '@kimbiseo/contracts';
+import { POWERSHELL_UTF8, START_TOLERANCE_MS, runProgram } from '@kimbiseo/contracts';
 import type { LivenessReading, LivenessSubject, ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 import { createLogReader, fileLogSource } from './calllog.js';
 import type { LogSource } from './calllog.js';
@@ -66,7 +66,7 @@ export async function listEditorProcesses(now: () => number = Date.now): Promise
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Name = $_.Name; CommandLine = $_.CommandLine; Born = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }); Cpu = ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000 } } | ConvertTo-Json -Compress",
+      POWERSHELL_UTF8 + "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; Name = $_.Name; CommandLine = $_.CommandLine; Born = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }); Cpu = ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000 } } | ConvertTo-Json -Compress",
     ]);
     type Row = { ProcessId: number; Name: string | null; CommandLine: string | null; Born: string | null; Cpu: number | null };
     const parsed = JSON.parse(out.trim() || '[]') as Row[] | Row;

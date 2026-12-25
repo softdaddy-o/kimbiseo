@@ -90,6 +90,23 @@ describe('resource-process', () => {
     expect(after.present).toBe(false);
   });
 
+  it('reads a command line in any language as it is: one such process does not break the list', async () => {
+    // Hangul, a letter that the Korean code page has not, and the won sign, which that code page turns into a plain backslash (invalid JSON: no process was seen any more).
+    const token = `kb-probe-${process.pid}-\ud55c\uae00-\u00fc-\u20a9-end`;
+    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)', token], { stdio: 'ignore', windowsHide: true });
+    try {
+      let mine: ProcessInfo | undefined;
+      for (let i = 0; i < 20 && !mine; i++) {
+        mine = (await listProcesses()).find((p) => p.pid === child.pid);
+        if (!mine) await sleep(300);
+      }
+      expect(mine?.commandLine).toContain(token);
+    } finally {
+      child.kill();
+    }
+    await new Promise((r) => child.once('exit', r));
+  });
+
   it('loads through the registry and passes the resource conformance suite', async () => {
     const registry = await createTestRegistry({ plugins: [{ id: 'resource-process', package: '@kimbiseo/resource-process' }], logger: nullLogger });
     expect(registry.failures).toEqual([]);

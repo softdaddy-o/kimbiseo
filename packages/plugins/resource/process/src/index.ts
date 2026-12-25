@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { z } from 'zod';
+import { POWERSHELL_UTF8 } from '@kimbiseo/contracts';
 import type { ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 
 export const manifest: ResourcePluginObject['manifest'] = {
@@ -46,7 +47,7 @@ export async function listProcesses(): Promise<ProcessInfo[]> {
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+      POWERSHELL_UTF8 + 'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress',
     ]);
     const parsed = JSON.parse(out.trim() || '[]') as Array<{ ProcessId: number; Name: string | null; CommandLine: string | null }> | { ProcessId: number; Name: string | null; CommandLine: string | null };
     const rows = Array.isArray(parsed) ? parsed : [parsed];

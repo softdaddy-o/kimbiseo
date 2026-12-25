@@ -11,6 +11,12 @@ const IS_WIN = process.platform === 'win32';
  */
 export const START_TOLERANCE_MS = 10_000;
 
+/**
+ * Put first in every powershell command whose output holds text of the system (a command line, a path). Powershell writes in the code page of the
+ * console otherwise, and a character that page has not is replaced, and the won sign becomes a plain backslash (code page 949), which breaks JSON; the readers here decode UTF-8.
+ */
+export const POWERSHELL_UTF8 = 'try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }; ';
+
 function run(file: string, args: string[], timeoutMs = 15000): Promise<{ ok: boolean; stdout: string }> {
   return new Promise((resolve) => {
     execFile(file, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
@@ -38,7 +44,7 @@ export async function readWithRetry(attempt: () => Promise<{ ok: boolean; stdout
 }
 
 function powershell(command: string): Promise<{ ok: boolean; stdout: string }> {
-  return readWithRetry(() => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], OS_READ_TIMEOUT_MS));
+  return readWithRetry(() => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', POWERSHELL_UTF8 + command], OS_READ_TIMEOUT_MS));
 }
 
 /** True when a process with this pid exists (signal 0 probe). */
