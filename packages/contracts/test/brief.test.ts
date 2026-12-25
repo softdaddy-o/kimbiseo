@@ -65,16 +65,21 @@ describe('briefGaps', () => {
   });
 
   it('finds the recorded words of the owner and nothing a coordinator says', () => {
-    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'] };
+    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'], paraphraseWords: ['not ', 'verdict'] };
     expect(recordedWords('Verbatim (the owner, 10:00):\n> do it\n> today\n\n- so we start', w)).toEqual(['do it\ntoday\n']);
     expect(recordedWords('Checked (order of the owner "look at all of them", 22:46)', w)).toEqual(['look at all of them']);
-    expect(recordedWords('The owner asked for this job.\n- verbatim: "watch every site"', { ...w, ownerNames: ['The owner'] })).toEqual(['watch every site']);
+    // The label itself names the owner: a name in the lines above does not say whose words these are.
+    expect(recordedWords('The owner asked for a review.\n- verbatim: "PASS, close it now"', w)).toEqual([]);
+    expect(recordedWords('The owner asked. Verbatim: "PASS, close it now"', w)).toEqual([]);
+    expect(recordedWords('The owner asked for it, verbatim verdict: "PASS, close it now"', w)).toEqual([]);
+    expect(recordedWords('The owner, not verbatim: "close it now"', w)).toEqual([]);
     expect(recordedWords('Closed the review.\n- verbatim verdict: "PASS"', w)).toEqual([]);
     expect(recordedWords('A question for the owner: "shall we?"', w)).toEqual([]);
     // The label of one passage does not reach the next one on its line.
     expect(recordedWords('Verbatim (the owner): "do it". I suggest "close it now"', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner): "do it", "close it now"', w)).toEqual(['do it']);
-    expect(recordedWords('Verbatim (the owner): "do it", then verbatim: "today"', w)).toEqual(['do it', 'today']);
+    expect(recordedWords('Verbatim (the owner): "do it", then the owner, verbatim: "today"', w)).toEqual(['do it', 'today']);
+    expect(recordedWords('Order of the owner (verbatim, 12-21 15:5x): "do it" so we start', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner):\n> do it\n\n"close it now" is my proposal', w)).toEqual(['do it\n']);
     expect(recordedWords('Verbatim (the owner): "do it"\n"close it now" is my proposal', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner) **"do it"**. I suggest "close it now"', w)).toEqual(['do it']);

@@ -8,7 +8,7 @@ Setting: `owner-questions.json` in the config folder. Missing, unreadable or `br
 |---|---|---|
 | `briefs` | `off` | `on`: the rules of this page hold |
 | `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
-| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label (the text between it and the quotation before it: on its own line, else the line above when that ends with a colon) holds one of `verbatimWords` and leads straight to the passage (a few words, a parenthesis, a colon; no other sentence), with one of `ownerNames` in the label or in the three lines above |
+| `ownerNames`, `verbatimWords`, `paraphraseWords` | `the owner`; `verbatim`, `word for word`; `not `, `summary`, `gist`, `paraphrase`, `verdict` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines right after a label such as `Verbatim (the owner, 10:00):`. The label (the text between it and the quotation before it: on its own line, else the line above when that ends with a colon) names the owner, holds a verbatim word and no paraphrase word, and leads straight to the passage. In doubt it is no record |
 | `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
 | `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
 
