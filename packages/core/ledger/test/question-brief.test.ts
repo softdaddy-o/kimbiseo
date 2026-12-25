@@ -252,7 +252,7 @@ describe('what a new comment does (2198)', () => {
     await say(h, a.id, 'my reason is above', 'coordinator:c1');
     h.clock.advance(5 * HOUR);
     expect(await due(h)).toBe(0);
-    await say(h, a.id, 'Recorded verbatim, the owner:\n"ask me again"', 'coordinator:c1');
+    await say(h, a.id, 'Verbatim, the owner:\n"ask me again"', 'coordinator:c1');
     expect(await due(h)).toBe(1);
     expect(await where(h, a)).toEqual(WITH_COORDINATOR);
   });

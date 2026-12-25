@@ -180,6 +180,19 @@ describe('kim chat conversation loop', () => {
     await c.done;
   });
 
+  it('the answer to a specification question says it too', async () => {
+    const { state, backend } = stub();
+    const brief = { state: 'ready', what: 'Is this the goal?', options: [{ id: 'accept-recommended', label: 'Yes', effect: 'The work starts.' }], recommend: 'accept-recommended', recommendWhy: 'It is what was asked.', checks: [], searched: [], source: null, by: 'judgment', at: '2026-01-01T00:00:00.000Z' };
+    state.asks.push({ id: 'g1', taskId: null, ownerKind: 'milestone', ownerId: 'm1', kind: 'spec_gap', subject: 's', question: 'raw', options: ['accept-recommended'], recommend: 'accept-recommended', status: 'open', createdAt: '2026-01-01T00:00:00.000Z', brief, rereadSince: null } as unknown as AskView);
+    const c = run(backend);
+    await c.until('question shown', () => c.lines.some((l) => l.includes('Is this the goal?')));
+    c.type('/answer 1 1');
+    await c.until('answered', () => c.lines.some((l) => l.includes('answered: the specification')));
+    expect(c.lines.join('\n')).toContain('written after the question: #1 entry 9: left is broken');
+    c.end();
+    await c.done;
+  });
+
   it('an open clarifying question is shown on the first look, and an entry closed for lack of an answer is told once', async () => {
     const { state, backend } = stub();
     const row = (id: string, status: InboxView['status'], over: Partial<InboxView> = {}): InboxView => ({ id, at: '2026-01-01T00:00:00.000Z', by: 'user', text: 'x', channel: 'cli', status, taskId: null, runId: null, reply: null, reason: null, ...over });

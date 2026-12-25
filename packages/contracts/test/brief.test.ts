@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownerCardOfBrief, recommendOf, AskBriefInput, NO_NEWS, briefGaps, briefReread, hasMachineWord, heldBackText, pagesIn, recordedWords } from '../src/index.js';
+import { ownerCardOfBrief, recommendOf, AskBriefInput, NO_NEWS, briefGaps, briefReread, hasMachineWord, heldBackText, pagesIn, holdsQuote, recordedWords } from '../src/index.js';
 import type { AskBrief, BriefAsk, BriefGap, BriefNews } from '../src/index.js';
 
 // 2198 (question-brief.md): the one judge of whether a question may be put to the owner. One row per gap.
@@ -65,14 +65,21 @@ describe('briefGaps', () => {
   });
 
   it('finds the recorded words of the owner and nothing a coordinator says', () => {
-    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'], paraphraseWords: ['not ', 'verdict'] };
+    const w = { ownerNames: ['the owner'], verbatimWords: ['verbatim', 'order'], paraphraseWords: ['summary'], linkWords: ['from', 'of', 'then'] };
     expect(recordedWords('Verbatim (the owner, 10:00):\n> do it\n> today\n\n- so we start', w)).toEqual(['do it\ntoday\n']);
-    expect(recordedWords('Checked (order of the owner "look at all of them", 22:46)', w)).toEqual(['look at all of them']);
+    expect(recordedWords('Checked. Order of the owner "look at all of them", 22:46', w)).toEqual(['look at all of them']);
+    expect(recordedWords('Checked (order of the owner "look at all of them", 22:46)', w)).toEqual([]);
     // The label itself names the owner: a name in the lines above does not say whose words these are.
     expect(recordedWords('The owner asked for a review.\n- verbatim: "PASS, close it now"', w)).toEqual([]);
     expect(recordedWords('The owner asked. Verbatim: "PASS, close it now"', w)).toEqual([]);
     expect(recordedWords('The owner asked for it, verbatim verdict: "PASS, close it now"', w)).toEqual([]);
     expect(recordedWords('The owner, not verbatim: "close it now"', w)).toEqual([]);
+    // Nor does a name in the same sentence: nothing else may stand in a label.
+    expect(recordedWords('The owner asked for a review, and the reviewer answered verbatim: "PASS, close it now"', w)).toEqual([]);
+    expect(recordedWords('My proposal to the owner, verbatim: "close it now"', w)).toEqual([]);
+    expect(recordedWords('Verbatim (reviewer for the owner): "close it now"', w)).toEqual([]);
+    expect(recordedWords('Verbatim, from the owner (a summary): "close it now"', w)).toEqual([]);
+    expect(recordedWords('We start. Verbatim, from the owner (10:30, spoken): "do it"', w)).toEqual(['do it']);
     expect(recordedWords('Closed the review.\n- verbatim verdict: "PASS"', w)).toEqual([]);
     expect(recordedWords('A question for the owner: "shall we?"', w)).toEqual([]);
     // The label of one passage does not reach the next one on its line.
@@ -90,6 +97,12 @@ describe('briefGaps', () => {
     expect(recordedWords('Verbatim (the owner): do it. I suggest "close it now"', w)).toEqual([]);
     expect(recordedWords('The verbatim words of the owner are in #12. My proposal is "close it now"', w)).toEqual([]);
     expect(recordedWords('Verbatim (the owner, 10:30, no. 2; spoken):\n- "do it"', w)).toEqual(['do it']);
+  });
+
+  it('a quote is a whole passage or a part long enough to say something', () => {
+    expect(holdsQuote(['do it'], 'do  it')).toBe(true);
+    expect(holdsQuote(['do it today'], 'it')).toBe(false);
+    expect(holdsQuote(['do it today, please'], 'it today')).toBe(true);
   });
 
   it('gives pages a person can open; a feed stands for its site', () => {

@@ -8,7 +8,8 @@ Setting: `owner-questions.json` in the config folder. Missing, unreadable or `br
 |---|---|---|
 | `briefs` | `off` | `on`: the rules of this page hold |
 | `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
-| `ownerNames`, `verbatimWords`, `paraphraseWords` | `the owner`; `verbatim`, `word for word`; `not `, `summary`, `gist`, `paraphrase`, `verdict` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines right after a label such as `Verbatim (the owner, 10:00):`. The label (the text between it and the quotation before it: on its own line, else the line above when that ends with a colon) names the owner, holds a verbatim word and no paraphrase word, and leads straight to the passage. In doubt it is no record |
+| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines right after a label such as `Verbatim (the owner, 10:00):`. The label is the text between it and the quotation before it: on its own line, else the line above when that ends with a colon. Both a name and a verbatim word are needed |
+| `linkWords`, `paraphraseWords` | `from`, `of`, `then`, `words`; `not `, `summary`, `gist`, `paraphrase`, `verdict` | what else may stand in a label (with times, numbers and a parenthesis); any other word makes it no record, and so does a paraphrase word in its parenthesis. In doubt the question stays with the owner |
 | `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
 | `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
 
@@ -25,7 +26,7 @@ One nullable column, `asks.brief` (ledger schema 21). The types and the judge ar
 | `options[]` (`ready`) | the ids of the question, each with `label` (40), `effect` (160) and optionally `limits` (200) | the buttons; `effect` says what starts, ends or changes; `limits` says what is forbidden or left out |
 | `recommend`, `recommendWhy` (`ready`) | an option id; one line, up to 200 | the recommendation and the fact it rests on |
 | `checks[]` (`ready`, a result to check) | `text` (120), `state`: `shown`, `said`, `open`; `page` (`name`, `url`) with `shown` and only then | what the result must show, one by one: a page a person can open shows it, only the text of the result says so, not reached |
-| `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words |
+| `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words: a whole passage, or a part of at least 6 characters |
 | `reason` (`not-for-owner`) | one line, up to 300 | why nothing is left to decide |
 | `searched` (always) | list of `taskId`, `upTo` | the threads that were read, each up to its last comment of the owner or a coordinator |
 | `source`, `by`, `at` (always) | `source` as the reading gave it (left out by a person: the one of now; null for the question of a run: only comments have it read for again); `by`, `at` by code | the revision the brief was written from, who wrote it, when |
