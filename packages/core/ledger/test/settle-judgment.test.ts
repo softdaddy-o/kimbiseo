@@ -10,7 +10,11 @@ const TASK = ['answer', 'promote', 'demote', 'hold', 'close', 'note', 'resolve-j
 const settle = (h: H, o: Record<string, unknown>) => h.c.settleJudgment({ commandId: h.cid(), key: 'thread:1', site: 'thread', limits, ...o } as never);
 const reply = (...actions: Array<Record<string, unknown>>) => ({ kind: 'reply', summary: 's', allowed: TASK, actions });
 const mark = async (h: H, key = 'thread:1') => (await h.c.judgmentMarks({ keys: [key] }))[0]!;
-const readOf = async (h: H, taskId: string) => ({ taskId, rev: (await get(h, taskId)).rev });
+const readOf = async (h: H, taskId: string) => {
+  const c = await h.c.claimJudgment({ key: 'thread:read', taskId, threadLimit: 1 });
+  if (!c.ok) throw new Error(c.reason);
+  return c.read;
+};
 const notes = async (h: H, taskId: string) => (await h.c.thread({ taskId, limit: 50 })).filter((e) => e.kind === 'note' && e.by === 'judgment').map((e) => e.text);
 
 describe('settleJudgment', () => {
@@ -33,6 +37,22 @@ describe('settleJudgment', () => {
       expect(await settle(h, { read, end })).toMatchObject({ outcome: 'task-changed', results: [], mark: { state: 'open', attempts: 0, runFailures: 0 } });
     expect((await get(h, t.id)).state).toBe('running');
     expect(await notes(h, t.id)).toEqual([]);
+  });
+
+  it.each([
+    ['title', (h: H, taskId: string) => h.c.setTitle({ commandId: h.cid(), taskId, actor: 'user', title: 'Fix CSV and Excel export' } as never)],
+    ['body', (h: H, taskId: string) => h.c.setBody({ commandId: h.cid(), taskId, actor: 'user', description: 'Excel too' } as never)],
+  ])('a task whose %s was edited since it was read is not closed on its old text; the edit keeps the revision, so a run is not discarded', async (_what, edit) => {
+    const h = await boot();
+    const t = await mk(h, { title: 'Fix CSV export' });
+    const read = await readOf(h, t.id);
+    expect(await edit(h, t.id)).toMatchObject({ ok: true });
+    expect((await get(h, t.id)).rev).toBe(read.rev);
+    const close = reply({ op: 'close', taskId: t.id, evidence: 'only covers CSV' });
+    expect(await settle(h, { read, end: close })).toMatchObject({ outcome: 'task-changed', results: [], mark: { state: 'open', attempts: 0 } });
+    expect((await get(h, t.id)).state).toBe('ready');
+    expect(await settle(h, { read: await readOf(h, t.id), end: close })).toMatchObject({ outcome: 'applied' });
+    expect((await get(h, t.id)).state).toBe('done');
   });
 
   it('an action refused on its own data does not stop the others; a reply of which all are refused is charged', async () => {
@@ -61,6 +81,9 @@ describe('settleJudgment', () => {
     expect((await fail(null)).mark).toMatchObject({ state: 'open', attempts: 0 });
     expect((await fail('attempts')).mark).toMatchObject({ state: 'open', attempts: 1 });
     expect((await fail('runFailures')).mark).toMatchObject({ state: 'open', runFailures: 1 });
+    // Only a given-up entry is reopened: an open one keeps its counts.
+    expect(await h.c.reopenJudgment({ commandId: 'too-early', key: 'inbox:a' })).toMatchObject({ state: 'open', attempts: 1, runFailures: 1 });
+    expect(await mark(h, 'inbox:a')).toMatchObject({ state: 'open', attempts: 1, runFailures: 1 });
     expect((await fail('attempts')).mark).toMatchObject({ state: 'given-up', attempts: 2 });
     await fail('attempts');
     expect((await h.c.traceOutbox({ afterSeq: 0, limit: 1000 })).filter((e) => e.reason === 'attempts-used')).toHaveLength(1);

@@ -389,7 +389,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     if (c.site === 'wait') {
       const w = claim!.wait!;
       const task = claim!.task;
-      const ownerWords = typeof (w.on as { askId?: unknown }).askId === 'string';
+      const { ownerWords } = claim!;
       return {
         context: {
           wait: { id: w.id, question: (w.on as { question?: unknown }).question ?? null, label: w.label, createdAt: w.createdAt, until: w.until, escalateAfter: w.escalateAfter, extendCount: w.extendCount, ownerWords, now: iso(clock.now()) },

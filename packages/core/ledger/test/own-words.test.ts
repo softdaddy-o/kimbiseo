@@ -73,6 +73,8 @@ describe('words alone on a question of a task', () => {
     const r = await ok(tr(h, t.id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [vcsConflict('other-identity')])));
     const before = await askRow(h, r.askId as string);
     await ok(say(h, r.askId as string) as never);
+    // The wait holds nothing an earlier version does not know: that version builds a `judgment` wait again from `on`, and a field it refuses would send the task back to work.
+    expect(Object.keys((await openWaits(h, t.id))[0]!.on as object)).toEqual(['question']);
     await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: (await openWaits(h, t.id))[0]!.id, verdict: 'escalate' }));
     const again = (await ns(h, 'asks', { taskId: t.id, status: 'open' }))[0]!;
     expect(again.id).not.toBe(before.id);

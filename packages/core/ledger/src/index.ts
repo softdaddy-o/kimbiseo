@@ -7,7 +7,7 @@ import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbis
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
 import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta, readDecisionReply } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
-import { decide } from './decide.js';
+import { decide, wordsAskId } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
 import { isStatusOnlyWrite } from './milestone-caller.js';
 import type { MilestoneAddInput } from './request-plan.js';
@@ -957,6 +957,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const wait = await tx.get('waits', about.waitId);
     return wait && wait.taskId === task.id && wait.resolvedAt === null && wait.kind === 'judgment' && task.state === 'waiting' ? { task, wait } : null;
   }
+  /** The request text of a task as a run read it. An edit of it does not raise the revision (V22, V36, V37: a running run would lose its result), so a judgment compares it too. */
+  const textOf = (task: TaskView): string => createHash('sha256').update(canonicalJson([task.title, task.body])).digest('hex');
   async function judgmentMark(tx: Tx, key: string): Promise<JudgmentMark> {
     const r = await tx.get('judgments', key);
     return { key, state: (r?.state as JudgmentMark['state'] | undefined) ?? 'open', attempts: (r?.attempts as number | undefined) ?? 0, runFailures: (r?.runFailures as number | undefined) ?? 0 };
@@ -1674,7 +1676,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const { end, read, site } = req;
           const before = await judgmentMark(tx, req.key);
           let mark = before;
-          const same = read === null || (await judgmentState(tx, read))?.task.rev === read.rev;
+          const now = read === null ? null : await judgmentState(tx, read);
+          const same = read === null || (now !== null && now.task.rev === read.rev && textOf(now.task) === read.text);
           const results: JResult[] = [];
           if (same && end.kind === 'reply') {
             for (const [i, given] of end.actions.entries()) {
@@ -1720,9 +1723,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return storage.transaction(async (tx) => {
         const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev as never;
-        const mark = { key: req.key, state: 'open' as const, attempts: 0, runFailures: 0 };
+        const before = await judgmentMark(tx, req.key);
         const at = stamp(mkEnv(tx));
-        await putJudgmentMark(tx, mark, at);
+        const mark = before.state === 'given-up' ? { key: req.key, state: 'open' as const, attempts: 0, runFailures: 0 } : before;
+        if (mark !== before) await putJudgmentMark(tx, mark, at);
         await remember(tx, req.commandId, mark, at);
         return mark as never;
       });
@@ -2403,7 +2407,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!now) return { ok: false, reason: 'task-changed' } as never;
         const asks = await tx.find('asks', { where: { taskId, status: 'open', kind: { in: QUESTION_ASK_KINDS } }, orderBy: [{ field: 'createdAt' }], limit: 50 });
         const thread = await tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: threadLimit });
-        return { ok: true, read: { taskId, rev: now.task.rev, ...(waitId !== undefined ? { waitId } : {}) }, task: now.task, wait: now.wait, asks: asks.map(askView), thread: thread.reverse().filter(readable).map(external) } as never;
+        return { ok: true, read: { taskId, rev: now.task.rev, text: textOf(now.task), ...(waitId !== undefined ? { waitId } : {}) }, task: now.task, wait: now.wait, ownerWords: now.wait !== null && (await wordsAskId(tx, now.wait as never)) !== null, asks: asks.map(askView), thread: thread.reverse().filter(readable).map(external) } as never;
       });
     },
 

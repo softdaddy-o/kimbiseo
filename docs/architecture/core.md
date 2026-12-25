@@ -396,7 +396,7 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 
 What became of a judgment entry has one home, the collection `judgments` of the ledger (core-schema 5.1): the attempt counts and whether it is handled. The dispatcher keeps when it started runs (interval, cap, backoff) and how far it has read in two logs (`judgment_cursor`: the thread of a task, the queue events of a wait). Such a position moves only over an entry that cannot wake a run or that the ledger says is settled; it decides nothing.
 
-"State read" below = task exists; with a wait: the task is `waiting` and that judgment wait is open. "Same revision" = state read, and `rev` equals the one the claim returned.
+"State read" below = task exists; with a wait: the task is `waiting` and that judgment wait is open. "Same revision" = state read, and both `rev` and `read.text` equal what the claim returned. `read.text` is a digest of the title and the body: an edit of them (V22, V36, V37) does not raise the revision, because a running run would lose its result, but a reply about the old text must not close or hold the task.
 
 | Event | Who | Condition (in the same ledger transaction) | What changes |
 |---|---|---|---|
@@ -412,7 +412,15 @@ What became of a judgment entry has one home, the collection `judgments` of the 
 
 An error inside the settle rolls all of it back. A broken invariant is a refusal of the whole reply: nothing of it is applied, `attempts` + 1.
 
-- The results of a judgment run are applied one action per independent transaction. An action whose condition fails is left in `transitions` with a rejection reason, and the rest are applied. A judgment run cannot request V4 to V11 (run results), V18 or V22.
+**Going back** to a version without `judgments` (before #2287). The ledger schema is the same, so that version opens the file. It does not know the marks or an answer in own words on an ordinary question, so land the revert and then run `node tools/rollback-check.mjs --upgrade` in the deploy checkout. It waits for the scans, lists used-up inbox entries and typed answers nobody has read, stops if there are any (unless `--allow-unread`), and then runs `kim service upgrade`. What can still go wrong:
+
+- Between the check and the stop (seconds) a judgment can still end or an answer can be typed. The earlier version may then judge that one entry again (a second note, or a wait extended twice), or not read that answer.
+- With `--allow-unread`: a used-up inbox entry is asked again up to its limit; a typed answer on a wait is judged with its text, but if that ends in a question it is a general one, without the first options; a typed answer on a specification stays in the record and is not read, and a split can be proposed.
+- A typed answer on a milestone that is not drafted now (its project is parked, or it is not the first open one) is not listed.
+- Attempts of entries that are still open start from the older counts, so such an entry can be asked a few times more.
+- If the server runs with `KIM_VALIDATE_RESPONSES=1`, a judgment trace written after the check stops the trace collection of the earlier version. The service does not set it.
+
+- The results of a judgment run are applied in the one transaction of the settle. An action whose condition fails is left in `transitions` with a rejection reason, and the rest are applied. A judgment run cannot request V4 to V11 (run results), V18 or V22.
 - The sentence the assistant says back is kept on the entry itself. `create`, `route` and `drop` may carry one optional `reply` (one line, at most 300 characters; code refuses a longer or multi-line one with `reply-invalid` and writes nothing), `clarify` always carries one, and a `drop` also stores its `reason`. The ledger query `recentExchanges` (`by`, `channel`, `limit`) returns the answered entries (`created`, `routed`, `dropped`) of one author on one channel, oldest first, each with its text, outcome, task id, drop reason and the assistant's sentence. It reads the entries and stores nothing, so the recent conversation window of J1 (`context.recent`: the newest `recentCount` exchanges, default 12, set in `persona.json`, passed on as they are; the one size rule: when the prompt is over the profile's start budget, the oldest exchanges are dropped first until it fits) has the entries as its only source of truth. When the query fails the window is empty and the judgment goes on.
 - A user chat message that has no task (a new work request, small talk) becomes an entry in the `inbox` collection (owned by the ledger). Structured commands (buttons, `/commands`) are handled directly by code. The other `new` entries call a judgment run with `wakeKey='inbox'`. The judgment run closes the entry with one of `create`, `route` or `drop`, or marks it `clarifying` with `clarify` until the user's next entry. The age of unprocessed `new` entries is a metric.
 

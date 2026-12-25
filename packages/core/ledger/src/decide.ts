@@ -167,10 +167,18 @@ export async function buildWait(env: Env, task: TaskView, spec: WaitSpec, rev: n
 }
 
 /** The wait a task gets when no retry is left (V11). */
-async function judgmentWait(env: Env, task: TaskView, rev: number, question: string, words?: { askId: string; label: string }): Promise<Rec> {
-  const b = await buildWait(env, task, { kind: 'judgment', on: { question, ...(words ? { askId: words.askId } : {}) }, until: iso(env.now), label: words?.label ?? question, onExpire: 'judgment' }, rev);
+async function judgmentWait(env: Env, task: TaskView, rev: number, question: string, label = question): Promise<Rec> {
+  const b = await buildWait(env, task, { kind: 'judgment', on: { question }, until: iso(env.now), label, onExpire: 'judgment' }, rev);
   if (!b.ok) throw new Error(`judgment wait could not be built: ${b.reason}`);
   return b.row;
+}
+
+/** The question whose answer in words a judgment wait holds (V14:words), or null for any other wait. The link is on the comment with the words (`ref.waitId`), not in the wait: `on` is checked by a strict schema, also by an earlier version after a rollback. */
+export async function wordsAskId(tx: Tx, wait: WaitView): Promise<string | null> {
+  if (wait.kind !== 'judgment') return null;
+  const said = await tx.find('thread', { where: { taskId: wait.taskId, kind: 'comment', at: { gte: wait.createdAt } }, orderBy: [{ field: 'seq' }], limit: 1000 });
+  const ref = said.map((e) => e.ref as { waitId?: unknown; askId?: unknown } | null).find((r) => r?.waitId === wait.id);
+  return typeof ref?.askId === 'string' ? ref.askId : null;
 }
 
 function escalationAsk(env: Env, task: TaskView, wait: WaitView): Rec {
@@ -279,7 +287,7 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
     return plan('V16', 'V16:wait', 'waiting', base, {
       waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
       // The owner's words that nobody has read yet are read now, not at the next `until`.
-      ...(typeof (wait.on as Rec).askId === 'string' ? { events: [{ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } }] } : {}),
+      ...((await wordsAskId(tx, wait)) !== null ? { events: [{ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } }] } : {}),
     });
   }
   if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
@@ -1152,7 +1160,8 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
 
 async function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Promise<Plan> {
   // The owner's words did not settle the question they answered: that question is asked again as it was (its options, what they do and the wait behind it), not a question about the reading of the words.
-  const source = typeof (wait.on as Rec).askId === 'string' ? await env.tx.get('asks', (wait.on as Rec).askId as string) : null;
+  const sourceId = await wordsAskId(env.tx, wait);
+  const source = sourceId === null ? null : await env.tx.get('asks', sourceId);
   const ask: Rec = source ? { ...source, id: env.ids(), status: 'open', createdAt: iso(env.now), answeredAt: null, answer: null, answeredBy: null, dueAt: null, onDue: null } : escalationAsk(env, task, wait);
   return plan('V13e', branch, 'running', { runId: null }, {
     waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(env.now), resolution: 'expired' } }],
@@ -1170,7 +1179,7 @@ async function waitingOn(env: Env, task: TaskView, wait: WaitView): Promise<stri
     if (t && t.state !== 'done') open.push(`#${id} ${String(t.state)}`);
   }
   if (open.length > 0) return open.join(', ');
-  if (typeof (wait.on as Rec).askId === 'string') return 'a judgment run to read the owner answer'; // the words are for J3 alone; this line is read by others
+  if ((await wordsAskId(env.tx, wait)) !== null) return 'a judgment run to read the owner answer'; // the words are for J3 alone; this line is read by others
   const q = (wait.on as Rec).question;
   return typeof q === 'string' ? q.slice(0, 300) : wait.kind;
 }
@@ -1256,7 +1265,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   // The words of an answer are the owner's own: they go to the task thread as a comment, whatever the branch, so the task page shows them. The ask row and the next step keep them too, but no page reads those.
   const said = typeof ans.text === 'string' ? ans.text.trim() : '';
   const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan =>
-    plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra, thread: [...(extra.thread ?? []), ...(said !== '' ? [{ by: actor, kind: 'comment' as const, text: said, ...(branch === 'V14:words' ? { ref: { askId: ask.id, readBy: 'wait' } } : {}) }] : [])] });
+    plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra, thread: [...(extra.thread ?? []), ...(said !== '' ? [{ by: actor, kind: 'comment' as const, text: said, ...(branch === 'V14:words' ? { ref: { askId: ask.id, readBy: 'wait', waitId: (extra.newWait as Rec).id } } : {}) }] : [])] });
 
   if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
@@ -1274,7 +1283,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
 
   // V14:words: no option is guessed from words. A judgment wait holds the question and the words, queued now, so a judgment run reads them (J3). A judgment run that relays an answer has read the words already: it names an option.
   if (wordsOnly && ev.relayedBy !== 'judgment') {
-    const row = await judgmentWait(env, task, task.rev + 1, stepText('answered-in-words', { subject: ask.question, answer: said }), { askId: ask.id, label: stepText('reading-words', { answer: said }) });
+    const row = await judgmentWait(env, task, task.rev + 1, stepText('answered-in-words', { subject: ask.question, answer: said }), stepText('reading-words', { answer: said }));
     return done('waiting', 'V14:words', { nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, events: [{ type: 'wait.judgment-queued', payload: { waitId: row.id, wakeKey: row.wakeKey } }] });
   }
   const choice = ans.choice;

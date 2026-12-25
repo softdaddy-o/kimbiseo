@@ -172,6 +172,25 @@ describe('the owner acts at any point of a judgment', () => {
     });
   });
 
+  it('a title edited at any moment: the task is never closed on its old text', async () => {
+    const setup = () => commented((taskId, i) => ((i.bundle.context.task as { title: string }).title === 'CSV and Excel' ? [] : [{ op: 'close', taskId, rev: 1, evidence: 'only covers CSV' }]));
+    let edits = 0;
+    await everyCall(setup, async (w) => {
+      const { state } = await w.get(w.taskId);
+      if (state === 'done') return; // closed before the edit: the reply was about the text of that moment
+      expect(await w.c.setTitle({ commandId: 'edit', taskId: w.taskId, actor: 'user', title: 'CSV and Excel' } as never)).toMatchObject({ ok: true });
+      edits++;
+    }, async (w, k) => {
+      for (let i = 0; i < 2; i++) {
+        w.clock.advance(HOUR);
+        await w.round();
+      }
+      const t = await w.get(w.taskId);
+      expect({ k, state: t.state }).toEqual({ k, state: t.title === 'CSV and Excel' ? 'ready' : 'done' });
+    });
+    expect(edits).toBeGreaterThan(4);
+  });
+
   it('window 4: a wait the owner clears is not given to a run: a prompt shows the wait, the task and the thread of one moment, at which the wait was open', async () => {
     const setup = async () => {
       const w = await world(() => []);

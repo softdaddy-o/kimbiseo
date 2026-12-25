@@ -622,8 +622,8 @@ export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 export const JudgmentAction = z.object({ op: z.string() }).passthrough();
 export type JudgmentAction = z.infer<typeof JudgmentAction>;
 
-/** The task a judgment run read, at the revision it had then, and the wait it was given to decide (J3). */
-export const JudgmentRead = z.object({ taskId: z.string(), rev: z.number().int(), waitId: z.string().optional() });
+/** The task a judgment run read: the revision and the digest of the request text (title and body) it had then, and the wait it was given to decide (J3). */
+export const JudgmentRead = z.object({ taskId: z.string(), rev: z.number().int(), text: z.string(), waitId: z.string().optional() });
 export type JudgmentRead = z.infer<typeof JudgmentRead>;
 /** What a judgment run that gave nothing usable costs its entry: an unusable reply, or a run that failed while the provider works. */
 export const JudgmentCharge = z.enum(['attempts', 'runFailures']);
@@ -1176,7 +1176,7 @@ export const ledgerContract = defineContract({
     claimJudgment: {
       req: z.object({ key: z.string().min(1), taskId: z.string(), waitId: z.string().optional(), threadLimit: z.number().int().min(1).max(100) }),
       res: z.union([
-        z.object({ ok: z.literal(true), read: JudgmentRead, task: TaskView, wait: WaitView.nullable(), asks: z.array(AskView), thread: z.array(ThreadView) }),
+        z.object({ ok: z.literal(true), read: JudgmentRead, task: TaskView, wait: WaitView.nullable(), ownerWords: z.boolean(), asks: z.array(AskView), thread: z.array(ThreadView) }),
         z.object({ ok: z.literal(false), reason: z.enum(['settled', 'task-changed']) }),
       ]),
     },
