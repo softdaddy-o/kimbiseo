@@ -1707,7 +1707,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (o.waitFor !== undefined) {
       if (o.waitFor === 'task') waitFor = { kind: 'task', on: { mode: 'all' } };
       else {
-        const at = parseWhen(o.waitFor, new Date());
+        const sec = parseDuration(o.waitFor);
+        const at = sec !== null ? new Date(Date.now() + sec * 1000).toISOString() : parseWhen(o.waitFor, new Date());
         if (at === null) {
           io.err(`error: --wait-for is task, or a time (2h, tomorrow 09:00, an ISO time); "${o.waitFor}" is not one`);
           process.exitCode = 2;

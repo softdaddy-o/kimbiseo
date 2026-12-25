@@ -62,6 +62,8 @@ describe('kim task wait and kim wake', () => {
     }
     expect((await kim(h, ['wake', id, '--every', '2h'])).stderr).toMatch(/repeating wakes were removed/);
     expect((await kim(h, ['wake', 'no-such-task', '--in', '1h'])).code).toBe(2);
+    expect((await kim(h, ['handback', id, '--for', 'owner'])).stderr).toMatch(/--for is owner or task, and goes with --wait-for/);
+    expect((await kim(h, ['handback', id, '--wait-for', '1d', '--note', 'n'])).stderr).toMatch(/refused: wake-for-required \(say who the note is for/);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
   });
 });

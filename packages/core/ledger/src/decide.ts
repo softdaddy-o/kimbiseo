@@ -1156,17 +1156,17 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
   if (wait.kind === 'judgment') return reject('judgment-wait-needs-judgment');
   if ((await isMet(tx, task, wait, now)) === false) return reject('wait-not-met');
   const close = { id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } };
-  // A `time` wait with a note (a wake) leaves the note as the next work step and says so in the thread (what V27 did).
+  // A `time` wait with a note (a wake) leaves the note as the next step and says so in the thread (what V27 did); a review stays a review of the same result, as in V7.
   const note = wait.kind === 'time' && typeof (wait.on as Rec).note === 'string' ? ((wait.on as Rec).note as string) : null;
   if (task.state === 'held') {
     // the task stays held; the note is kept as its next step for when it is resumed
     if (note === null) return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
-    const hp = plan('V12', 'V12:held', 'held', { nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    const hp = plan('V12', 'V12:held', 'held', { nextStep: nextStepAfter(task, note, 'dispatcher', now) }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
     hp.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
     return hp;
   }
   if (note !== null) {
-    const p = await readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null, nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    const p = await readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null, nextStep: nextStepAfter(task, note, 'dispatcher', now) }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
     p.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
     return p;
   }

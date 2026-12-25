@@ -701,6 +701,12 @@ describe('each row refuses what its conditions forbid', () => {
     const r2 = await start(h, t.id);
     await ok(tr(h, t.id, 'run-end:next', 'dispatcher', { runId: r2, next: { text: 'review again later' } }));
     expect((await get(h, t.id)).nextStep).toMatchObject({ kind: 'review', resultArtifact: res, authorRunId: r1, text: 'review again later' });
+    // a reminder on a review keeps what is to be reviewed: only the words change (2198)
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'review it now', for: 'task' }));
+    h.clock.advance(HOUR);
+    const w = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
+    await ok(tr(h, t.id, 'wait-met', 'dispatcher', { waitId: w.id }));
+    expect((await get(h, t.id)).nextStep).toMatchObject({ kind: 'review', resultArtifact: res, authorRunId: r1, text: 'review it now' });
   });
 
   it('V8 refuses a malformed wait, a task wait without blockers, and a blocker cycle', async () => {

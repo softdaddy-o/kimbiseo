@@ -563,6 +563,7 @@ describe('review fixes', () => {
     const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at }, for: 'task' } });
     expect(r).toMatchObject({ ok: true, state: 'waiting' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null });
+    expect((await h.l.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'time', on: { at, note: 'back tomorrow' } });
   });
 
   it('a hand-back with a wait for the owner assigns the task to the owner in the step that ends the run (2198)', async () => {
