@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownerCardOfBrief, AskBriefInput, NO_NEWS, briefGaps, briefReread, hasMachineWord, heldBackText, pagesIn, recordedWords } from '../src/index.js';
+import { ownerCardOfBrief, recommendOf, AskBriefInput, NO_NEWS, briefGaps, briefReread, hasMachineWord, heldBackText, pagesIn, recordedWords } from '../src/index.js';
 import type { AskBrief, BriefAsk, BriefGap, BriefNews } from '../src/index.js';
 
 // 2198 (question-brief.md): the one judge of whether a question may be put to the owner. One row per gap.
@@ -71,6 +71,10 @@ describe('briefGaps', () => {
     expect(recordedWords('The owner asked for this job.\n- verbatim: "watch every site"', { ...w, ownerNames: ['The owner'] })).toEqual(['watch every site']);
     expect(recordedWords('Closed the review.\n- verbatim verdict: "PASS"', w)).toEqual([]);
     expect(recordedWords('A question for the owner: "shall we?"', w)).toEqual([]);
+    // The label of one passage does not reach the next one on its line.
+    expect(recordedWords('Verbatim (the owner): "do it". I suggest "close it now"', w)).toEqual(['do it']);
+    expect(recordedWords('Verbatim (the owner): "do it", "close it now"', w)).toEqual(['do it']);
+    expect(recordedWords('Verbatim (the owner): "do it", then verbatim: "today"', w)).toEqual(['do it', 'today']);
   });
 
   it('gives pages a person can open; a feed stands for its site', () => {
@@ -80,6 +84,14 @@ describe('briefGaps', () => {
   it('tells the coordinator the entry and the words', () => {
     expect(heldBackText({ rereadSince: null, gaps: ['answered'], brief: { state: 'answered', answer: { taskId: '7', seq: 3, quote: 'later' }, ...stamp } })).toBe('the owner has already answered: #7 entry 3: "later"');
   });
+});
+
+it('one recommendation: the one of the sentence, on the list too; a stop of the policy needs no sentence (2198)', () => {
+  const b = ready({ recommend: 'close' });
+  expect(recommendOf({ recommend: 'hold', brief: b })).toBe('close');
+  expect(recommendOf({ recommend: 'hold', brief: null })).toBe('hold');
+  expect(briefGaps({ kind: 'decision', subject: 'policy:push:x', options: [], recommend: null }, null, NO_NEWS, 0)).toEqual([]);
+  expect(briefGaps({ kind: 'decision', subject: 'x', options: [], recommend: null }, null, NO_NEWS, 0)).toEqual(['options']);
 });
 
 describe('the card of a question that was read for', () => {

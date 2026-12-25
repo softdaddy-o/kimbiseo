@@ -26,6 +26,7 @@ export interface BriefReading {
   cut: number;
   /** The attached reports of the task and the addresses in what is read, as pages a person can open. */
   pages: Array<{ name: string; url: string }>;
+  words: { limitWords: string[]; allMetWords: string[] };
   /** The last entries of the question's own task by anyone. */
   lastThread: Array<{ by: string; at: string; text: string }>;
 }
@@ -114,7 +115,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     return { gaps: briefGaps(ask, ask.brief, news, nowMs), brief: ask.brief, rereadSince: briefReread(ask, ask.brief, news, nowMs)?.since ?? null };
   }
 
-  /** What the owner did not see when answering from the sentence of `at`: the comments of coordinators near the question since then, and whether the sentence was written again. */
+  /** What the owner did not see when answering from the sentence of `at`: the comments of coordinators near the question since then. */
   async function sinceOf(tx: Tx, ask: AskView, at: string | null): Promise<Array<{ taskId: string; seq: number; at: string; text: string }>> {
     const from = at ?? ask.brief?.at;
     if (from === undefined || !wantsBrief(ask)) return [];
@@ -177,6 +178,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
         ...reports.map((r) => ({ name: String((r.meta as Rec | null)?.title ?? r.path).replace(/\s+/g, ' ').slice(0, 80), url: `#/doc/${encodeURIComponent(String(r.taskId))}/${encodeURIComponent(String(r.id))}` })),
         ...pagesIn(own.map((e) => String(e.text)).join('\n')),
       ],
+      words: { limitWords: d.settings.limitWords, allMetWords: d.settings.allMetWords },
       lastThread: own.map((e) => ({ by: String(e.by), at: String(e.at), text: String(e.text).slice(0, ENTRY_CHARS) })),
     };
   }
@@ -199,7 +201,8 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
       // The owner's own entry, or a coordinator's word-for-word record of the owner; what an agent says the owner meant is no answer.
       if (!e || !holdsQuote(ownerWordsOf(e), given.answer.quote)) return { ok: false, reason: 'quote-not-found', detail: [`${given.answer.taskId}:${given.answer.seq}`] };
     }
-    const brief = { ...given, source: (await sourceOf(tx, ask))?.key ?? null, by: a.by, at: a.at } as AskBrief;
+    // What the writer read counts: a change of the task or the milestone while it was read has the question read for again.
+    const brief = { ...given, source: given.source !== undefined ? given.source : ((await sourceOf(tx, ask))?.key ?? null), by: a.by, at: a.at } as AskBrief;
     await tx.update('asks', ask.id, { brief });
     await tx.append('events', { v: d.rowV, type: 'question.brief', taskId: ask.taskId ?? `milestone:${String(ask.ownerId)}`, actor: a.by, payload: { askId: ask.id, askKind: ask.kind, state: brief.state, searched: brief.searched.length }, at: a.at });
     return { ok: true, state: brief.state };

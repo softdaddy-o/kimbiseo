@@ -111,6 +111,9 @@ function stub() {
       if (!state.written.some((w) => w.commandId === r.commandId)) state.written.push({ kind: 'thread', commandId: r.commandId, text: r.text, taskId: r.taskId });
       return { ok: true as const, seq: state.written.length };
     },
+    async writtenSince(r: { seenAt: string }) {
+      return [{ taskId: '1', seq: 9, at: r.seenAt, text: 'left is broken' }];
+    },
     async get() {
       return { id: 'task-1', rev: 7 };
     },
@@ -159,6 +162,24 @@ describe('specGapAnswerFor: the answer to a specification question', () => {
 });
 
 describe('kim chat conversation loop', () => {
+  it('a question that was read for is shown with its sentence, and the answer says what was written after it (2198)', async () => {
+    const { state, backend } = stub();
+    const brief = { state: 'ready', what: 'Shall it go left?', options: [{ id: 'a', label: 'Left', effect: 'It goes left.', limits: 'Not today.' }, { id: 'b', label: 'Right', effect: 'It goes right.' }], recommend: 'b', recommendWhy: 'It is shorter.', checks: [], searched: [], source: null, by: 'judgment', at: '2026-01-01T00:00:00.000Z' };
+    state.asks.push({ id: 'q1', taskId: '1', kind: 'decision', subject: 's', question: 'raw text', options: ['a', 'b'], recommend: 'b', status: 'open', createdAt: '2026-01-01T00:00:00.000Z', brief, rereadSince: '2026-01-01T01:00:00.000Z' } as unknown as AskView);
+    const c = run(backend);
+    await c.until('question shown', () => c.lines.some((l) => l.includes('Shall it go left?')));
+    const shown = c.lines.join('\n');
+    expect(shown).not.toContain('raw text');
+    expect(shown).toContain('1) Left: It goes left. (limits: Not today.)');
+    expect(shown).toContain('recommended: Right. It is shorter.');
+    expect(shown).toContain('something was said after this was written');
+    c.type('/answer 1 2');
+    await c.until('answered', () => c.lines.some((l) => l.includes('answered: task')));
+    expect(c.lines.join('\n')).toContain('written after the question: #1 entry 9: left is broken');
+    c.end();
+    await c.done;
+  });
+
   it('an open clarifying question is shown on the first look, and an entry closed for lack of an answer is told once', async () => {
     const { state, backend } = stub();
     const row = (id: string, status: InboxView['status'], over: Partial<InboxView> = {}): InboxView => ({ id, at: '2026-01-01T00:00:00.000Z', by: 'user', text: 'x', channel: 'cli', status, taskId: null, runId: null, reply: null, reason: null, ...over });

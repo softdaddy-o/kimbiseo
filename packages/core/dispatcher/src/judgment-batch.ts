@@ -412,6 +412,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
           question: { askId: ask.id, kind: ask.kind, decision: ask.decision, text: ask.question, options: ask.options, recommend: ask.recommend, items: ask.items?.filter((x) => x.path !== 'budget') ?? null, // turns and minutes are never put to the owner
              openedAt: ask.createdAt, title: r.title, about: r.about, result },
           searched: r.searched,
+          source: r.source,
           tasks: r.tasks,
           comments: r.comments,
           olderCommentsNotShown: r.cut,
@@ -419,7 +420,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
           pages,
           now: iso(clock.now()),
         },
-        facts: { projects: [], openTaskIds: [], entryIds: [], briefFor: { askId: ask.id, ask, searched: r.searched, pages: pages.map((p) => p.url) } },
+        facts: { projects: [], openTaskIds: [], entryIds: [], briefFor: { askId: ask.id, ask, searched: r.searched, source: r.source, pages: pages.map((p) => p.url), words: r.words } },
       };
     }
     if (c.site === 'spec') {

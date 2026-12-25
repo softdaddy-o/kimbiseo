@@ -269,6 +269,34 @@ describe('what a new comment does (2198)', () => {
     const r = await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', choice: 'b', seenAt }));
     expect(r).toMatchObject({ outcome: 'answered', since: [{ taskId: a.id, text: 'right is broken today' }] });
     expect((await h.c.asks({ taskId: a.id }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+    expect(await h.c.writtenSince({ askId: a.askId, seenAt })).toMatchObject([{ text: 'right is broken today' }]);
+  });
+
+  it('the recommendation is the one of the sentence everywhere, also for "accept the recommendation"', async () => {
+    const h = await on();
+    const a = await review(h);
+    const { searched, ask } = await read(h, a.askId);
+    expect(ask.recommend).toBe('approve');
+    const options = ask.options.map((id) => ({ id, label: `Way ${id}`, effect: 'It goes on.' }));
+    expect(await file(h, a.askId, { state: 'ready', what: 'Shall it be accepted?', options, recommend: 'changes', recommendWhy: 'One point is open.', checks: [{ text: 'it runs', state: 'open' }], searched })).toMatchObject({ ok: true });
+    const [i] = await h.c.todo({ actor: OWNER });
+    expect(i!.input).toMatchObject({ options: expect.arrayContaining([{ id: 'changes', recommended: true }, { id: 'approve', recommended: false }]) });
+    expect((await h.c.asks({ status: 'open', audience: 'owner' }))[0]).toMatchObject({ recommend: 'changes', rereadSince: null });
+    await say(h, a.id, 'news', 'coordinator:c1');
+    await ok(h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', acceptRecommended: true, text: 'fix the open point' }));
+    expect((await h.c.asks({ taskId: a.id }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'changes' } });
+  });
+
+  it('what changed while the writer read has the question read for again', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const r = await read(h, a.askId);
+    const t = await get(h, a.id);
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', a.id, { rev: Number(t.rev) + 1 }));
+    expect((await h.c.applyJudgment({ commandId: h.cid(), site: 'brief', actions: [{ op: 'brief', askId: a.askId, brief: { ...sentence(r.searched), source: r.source } }] } as never)).results[0]).toMatchObject({ ok: true });
+    expect((await h.c.todo({ actor: OWNER }))[0]!.brief!.rereadSince).not.toBeNull();
+    h.clock.advance(HOUR);
+    expect((await h.c.briefsDue({})).map((x) => x.askId)).toEqual([a.askId]);
   });
 
   it('only words of the owner are an answer: a record word for word is, what a coordinator says about the owner is not; spaces and line breaks do not matter', async () => {

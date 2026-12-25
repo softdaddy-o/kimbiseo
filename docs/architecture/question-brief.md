@@ -8,7 +8,7 @@ Setting: `owner-questions.json` in the config folder. Missing, unreadable or `br
 |---|---|---|
 | `briefs` | `off` | `on`: the rules of this page hold |
 | `notByOwner` | none | thread entries that are stored under the owner's name but were written by somebody else; they count as nobody's words |
-| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label holds one of `verbatimWords`, with one of `ownerNames` in the label or in the three lines above |
+| `ownerNames`, `verbatimWords` | `the owner`; `verbatim`, `word for word` | how a coordinator marks a word-for-word record of the owner: a quoted passage or a block of `>` lines whose label (the text between it and the passage before it on the line, else the line above) holds one of `verbatimWords`, with one of `ownerNames` in the label or in the three lines above |
 | `limitWords` | `must not`, `not allowed`, `forbidden` | belong in `limits`, not in `effect` |
 | `allMetWords` | `all criteria are met`, `every criterion is met` | allowed only when every check of the result has its page |
 
@@ -28,9 +28,9 @@ One nullable column, `asks.brief` (ledger schema 21). The types and the judge ar
 | `answer` (`answered`) | `taskId`, `seq`, `quote` | the entry with the owner's answer and its words |
 | `reason` (`not-for-owner`) | one line, up to 300 | why nothing is left to decide |
 | `searched` (always) | list of `taskId`, `upTo` | the threads that were read, each up to its last comment of the owner or a coordinator |
-| `source`, `by`, `at` (always) | filled in by code | the revision the brief was written from, who wrote it, when |
+| `source`, `by`, `at` (always) | `source` as the reading gave it (left out by a person: the one of now); `by`, `at` by code | the revision the brief was written from, who wrote it, when |
 
-Who sees a question is derived on every read and never stored: `briefGaps` is empty, the owner; else `person:coordinator`. A question that names an actor (`assignee`) and something the owner does by hand (`user_action`) have no gap. A filed decision ([decision-requests.md](decision-requests.md)) is not in `asks`; it has these fields already.
+Who sees a question is derived on every read and never stored: `briefGaps` is empty, the owner; else `person:coordinator`. A question that names an actor (`assignee`), a stop of the installation's policy (subject `policy:...`, it has no options to explain) and something the owner does by hand (`user_action`) have no gap. A filed decision ([decision-requests.md](decision-requests.md)) is not in `asks`; it has these fields already.
 
 | Gap | When |
 |---|---|
@@ -44,6 +44,8 @@ Who sees a question is derived on every read and never stored: `briefGaps` is em
 
 A question without a sentence never goes to the owner, however long it waits: the health signal tells a coordinator.
 
+The recommendation is the one of the sentence (`recommendOf`), on every list and card and for `--accept-recommended`; the one the question was opened with counts only without a sentence.
+
 ## What was said after the reading
 
 | Who said it | The question for the owner | Read for again |
@@ -55,7 +57,7 @@ A question without a sentence never goes to the owner, however long it waits: th
 
 A brief that a person or a coordinator filed is read for again only for words of the owner.
 
-The owner's answer always counts, also when the question was taken back or read for again while the page was open. `answerTodo` takes `seenAt` (when the page was drawn) and returns `since`: up to five comments of a coordinator that were written after it. The page and the command show them. A question that is already closed is refused as before (`not-open`).
+The owner's answer always counts, also when the question was taken back or read for again while the page was open. `answerTodo` takes `seenAt` (when the sentence that is on the page was written; a command without it uses the current one) and returns `since`: up to five comments of a coordinator that were written after it. The to-do page and `kim todo answer` show them; the chat page and `kim chat` ask for the same list with `writtenSince`. A question that is already closed is refused as before (`not-open`).
 
 ## Which threads must be read
 
@@ -64,13 +66,13 @@ Code decides it, not the writer.
 - Of a task's question: the task, the tasks it is blocked by, the tasks of its milestone. Near: the task.
 - Of a milestone's question: its tasks, the tasks its goal text names (`#n`), the tasks of the milestones it depends on, and the 20 most recently changed tasks of the project that have no milestone. Near: its tasks and the named ones.
 
-The reading also gives `pages`: the reports attached to the task and the web addresses in its last entries and in the result text. A feed or a data file (`.xml`, `.json`, `.log`, ...) is no page; the site it is on stands for it. A check may name only a page of this list.
+The reading also gives `pages`: the reports attached to the task and the web addresses in its last entries and in the result text. A feed or a data file (`.xml`, `.json`, `.log`, ...) is no page; the site it is on stands for it. A judgment run may name only a page of this list in a check; who files a brief by hand answers for the page.
 
 ## Transitions
 
 | Id | From | To | Who | Condition checked by code |
 |---|---|---|---|---|
-| B1 | a run asks a question with its sentence (`run-end:ask`, `ask.brief`) | with the owner | the run, through the ledger | the sentence passes the same checks as in B3; without it, or with a flaw, the question is refused as `ask-brief-missing:<names>`, so the run can correct it. A question of a policy is exempt |
+| B1 | a run asks a question with its sentence (`run-end:ask`, `ask.brief`) | with the owner | the run, through the ledger | the sentence passes the same checks as in B3; without it, or with a flaw, the question is refused as `ask-brief-missing:<names>`, so the run can correct it. This is the rule of the ledger; no run asks this way yet (runs file a decision, which has the same fields) |
 | B2 | any other question is opened (a result to check, the end of a wait, a conflict, a specification gap) | with the coordinator | ledger | `briefGaps` is not empty |
 | B3 | no brief, or an old one | a brief | a judgment run (site `brief`, J5), or the owner or a coordinator (`kim todo brief <id> --file`) | the question is open; every required thread was read to its last comment; a far thread without such a comment may be left out (else `unsearched`: read it and file again); no flaw in the sentence; for `answered` the quote is in an entry of the owner or in a coordinator's word-for-word record of the owner, spaces and line breaks aside (else `quote-not-found`): what an agent says the owner meant is no answer |
 | B4 | with the coordinator | answered or withdrawn | the coordinator | the answers of the question, unchanged |

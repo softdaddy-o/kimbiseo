@@ -882,7 +882,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   const { brief: given, ...asked } = spec;
   const newAsk: Rec = { id, taskId: task.id, decision: 'run-question', ...asked, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null };
   // A run that asks the owner writes the sentence itself: what is missing is named, so the run can add it and ask again.
-  if (!o.policy && env.briefOfRun && wantsBrief(newAsk as never)) {
+  if (env.briefOfRun && wantsBrief(newAsk as never)) {
     const r = await env.briefOfRun(newAsk, given, actor, iso(now));
     if ('lacks' in r) return reject(`ask-brief-missing:${r.lacks.join(',')}`);
     newAsk.brief = r.brief;

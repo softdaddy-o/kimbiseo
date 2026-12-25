@@ -1,7 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
-import { OwnerQuestions } from '@kimbiseo/contracts';
+import { OwnerQuestions, recommendOf } from '@kimbiseo/contracts';
 import type { ActorSettings, AskView, BriefStanding, ImportProfile, JudgmentMark, JudgmentRead, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf, heldBackText } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -553,6 +553,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
   const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
 
+  /** A question as readers get it: the recommendation is the one of its sentence. With the setting off a stored sentence is not shown (nobody keeps it up to date) and does not count. */
+  const shownAsk = (a: Rec): Rec => (briefsOn ? { ...a, recommend: recommendOf(a as never) } : { ...a, brief: null });
   const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates, ...(briefsOn ? { briefOfRun: (ask, brief, by, at) => briefs.ofRun(tx, askView(ask) as unknown as AskView, brief, by, at) } : {}) });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
@@ -2519,7 +2521,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (milestoneId) {
         // A question owned by a milestone (a specification gap) belongs to no task workflow; it has the same shape of owner message.
         const rows = await storage.transaction((tx) => tx.find('asks', { where: { ownerKind: 'milestone', ownerId: milestoneId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }));
-        const a = rows[0] ? askView(rows[0]) : null;
+        const a = rows[0] ? shownAsk(askView(rows[0])) : null;
         if (!a) return { items: [] };
         const t = milestoneAttention({ options: a.options as string[], recommend: (a.recommend as string | null) ?? null, items: (a.items as Array<{ path: string; reason: string }> | null) ?? null, since: String(a.createdAt) });
         const heldBack = await heldBackOf(a);
@@ -2528,7 +2530,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (!taskId) return { items: [] };
       const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => blocksTask(x.kind as string)) }));
       if (!task) return { items: [] };
-      const a = ask ? askView(ask) : null;
+      const a = ask ? shownAsk(askView(ask)) : null;
       const found = attentionOf(workflow, {
         id: taskId,
         status: task.state as string,
@@ -2572,6 +2574,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       }) as never;
     },
 
+    async writtenSince({ askId, seenAt }) {
+      if (!briefsOn) return [];
+      return await storage.transaction(async (tx) => { const ask = await tx.get('asks', askId); return ask ? briefs.sinceOf(tx, askView(ask) as unknown as AskView, seenAt) : []; });
+    },
+
     async asks({ taskId, status, limit, includeNotices, audience }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
@@ -2582,9 +2589,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const mineOnly = audience === 'owner' && briefsOn;
         const rows = (await tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit: mineOnly ? 5000 : limit })).map(askView);
         // With the setting off a stored sentence is not shown: nobody keeps it up to date.
-        if (!mineOnly) return briefsOn ? rows : rows.map((a) => ({ ...a, brief: null }));
+        if (!mineOnly) return rows.map(shownAsk);
         const out: Rec[] = [];
-        for (const a of rows) if (a.status !== 'open' || (await briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime())).gaps.length === 0) { out.push(a); if (out.length >= limit) break; }
+        for (const a of rows) {
+          const s = a.status === 'open' ? await briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime()) : null;
+          if (s !== null && s.gaps.length > 0) continue;
+          out.push({ ...shownAsk(a), rereadSince: s?.rereadSince ?? null });
+          if (out.length >= limit) break;
+        }
         return out;
       })) as never;
     },
@@ -2737,8 +2749,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (req.values !== undefined) return rej('answer-shape') as never;
       let answer: Rec;
       if (req.acceptRecommended) {
-        if (typeof ask.recommend !== 'string' || ask.recommend === '') return rej('no-recommendation') as never;
-        answer = { choice: ask.recommend, ...(said !== null ? { text: said } : {}) };
+        const recommend = shownAsk(ask).recommend;
+        if (typeof recommend !== 'string' || recommend === '') return rej('no-recommendation') as never;
+        answer = { choice: recommend, ...(said !== null ? { text: said } : {}) };
       } else if (req.choice !== undefined) {
         // A review also takes `continue` (accept the result and go on with the owner's words), also on a question opened before that option existed.
         const extra = ask.decision === 'accept-result' && req.choice === 'continue';

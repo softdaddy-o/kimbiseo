@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, sleep } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, readySentence, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -176,6 +176,23 @@ const isSpecQuestion = (ask: AskView): boolean => actionKindOfAsk(ask.kind) === 
 /** How to answer in own words from here: a typed line that names no option is never taken as words, so a mistyped option is not an answer. */
 const ownWordsHint = (ask: AskView): string => `; or in your own words: kim todo answer ask:${ask.id} --text "..."`;
 
+/** The sentence of a question that was read for, as the card shows it: what follows from each option, the recommendation, and that something newer was said. */
+function sentenceLines(b: NonNullable<ReturnType<typeof readySentence>>, ask: AskView): string[] {
+  const of = (id: string) => b.options.find((o) => o.id === id);
+  return [
+    ...(ask.rereadSince ? ['  something was said after this was written; it is being read for'] : []),
+    ...ask.options.map((id, i) => `  ${i + 1}) ${of(id)?.label ?? id}: ${of(id)?.effect ?? ''}${of(id)?.limits ? ` (limits: ${of(id)!.limits})` : ''}`),
+    `  recommended: ${of(b.recommend)?.label ?? b.recommend}. ${b.recommendWhy}`,
+  ];
+}
+
+/** What a coordinator wrote after the sentence that was answered (question-brief.md). */
+async function sinceLines(b: Backend, ask: AskView): Promise<string> {
+  const seen = readySentence(ask.brief);
+  if (!seen) return '';
+  return (await b.ledger.writtenSince({ askId: ask.id, seenAt: seen.at }).catch(() => [])).map((s) => `\n  written after the question: ${formatTaskId(s.taskId)} entry ${s.seq}: ${s.text}`).join('');
+}
+
 async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<string> {
   if (isSpecQuestion(ask)) {
     const g = specGapAnswerFor(ask, typed);
@@ -194,7 +211,7 @@ async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<strin
   // The command id is the question, so an answer sent twice (or from another session) gives back the first one: say which answer stands.
   const stored = (await b.ledger.asks({ taskId: ask.taskId, limit: 1000 })).find((x) => x.id === ask.id);
   if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return `already answered: ${JSON.stringify(stored.answer)} stands; this answer was not recorded`;
-  return `answered: task ${formatTaskId(r.taskId)} is now ${r.state}`;
+  return `answered: task ${formatTaskId(r.taskId)} is now ${r.state}${await sinceLines(b, ask)}`;
 }
 
 const HELP = ['type a sentence and press enter to send it as one entry;', '/answer <n> <option number or words>   answer open question n', '/task <n>   send the next lines as comments on this task;  /inbox   back to new requests', '/quit   leave (also end of input or Ctrl-C)'].join('\n');
@@ -256,13 +273,17 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
       const n = nextNumber++;
       asks.set(n, ask);
       if (isSpecQuestion(ask)) {
-        note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? (ask.taskId ? formatTaskId(ask.taskId) : '-')} (specification): ${ask.question}`);
+        note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? (ask.taskId ? formatTaskId(ask.taskId) : '-')} (specification): ${readySentence(ask.brief)?.what ?? ask.question}`);
+        const spec = readySentence(ask.brief);
+        if (spec) sentenceLines(spec, ask).forEach((l) => note(l));
         for (const item of ask.items ?? []) note(`  - ${item.path} (${item.reason})${item.recommend !== undefined ? `: recommended ${JSON.stringify(item.recommend)}` : ': no recommendation, give a value'}`);
         note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '1   (accept every recommended value and approve)' : '{"values": {"<path>": <value>}}'}`);
         continue;
       }
-      note(`question [${n}] on task ${ask.taskId ? formatTaskId(ask.taskId) : '-'} (${ask.kind}): ${ask.question}`);
-      if (ask.options.length > 0) note(`  options: ${ask.options.map((x, i) => `${i + 1}) ${x}`).join('  ')}${ask.recommend ? `  (recommended: ${ask.recommend})` : ''}`);
+      const said = readySentence(ask.brief);
+      note(`question [${n}] on task ${ask.taskId ? formatTaskId(ask.taskId) : '-'} (${ask.kind}): ${said?.what ?? ask.question}`);
+      if (said) sentenceLines(said, ask).forEach((l) => note(l));
+      else if (ask.options.length > 0) note(`  options: ${ask.options.map((x, i) => `${i + 1}) ${x}`).join('  ')}${ask.recommend ? `  (recommended: ${ask.recommend})` : ''}`);
       note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '<option>' : '<words>'}`);
       // What was open before this session started is history: it does not take the next lines.
       if (!first && ask.taskId !== null) switchTo(ask.taskId);

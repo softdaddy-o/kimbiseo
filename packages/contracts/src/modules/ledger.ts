@@ -163,6 +163,8 @@ export const AskView = z.object({
   defaultOption: z.string().nullable().default(null),
   /** AI-6: the key of a `notice` (null for every other kind). A key is spent once any question of the task carries it, in any status; unique with the task. */
   noticeKey: z.string().nullable().default(null),
+  /** Since when there is something to read near the question that its sentence does not know (question-brief.md); filled in for `audience: 'owner'` only. */
+  rereadSince: ts.nullable().optional(),
   /** What the last reading for this question found (question-brief.md); null when nobody has read for it. */
   brief: AskBrief.nullable().default(null),
 });
@@ -1254,8 +1256,15 @@ export const ledgerContract = defineContract({
           /** Pages a person can open: the attached reports and the addresses in the thread. */
           pages: z.array(z.object({ name: z.string(), url: z.string() })),
           lastThread: z.array(z.object({ by: z.string(), at: z.string(), text: z.string() })),
+          /** The words the ledger refuses in a sentence, so a writer can be told before it sends one. */
+          words: z.object({ limitWords: z.array(z.string()), allMetWords: z.array(z.string()) }),
         })
         .nullable(),
+    },
+    /** What coordinators wrote near a question after `seenAt`, for a surface that answers through `transition`; the same list as `answerTodo` gives back. Empty when the setting is off. */
+    writtenSince: {
+      req: z.object({ askId: z.string().min(1), seenAt: ts }),
+      res: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })),
     },
     /** The specification tier of a task, what a worker is to follow (inherited, merged) and whether the gate passes (core-schema 5.3b). Computed, never stored. */
     spec: {

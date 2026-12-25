@@ -52,7 +52,7 @@ export const AskBrief = z.discriminatedUnion('state', [
 export type AskBrief = z.infer<typeof AskBrief>;
 
 /** What a writer gives: a brief without what code fills in (`source`, `by`, `at`). `searched` is required of every writer. */
-const given = <T extends z.ZodRawShape>(shape: T) => z.object({ ...shape, searched: z.array(SearchedThread) }).strict();
+const given = <T extends z.ZodRawShape>(shape: T) => z.object({ ...shape, searched: z.array(SearchedThread), /** The `source` of the reading; left out, what the question comes from now stands for it. */ source: z.string().nullable().optional() }).strict();
 export const AskBriefInput = z.discriminatedUnion('state', [
   given({ state: z.literal('ready'), what: line(BRIEF_WHAT_MAX), options: z.array(BriefOption).min(1).max(8), recommend: z.string().min(1), recommendWhy: line(200), checks: z.array(BriefCheck).max(8).default([]) }),
   given({ state: z.literal('answered'), answer: z.object({ taskId: z.string().min(1), seq: z.number().int().positive(), quote: line(500) }) }),
@@ -65,6 +65,7 @@ export const BRIEF_KINDS: readonly string[] = ['direction', 'decision', 'result_
 
 export interface BriefAsk {
   kind: string;
+  subject?: string;
   options: readonly string[];
   recommend: string | null;
   assignee?: string | null;
@@ -93,16 +94,21 @@ const QUOTED = /(?:^|[\s([:,.-])(?:"([^"]+)"|\u201C([^\u201D]+)\u201D|\u300C([^\
  */
 export function recordedWords(text: string, w: Pick<OwnerQuestions, 'ownerNames' | 'verbatimWords'>): string[] {
   const has = (s: string, words: readonly string[]): boolean => words.some((x) => s.toLowerCase().includes(x.toLowerCase()));
-  const labelled = (before: string): boolean => {
+  /** `from`: where the passage before it ends. A second passage on a line needs its own label: the first one's does not make the coordinator's next quotation a record. */
+  const labelled = (before: string, from = 0): boolean => {
     const lines = before.split(/\r?\n/);
-    const own = lines.pop() as string;
-    const label = own.trim() !== '' ? own : (lines.reverse().find((l) => l.trim() !== '' && !/^\s*>/.test(l)) ?? '');
+    const line = lines.pop() as string;
+    const second = from > before.length - line.length;
+    const own = second ? before.slice(from) : line;
+    const label = second || own.trim() !== '' ? own : (lines.reverse().find((l) => l.trim() !== '' && !/^\s*>/.test(l)) ?? '');
     return has(label, w.verbatimWords) && has(before.split(/\r?\n/).filter((l) => l.trim() !== '' && !/^\s*>/.test(l)).slice(-4).join('\n'), w.ownerNames);
   };
   const out: string[] = [];
+  let end = 0;
   for (const m of text.matchAll(QUOTED)) {
     const open = m.index + m[0].search(/["\u201C\u300C]/);
-    if (labelled(text.slice(0, open))) out.push((m[1] ?? m[2] ?? m[3]) as string);
+    if (labelled(text.slice(0, open), end)) out.push((m[1] ?? m[2] ?? m[3]) as string);
+    end = m.index + m[0].length;
   }
   for (const m of text.matchAll(/(?:^|\n)((?:[ \t]*>[^\n]*(?:\n|$))+)/g)) if (labelled(text.slice(0, m.index))) out.push((m[1] as string).replace(/^[ \t]*>[ \t]?/gm, ''));
   return out;
@@ -177,8 +183,8 @@ export function flawText(f: BriefGap, ask: BriefAsk): string {
   }
 }
 
-/** Whether a question is one the owner is only asked with a brief. A question that names one actor, and a filed decision (it has the same fields already), are none. */
-export const wantsBrief = (ask: BriefAsk): boolean => !ask.assignee && BRIEF_KINDS.includes(ask.kind);
+/** Whether a question is one the owner is only asked with a brief. A question that names one actor, a stop of the installation's policy (it has no options to explain), and a filed decision (it has the same fields already) are none. */
+export const wantsBrief = (ask: BriefAsk): boolean => !ask.assignee && !ask.subject?.startsWith('policy:') && BRIEF_KINDS.includes(ask.kind);
 
 /** Why this question is not put to the owner now; empty means it is. A question without a sentence never goes to the owner, however long it waits: a health signal tells a coordinator. */
 export function briefGaps(ask: BriefAsk, brief: AskBrief | null, news: BriefNews, nowMs: number): BriefGap[] {
@@ -199,13 +205,16 @@ export function briefReread(ask: BriefAsk & { createdAt: string }, brief: AskBri
   const first = (...at: (string | null)[]): string | undefined => at.filter((x): x is string => x !== null).sort()[0];
   const words = first(news.owner, news.record);
   if (words !== undefined) return { since: words, due: true };
-  // What a coordinator filed is a coordinator's judgment: another comment of a coordinator does not have it read for again, words of the owner do.
-  if (news.other === null || brief.by !== 'judgment') return null;
+  // What a coordinator or the owner filed is their judgment: another comment of a coordinator does not have it read for again, words of the owner do.
+  if (news.other === null || /^(?:user$|coordinator:)/.test(brief.by)) return null;
   return { since: news.other, due: nowMs - Date.parse(brief.at) >= BRIEF_REREAD_MS };
 }
 
 /** The sentence the owner reads, when the question is put to them with one; else null (the text of the question itself is shown). */
 export const readySentence = (brief: AskBrief | null | undefined): Extract<AskBrief, { state: 'ready' }> | null => (brief?.state === 'ready' ? brief : null);
+
+/** The option that is recommended to the owner: the one of the sentence they read, else the one the question was asked with. Every list, card and `--accept-recommended` takes it from here. */
+export const recommendOf = (ask: { recommend: string | null; brief?: AskBrief | null | undefined }): string | null => readySentence(ask.brief)?.recommend ?? ask.recommend;
 
 /** Why a question is not put to the owner, for a coordinator. */
 export function heldBackText(s: BriefStanding): string {

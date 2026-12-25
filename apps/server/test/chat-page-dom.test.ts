@@ -193,6 +193,7 @@ describe('the chat page in a DOM', () => {
     expect(card.querySelector('.kw-card-note a')!.getAttribute('href')).toBe('https://a.example/');
     expect(card.textContent).not.toContain('There is no result summary');
     expect(card.textContent).not.toContain('Files: ');
+    expect(card.textContent).not.toContain('it is being read for');
   });
 
   it('accepting sends one approve answer for the task revision it read', async () => {

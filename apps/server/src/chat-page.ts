@@ -167,7 +167,8 @@ ${reportSlots.toString()}
       if (!r.ok) return 'the answer was refused: ' + r.reason;
       var stored = (await call('asks', { taskId: ask.taskId, limit: 1000 })).filter(function (x) { return x.id === ask.id; })[0];
       if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
-      return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state;
+      var since = ask.brief ? await call('writtenSince', { askId: ask.id, seenAt: ask.brief.at }).catch(function () { return []; }) : [];
+      return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state + (since.length > 0 ? '\\n' + T('Your answer was taken. This was written after the question you answered:') + since.map(function (s) { return '\\n' + ref(s.taskId) + ' ' + s.text; }).join('') : '');
     }
 
     /** A result that is only a tool call written out is no summary (older runs kept such text): the page shows none rather than markup. */
@@ -183,7 +184,7 @@ ${reportSlots.toString()}
       var task = await call('get', { id: ask.taskId });
       var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
       var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
-      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, brief: ask.brief && ask.brief.state === 'ready' ? ask.brief : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, brief: ask.brief && ask.brief.state === 'ready' ? ask.brief : null, newer: ask.rereadSince || null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
       if (isReview(ask)) {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
@@ -328,6 +329,7 @@ ${reportSlots.toString()}
       var labelOf = function (id, other) { var o = ask.brief && ask.brief.options.filter(function (x) { return x.id === id; })[0]; return o ? o.label : other; };
       if (ask.brief) {
         card.appendChild(el('p', '', ask.brief.what));
+        if (ask.newer) card.appendChild(el('p', 'meta', T('Something was said after this was written; it is being read for.')));
         var ways = el('ul', 'kw-card-list');
         ask.brief.options.forEach(function (o) { var way = el('li', '', o.label + ': ' + o.effect); if (o.limits) way.appendChild(el('div', 'kw-card-note', T('limits') + ': ' + o.limits)); ways.appendChild(way); });
         var checks = ask.brief.checks || [];
@@ -360,7 +362,7 @@ ${reportSlots.toString()}
       var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
       var press = function (typed, reason, own) {
         lock();
-        core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
+        core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m.split('\\n')[0])); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
       if (review) {
         var ok = el('button', 'primary', labelOf('approve', T('Finish as is'))); ok.type = 'button';

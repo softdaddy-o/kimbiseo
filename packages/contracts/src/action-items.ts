@@ -3,7 +3,7 @@ import { formatTaskId } from './task-id.js';
 import { ActorRef, actorMatches, kindOf } from './actors.js';
 import { RequestOp } from './request.js';
 import type { AskView } from './modules/ledger.js';
-import { BriefStanding } from './brief.js';
+import { BriefStanding, recommendOf } from './brief.js';
 
 /**
  * Action items (docs/architecture/action-items.md): what an actor must do, as one derived read model. Nothing here is stored and nothing reads
@@ -220,7 +220,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         taskId: a.taskId,
         title: own ? goalTitle(ms.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject,
         targets: (a.targets ?? []).map((t) => ({ ...t })),
-        input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
+        input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: recommendOf({ recommend: a.recommend, brief: brief?.brief }) === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
         since: a.createdAt,
         priority: own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0,
         origin: { source: 'ask', askId: a.id, askKind: a.kind, words: wordsUseOfAsk(a), ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },

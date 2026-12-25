@@ -37,7 +37,7 @@ input[type=text], input[type=password], textarea { width: 100%; padding: var(--s
 textarea { min-height: 5.5rem; resize: vertical; }
 form { display: grid; gap: var(--sp-2); }
 .row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
-.note { min-height: 1.4em; font-size: var(--fs-sm); }
+.note { min-height: 1.4em; white-space: pre-line; font-size: var(--fs-sm); }
 .note.bad, .bad { color: var(--bad); }
 .ok { color: var(--ok); }
 [hidden] { display: none !important; }
