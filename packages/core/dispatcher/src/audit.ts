@@ -138,6 +138,8 @@ export interface AuditFacts {
   context: Row;
   /** The subjects a finding may name, each with the task it is told on. */
   subjects: Map<string, string | null>;
+  /** The tasks that take an entry of the audit: those somebody works on or waits for. A finding on a held, finished or unstarted task is in the list of the audit only. */
+  told: Set<string>;
   /** The facts without the running clock: an age counts only by its step (2 and 6 hours, 1, 3, 7 and 30 days), so that waiting alone is a change too, but not in every round. */
   stamp: string;
 }
@@ -249,7 +251,8 @@ export function auditFacts(rows: AuditRows, now: string): AuditFacts {
     id: name('question', String(a.id), idOf(a.taskId)), task: idOf(a.taskId), kind: a.kind, askedOf: a.assignee ?? (rows.withCoordinator.includes(String(a.id)) ? 'coordinator' : 'owner'), hoursOpen: since(a.createdAt), text: cut(String(a.question), 160), hasReport: a.taskId !== null && has(String(a.taskId), 'report'),
   }));
   const facts = { tasks, finishedLast3Days: finished, projects, runs: liveRuns, grants, questions };
-  return { context: { now, ...facts }, subjects, stamp: stampOf(facts) };
+  const told = new Set(tasks.filter((t) => t.state !== 'held').map((t) => t.id));
+  return { context: { now, ...facts }, subjects, told, stamp: stampOf(facts) };
 }
 
 // ---- the answer --------------------------------------------------------------------------------------------------------------
@@ -338,17 +341,19 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
   let running: string | null = null;
   let failure: { at: string; why: string } | null = null;
   let doubted = false;
+  /** The facts could not be read for a judgment: none is asked for until a collection succeeds, so an outage uses no try and does not repeat every round. */
+  let unread = false;
   /** The newest round; undefined until it was read from the store. */
   let last: AuditRound | null | undefined;
 
   /** Stores the records and tells a new finding on its task. Returns the ones that were stored. */
-  async function record(changes: AuditFinding[]): Promise<AuditFinding[]> {
+  async function record(changes: AuditFinding[], told: Set<string>): Promise<AuditFinding[]> {
     const saved: AuditFinding[] = [];
     for (const f of changes) {
       try {
         await d.saveFinding(f);
         saved.push(f);
-        if (f.taskId && f.state === 'open' && f.firstSeenAt === f.at) {
+        if (f.taskId && told.has(f.taskId) && f.state === 'open' && f.firstSeenAt === f.at) {
           await d.addThread({ commandId: `${f.id}:${f.firstSeenAt}`, taskId: f.taskId, by: 'audit', kind: 'system', text: stepText('audit-finding', { note: f.severity, reason: `${f.check}: ${f.reason} -> ${f.next}`, subject: `${f.subject.kind} ${f.subject.id}` }), ref: f as unknown as Row });
         }
       } catch (e) {
@@ -368,14 +373,16 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
     doubted = false;
     const at = now();
     const facts = auditFacts(await d.load(), at.toISOString());
-    const closed = await record(auditChanges(await d.findings(), null, { checks: instruction.checks, subjects: facts.subjects }, at.toISOString()));
+    const closed = await record(auditChanges(await d.findings(), null, { checks: instruction.checks, subjects: facts.subjects }, at.toISOString()), facts.told);
     current = { facts, instruction };
+    unread = false;
     return { closed: closed.length };
   }
 
   return {
     collect,
     async due(tries) {
+      if (unread) return null;
       const nowMs = now().getTime();
       if (requested !== null && tries(requested) >= TRIES) requested = null;
       if (requested === null) {
@@ -390,7 +397,13 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
     async question(key) {
       running = key;
       // The facts of the last collection are up to half an hour old; a judgment reads new ones.
-      await collect();
+      try {
+        await collect();
+      } catch (e) {
+        unread = true;
+        failure = { at: now().toISOString(), why: `the facts could not be read: ${(e as Error).message}` };
+        throw e;
+      }
       const { facts, instruction } = current!;
       const scope: AuditScope = { checks: instruction.checks, subjects: facts.subjects };
       const known = (await d.findings()).filter((f) => f.state !== 'resolved');
@@ -400,7 +413,7 @@ export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: strin
         async answer(summary, reported, tokens) {
           const at = now().toISOString();
           const changes = auditChanges(await d.findings(), reported, scope, at);
-          const saved = await record(changes);
+          const saved = await record(changes, facts.told);
           // A record that could not be stored is no finding yet: without its key the round counts as one before a change, so the next span judges again.
           const round: AuditRound = { at, source: instruction.source, key: saved.length === changes.length ? roundKey({ facts, instruction }) : '', summary, reported: reported.length, opened: saved.filter((f) => f.state === 'open' && f.firstSeenAt === f.at).length, resolved: saved.filter((f) => f.state === 'resolved').length, tokens };
           last = round;

@@ -604,6 +604,17 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     };
     const nowIso = iso(clock.now());
     const batchKey = `${c.key}:${nowIso}`;
+    // The facts of the audit are read before the try is counted: a read that fails is no run.
+    let asked: AuditQuestion | null = null;
+    if (c.site === 'audit') {
+      try {
+        asked = await d.audit!.question(c.key);
+      } catch (e) {
+        await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'error', inputs: { site: c.site, key: c.key, detail: (e as Error).message }, outcome: 'unchanged', correlationId: `wake:${c.key}` } as never).catch(() => {});
+        if (budget?.reservationId) await d.tokens.release({ commandId: `release:judgment:${batchKey}`, reservationId: budget.reservationId }).catch(() => {});
+        return;
+      }
+    }
     await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
     starts.push(clock.now().getTime());
     if (c.site === 'wait') waitStarts.push(clock.now().getTime());
@@ -618,7 +629,6 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const settle = (end: SettleSiteRequest['end'], tries: number) =>
       c.site === 'audit' ? null : settleSite(ledger, { commandId: `judgment:${batchKey}`, key: c.key, site: c.site, read: claim?.read ?? null, tries, limits, end });
     try {
-      const asked: AuditQuestion | null = c.site === 'audit' ? await d.audit!.question(c.key) : null;
       const { context, facts } = c.site === 'audit' ? { context: asked!.context, facts: { projects: [], openTaskIds: [], entryIds: [], audit: asked!.scope } } : await bundleOf(c, claim);
       const judgmentProfile: JudgmentProfile = {
         model: profile.model,

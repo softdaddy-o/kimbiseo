@@ -32,7 +32,7 @@ The facts get a stamp, which leaves the running clock out: an age counts by its 
 | a judgment fails | dispatcher | no answer, or one that is refused twice | nothing is stored; at most two runs in one span of 6 hours (or for one request), each with one more try when its answer is refused, then the next span. `kim audit list` shows the failure and the trace keeps it |
 | `audit.md` is gone or has no heading any more | dispatcher | it held checks at the last look | the first look leaves the round out (an editor may be saving); at the second one the built-in checks apply |
 
-The run is one of the judgment batch: it comes after every other site, uses its daily cap and minimum gap, and while it runs (about a minute) an inbox entry waits. Its profile is `audit` (a small model), else `judgment`. It gets no tools, skills or MCP servers: it reads words written by others, so all it can do is answer.
+The run is one of the judgment batch: it comes after every other site, uses its daily cap and minimum gap, and while it runs (about a minute) an inbox entry waits. Its profile is `audit` (a small model), else `judgment`. It is started without tools, skills or MCP servers, because it reads words written by others. How far that holds depends on the provider: Claude gets no tool at all; Codex cannot be started without its shell and runs in a read-only sandbox instead, so there it can read files but change nothing.
 
 ## Finding
 
@@ -42,7 +42,7 @@ Code refuses an answer that names a check that is not a heading of the instructi
 
 | From | To | When | Who |
 |---|---|---|---|
-| none, `resolved` | `open` | a judgment reports it; it is told once on its task | code, from the answer |
+| none, `resolved` | `open` | a judgment reports it; it is told once on its task, when that task is ready, running or waiting (on a held or finished one the finding is only in the list of the audit) | code, from the answer |
 | `open`, `acknowledged` | the same | a judgment reports it with another severity or another one to act. The same thing in other words stores nothing | code, from the answer |
 | `open`, `acknowledged` | the same, `missed` + 1 | one judgment does not report it | code |
 | `open`, `acknowledged` | `resolved` (`not-reported`) | two judgments in a row do not report it | code |

@@ -195,6 +195,29 @@ describe('the rounds of the audit', () => {
     expect(w.saved).toHaveLength(1);
   });
 
+  it('a finding on a held or finished task is in the list only; nothing is written on the task', async () => {
+    const { w, audit, judge } = world();
+    w.rows = { ...w.rows, tasks: [task({ id: 7, state: 'held' }), task({ id: 8, state: 'done' }), task({ id: 9, state: 'waiting' })] };
+    await audit.collect();
+    await judge(['7', '8', '9'].map((id) => ({ ...finding(), subject: { kind: 'task', id } })));
+    expect(w.saved.map((f) => [f.taskId, f.state])).toEqual([['7', 'open'], ['8', 'open'], ['9', 'open']]);
+    expect(w.told).toEqual([expect.stringContaining('task 9')]);
+  });
+
+  it('facts that cannot be read for a judgment are said, and nothing is asked until a collection succeeds', async () => {
+    const { w, audit, judge } = world();
+    await audit.collect();
+    const key = (await audit.due(() => 0))!;
+    w.broken = true;
+    await expect(audit.question(key)).rejects.toThrow('no read');
+    expect(audit.lastFailure()?.why).toContain('no read');
+    expect(await audit.due(() => 0)).toBeNull();
+    w.broken = false;
+    await audit.collect();
+    expect(await judge([])).not.toBeNull();
+    expect(audit.lastFailure()).toBeNull();
+  });
+
   it('a finding that could not be stored is not told, and the next judgment makes it again', async () => {
     const { w, audit, judge } = world();
     await audit.collect();
