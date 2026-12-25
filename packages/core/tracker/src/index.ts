@@ -1,5 +1,5 @@
 import type { Clock, ContractClient, DbMigration, Handlers, LinkState, Logger, PolicyGate, Rec, Ref, RemoteView, Storage, TaskView, TraceInput, TrackerLookup, TrackerPlugin } from '@kimbiseo/contracts';
-import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, nullLogger, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, nullLogger, readySentence, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
 import { ACTIVE_LINK_STATES, DEFAULT_TIMINGS, backoffMs, hashValue, nextLinkState, overwriteGate, parseAnswerCommand, pulls, pushes, trackerSchema } from './model.js';
 import type { LinkEvent, TrackerTimings } from './model.js';
@@ -435,7 +435,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const mapped = plugin ? plugin.mapState(task.state, ctx) : null;
     const parts = [`state: ${task.state}`];
     if (wait) parts.push(`waiting for: ${wait.label}`);
-    if (ask) parts.push(`question ${ask.id}: ${ask.question}${ask.options.length ? ` (answer with /answer <${ask.options.join('|')}>)` : ''}`);
+    if (ask) parts.push(`question ${ask.id}: ${readySentence(ask.brief)?.what ?? ask.question}${ask.options.length ? ` (answer with /answer <${ask.options.join('|')}>)` : ''}`);
     return { mapped, summary: parts.join('; ') };
   }
 

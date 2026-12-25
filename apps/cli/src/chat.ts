@@ -199,7 +199,7 @@ async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<strin
     if (!g.ok) return g.reason + ownWordsHint(ask);
     const r = await b.ledger.answerSpecGap({ commandId: `chat-answer:${ask.id}`, askId: ask.id, answer: g.answer, actor: AUTHOR } as never);
     if (!r.ok) return `the answer was refused: ${r.reason}`;
-    return `answered: the specification of ${r.ownerKind} ${r.ownerId} is now ${r.specState}${r.outcome === 'asked' ? ' (one more question was asked)' : r.outcome === 'split-requested' ? ' (it is too big to settle in two questions: it is to be split)' : ''}`;
+    return `answered: the specification of ${r.ownerKind} ${r.ownerId} is now ${r.specState}${r.outcome === 'asked' ? ' (one more question was asked)' : r.outcome === 'split-requested' ? ' (it is too big to settle in two questions: it is to be split)' : ''}${await sinceLines(b, ask)}`;
   }
   const a = answerFor(ask, typed);
   if (!a.ok) return a.reason + ownWordsHint(ask);

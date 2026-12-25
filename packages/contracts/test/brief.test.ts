@@ -80,6 +80,11 @@ describe('briefGaps', () => {
     expect(recordedWords('Verbatim (the owner) **"do it"**. I suggest "close it now"', w)).toEqual(['do it']);
     expect(recordedWords('Verbatim (the owner)"do it". I suggest "close it now"', w)).toEqual([]);
     expect(recordedWords('Verbatim (the owner): do it now\n\n"close it now" is my proposal', w)).toEqual([]);
+    // A label leads straight to its passage: no other sentence between them.
+    expect(recordedWords('Verbatim (the owner): \'do it\'. I suggest "close it now"', w)).toEqual([]);
+    expect(recordedWords('Verbatim (the owner): do it. I suggest "close it now"', w)).toEqual([]);
+    expect(recordedWords('The verbatim words of the owner are in #12. My proposal is "close it now"', w)).toEqual([]);
+    expect(recordedWords('Verbatim (the owner, 10:30, no. 2; spoken):\n- "do it"', w)).toEqual(['do it']);
   });
 
   it('gives pages a person can open; a feed stands for its site', () => {

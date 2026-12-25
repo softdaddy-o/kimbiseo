@@ -106,21 +106,27 @@ function passagesOf(text: string): Array<{ start: number; end: number; words: st
 }
 /**
  * The words of the owner that a coordinator recorded word for word in an entry: a quoted passage or a block of `>` lines with a label that says it is a record, and the owner named there or in the three
- * lines above. A label is the text between the passage and the quotation before it: what is on the passage's own line, else the line above when that ends with a colon. So one label counts for one passage,
- * and everything else in the entry is the coordinator's own text, a question quoted for the owner too. Pure.
+ * lines above. A label is the text between the passage and the quotation before it: what is on the passage's own line, else the line above when that ends with a colon. It must lead straight to the passage:
+ * after the word that says so come only a few words, a parenthesis and a last colon, no other sentence. So one label counts for one passage, and everything else in the entry is the coordinator's own text,
+ * a question quoted for the owner too. When in doubt it is no record: the question then stays with the owner. Pure.
  */
 export function recordedWords(text: string, w: Pick<OwnerQuestions, 'ownerNames' | 'verbatimWords'>): string[] {
   const has = (s: string, words: readonly string[]): boolean => words.some((x) => s.toLowerCase().includes(x.toLowerCase()));
-  const bare = (s: string): string => s.replace(/[*_`]/g, '').trim();
+  const bare = (s: string): string => s.replace(/[*_`]/g, '').replace(/^\s*(?:-|\d+[.)])(?=\s|$)/, '').trim();
+  const leads = (label: string, most: number): boolean => {
+    const low = label.toLowerCase();
+    const after = Math.max(...w.verbatimWords.map((x) => { const at = low.lastIndexOf(x.toLowerCase()); return at < 0 ? -1 : at + x.length; }));
+    const rest = label.slice(Math.max(after, 0)).replace(/\([^()]*\)/g, '').replace(/\d+:\d+(?::\d+)?/g, '').trim();
+    return after >= 0 && /^[^.;?!:]*:?$/.test(rest) && rest.length <= most;
+  };
   let from = 0;
   return passagesOf(text).flatMap(({ start, end, words }) => {
     const between = text.slice(from, start).split(QUOTE_MARK).at(-1)!.split(/\r?\n/);
     from = end;
     const own = bare(between.pop()!);
     const above = bare(between.reverse().find((l) => l.trim() !== '') ?? '');
-    const label = own !== '' ? own : above.endsWith(':') ? above : '';
     const near = text.slice(0, start).split(/\r?\n/).filter((l) => l.trim() !== '' && !/^\s*>/.test(l)).slice(-4).join('\n');
-    return has(label, w.verbatimWords) && has(near, w.ownerNames) ? [words] : [];
+    return (own !== '' ? leads(own, 24) : above.endsWith(':') && leads(above, 60)) && has(near, w.ownerNames) ? [words] : [];
   });
 }
 /** Whether `quote` is in one of these passages, spaces and line breaks aside. */
