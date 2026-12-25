@@ -18,8 +18,8 @@ import { createJudgmentBatch, judgmentSchema } from './judgment-batch.js';
 import type { JudgmentBatchOptions } from './judgment-batch.js';
 import { createWaitEngine, liveFacts } from './waits.js';
 import type { WaitEngineOptions } from './waits.js';
-import { runAudit, auditSchedule } from './audit.js';
-import type { AuditOptions, AuditSnapshot } from './audit.js';
+import { auditSchedule, createAudit } from './audit.js';
+import type { AuditAdapter } from './audit.js';
 
 export * from './reconcile.js';
 export * from './judgment.js';
@@ -133,7 +133,7 @@ export interface DispatcherOptions {
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
   schedules?: () => ScheduleSpec[];
   /** Optional operational audit adapter. When present, the built-in audit schedule runs in this dispatcher process. */
-  audit?: { load: () => Promise<AuditSnapshot>; addThread: Parameters<typeof runAudit>[1]; persist?: (finding: import('./audit.js').AuditFinding) => Promise<void>; options?: Omit<AuditOptions, 'now'> };
+  audit?: AuditAdapter;
   /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
   graceMs?: number;
   /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
@@ -205,6 +205,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE, ADD_JUDGMENT_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
   let batch: ReturnType<typeof createJudgmentBatch> | null = null;
+  const audit = opts.audit ? createAudit(opts.audit, () => clock.now(), (text, error) => logger.warn(text, { event: 'dispatcher.audit.not_recorded', error: error.message })) : null;
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
   /** Unmapped (task, project) pairs already reported for the current `machines.json`, so a repeated skip is recorded once. */
@@ -255,7 +256,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   };
   const waitEngine = opts.waits === false ? null : createWaitEngine({ ledger, facts: liveFacts(ledger, opts.resources), clock, ...(opts.waits ? { opts: opts.waits } : {}), trace });
   if (opts.judgment) {
-    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
+    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, ...(audit ? { audit, auditProfile: opts.profiles.audit } : {}), providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
   }
 
   async function flushRoundWindow(): Promise<void> {
@@ -1413,7 +1414,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const cronScanned = new Map<string, number>();
   async function runSchedules(): Promise<number> {
     const specs = [...(opts.schedules?.() ?? [])];
-    if (opts.audit && !specs.some((s) => s.key === auditSchedule.key)) specs.push(auditSchedule);
+    if (audit && !specs.some((s) => s.key === auditSchedule.key)) specs.push(auditSchedule);
     let fired = 0;
     for (const spec of specs) {
       const nowMs = clock.now().getTime();
@@ -1446,14 +1447,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         continue;
       }
       if (plan.action === 'fire') {
-        if (spec.key === auditSchedule.key && opts.audit) {
-          // A round that cannot be read or judged is said and left out; the other schedules go on and the next slot tries again.
-          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}), ...(opts.audit.persist ? { persist: opts.audit.persist } : {}) }).catch((e: unknown) => {
+        if (spec.key === auditSchedule.key && audit) {
+          // Only the facts are collected here; the judgment batch asks when a judgment is due. A round that cannot be read is said and left out; the other schedules go on and the next slot tries again.
+          const collected = await audit.collect().catch((e: unknown) => {
             opts.logger?.warn('the audit round failed', { event: 'dispatcher.audit.failed', error: (e as Error).message });
             return null;
           });
-          await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: findings === null ? 'failed' : `findings:${findings.length}` });
-          if (findings !== null) fired++;
+          await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: collected === null ? 'failed' : `closed:${collected.closed}` });
+          if (collected !== null) fired++;
         } else {
         const created = await ledger.create({
           commandId: `schedule:${spec.key}:${plan.slot}`,
@@ -2063,6 +2064,22 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const actor = actorOf(req.actor, ctx);
       const res = await ledger.transition({ commandId: req.commandId, taskId: task.id, event: 'release-unit', rev: task.rev, actor: ACTOR, evidence: { requestedBy: actor, unitKey: req.unitKey } });
       return res.ok ? { ok: true, reason: null, state: res.state, rev: res.rev } : { ok: false, reason: res.reason, state: task.state, rev: task.rev };
+    },
+    async auditRun(req, ctx) {
+      if (!['user', 'coordinator'].includes(callerClass(actorOf(req.actor, ctx)))) return { ok: false, reason: 'not-owner' };
+      if (!audit || !batch) return { ok: false, reason: 'audit-off' };
+      audit.request();
+      return { ok: true, reason: null };
+    },
+    async auditAck(req, ctx) {
+      const actor = actorOf(req.actor, ctx);
+      if (!['user', 'coordinator'].includes(callerClass(actor))) return { ok: false, reason: 'not-owner' };
+      if (!audit) return { ok: false, reason: 'audit-off' };
+      const r = await audit.acknowledge(req.id, actor);
+      return { ok: r === 'ok', reason: r === 'ok' ? null : r };
+    },
+    async audit() {
+      return audit ? { enabled: true, instruction: await audit.instruction(), lastRound: await audit.lastRound(), lastFailure: audit.lastFailure(), findings: await audit.findings() } : { enabled: false, instruction: null, lastRound: null, lastFailure: null, findings: [] };
     },
     async setTier(req, ctx) {
       const task = await ledger.get({ id: req.taskId });

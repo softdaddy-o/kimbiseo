@@ -24,10 +24,14 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.19.0',
+  version: '1.20.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
+    /** Asks for an audit judgment now, whatever changed since the last one (audit-persona.md). Owner or coordinator. The run starts in one of the next rounds. */
+    auditRun: { req: z.object({ commandId: z.string(), actor: z.string() }), res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null) }), naturallyIdempotent: true },
+    /** The owner or a coordinator has seen an open finding: it is not told again while it lasts. */
+    auditAck: { req: z.object({ commandId: z.string(), actor: z.string(), id: z.string() }), res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null) }), naturallyIdempotent: true },
     /**
      * V25 with a check the ledger cannot make: the executor of a task is refused while any run of the task is live (`task-has-live-run`).
      * The request goes to the ledger with the caller's principal as `actor`, so the owner check of the ledger applies to the caller and not to the dispatcher.
@@ -150,6 +154,23 @@ export const dispatcherContract = defineContract({
         /** `taskId` is null for an unfinished chat assignment (S5): no task exists yet, and `assignmentId` names its intent row (1.1). */
         inconsistencies: z.array(z.object({ row: z.string(), taskId: z.string().nullable(), runId: z.string().nullable(), ageSec: z.number(), assignmentId: z.string().nullable().default(null) })).default([]),
         oldestInconsistencyAgeSec: z.number().nullable().default(null),
+      }),
+    },
+    /** The findings of the audit (the newest record of each), its last judgment and the instruction it works by. `enabled` is false where the server runs no background work. */
+    audit: {
+      req: z.object({}).default({}),
+      res: z.object({
+        enabled: z.boolean(),
+        instruction: z.object({ source: z.enum(['file', 'built-in']), checks: z.array(z.string()), text: z.string() }).nullable(),
+        lastRound: z.object({ at: z.string(), summary: z.string(), reported: z.number().int(), opened: z.number().int(), resolved: z.number().int(), tokens: z.object({ input: z.number(), cachedInput: z.number(), output: z.number() }).nullable() }).nullable(),
+        /** A judgment that failed after the last good one, as long as the server runs. */
+        lastFailure: z.object({ at: z.string(), why: z.string() }).nullable(),
+        findings: z.array(
+          z.object({
+            id: z.string(), check: z.string(), subject: z.object({ kind: z.string(), id: z.string() }), taskId: z.string().nullable(), severity: z.enum(['info', 'warning', 'critical']), who: z.string(), reason: z.string(), next: z.string(),
+            state: z.enum(['open', 'acknowledged', 'resolved']), firstSeenAt: z.string(), at: z.string(), note: z.string().nullable(),
+          }),
+        ),
       }),
     },
     /**

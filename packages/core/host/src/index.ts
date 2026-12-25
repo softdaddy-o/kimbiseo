@@ -41,7 +41,7 @@ import { OwnerQuestions, createOutbox, traceOutboxSchema } from '@kimbiseo/contr
 import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
-import type { AuditFinding, AuditSnapshot } from '@kimbiseo/dispatcher';
+import { auditAdapter } from './audit-adapter.js';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 import { openCredentialStore, workerCredentialsOf } from './credentials.js';
 
@@ -90,6 +90,7 @@ function readQuestionBriefs(file: string, log: Logger): OwnerQuestions {
 
 import { createMediaHost } from './media-host.js';
 import type { MediaHost } from './media-host.js';
+export { auditAdapter } from './audit-adapter.js';
 export * from './config.js';
 export * from './backup.js';
 export * from './backup-retention.js';
@@ -372,42 +373,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       // Background schedules are the work a server makes by itself: the pack schedules and the audit. `KIM_BACKGROUND=off` leaves every one of them out (the test homes set it), so a test server makes no work of its own and nothing changes what a report shows between two calls. A new background schedule is registered here, behind the same switch.
       schedules: () => (background ? loaded.packLayer.schedules : []).map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
-      ...(background ? { audit: {
-        load: async (): Promise<AuditSnapshot> => {
-          // A read that fails ends the round: an empty answer would say that every finding is gone, and the next round that all of them are new.
-          const all = (namespace: string, collection: string) => scoped(namespace).transaction((tx) => tx.find(collection, { limit: 1000000 }));
-          const [tasks, projects, milestones, sessions, leases, artifacts, events] = await Promise.all([
-            all('ledger', 'tasks'),
-            all('ledger', 'projects'),
-            all('ledger', 'milestones'),
-            all('sessions', 'runs'),
-            all('resources', 'leases'),
-            all('ledger', 'artifacts'),
-            all('ledger', 'events'),
-          ]);
-          const latest = new Map<string, AuditFinding>();
-          for (const row of artifacts.filter((r) => r.kind === 'evidence' && typeof r.path === 'string' && r.path.startsWith('audit:') && r.meta && typeof r.meta === 'object' && typeof (r.meta as Record<string, unknown>).id === 'string')) {
-            const finding = row.meta as unknown as AuditFinding;
-            const prior = latest.get(finding.id);
-            if (!prior || String(finding.lastSeenAt ?? '') >= String(prior.lastSeenAt ?? '')) latest.set(finding.id, finding);
-          }
-          const findings = [...latest.values()];
-          const resultRows = artifacts.filter((row) => row.kind === 'result');
-          const instructionViolations = events.filter((row) => typeof row.type === 'string' && row.type.includes('policy')).map((row) => ({ id: String(row.seq ?? row.type), taskId: typeof row.taskId === 'string' ? row.taskId : null, subjectId: String(row.type), severity: 'critical' as const, evidence: row.payload as Record<string, unknown>, owner: 'coordinator' as const }));
-          return { tasks, projects, milestones, sessions, leases, findings, resultArtifacts: resultRows, instructionViolations };
-        },
-        addThread: (req) => ledgerC.addThread({ ...req, ref: (req.ref && typeof req.ref === 'object' ? req.ref : null) as Record<string, unknown> | null }),
-        persist: async (finding) => {
-          let targetTaskId = finding.taskId ?? (await scoped('ledger').transaction((tx) => tx.find('tasks', { limit: 1000000 }))).find((row) => row.kind === 'audit' || (row.body && typeof row.body === 'object' && (row.body as Record<string, unknown>).kind === 'audit'))?.id as string | undefined;
-          if (!targetTaskId) {
-            const made = await ledgerC.create({ commandId: 'audit-task', title: 'Operational audit findings', body: { kind: 'audit', system: true }, lane: 'normal', actor: 'dispatcher', ack: 'auto', project: null, origin: 'local', state: 'ready' });
-            if (made.ok) targetTaskId = made.id;
-          }
-          if (!targetTaskId) return;
-          await ledgerC.registerArtifact({ commandId: `audit-finding:${finding.id}:${finding.lastSeenAt}`, taskId: targetTaskId, kind: 'evidence', path: finding.id, hash: finding.id, meta: finding as unknown as Record<string, unknown> });
-        },
-        options: {},
-      } } : {}),
+      ...(background ? { audit: auditAdapter({ storage: scoped, ledger: ledgerC, file: join(loaded.configDir, 'audit.md') }) } : {}),
       pollIntervalMs: config.pollIntervalMs,
       judgment: {
         engines: () => registry.judgment,

@@ -262,6 +262,9 @@ describe('the run spec check', () => {
 
   it('writes the decided fields over the draft', () => {
     const r = finalizeRunSpec({ prompt: 'p', model: 'small-model' }, ctx);
+    // The run gets what its profile allows it to use, also when that is nothing (2168).
+    const context = { tools: [], skills: 'none' as const, mcp: 'none' as const };
+    expect(finalizeRunSpec({ prompt: 'p', model: 'small-model' }, { ...ctx, profile: { ...ctx.profile, context } })).toMatchObject({ ok: true, spec: { context } });
     expect(r).toMatchObject({ ok: true, spec: { profile: 'judgment', role: 'judgment', instructions: 'none', cwd: '/sandbox', runId: 'r1', timeoutSec: 120 } });
   });
 

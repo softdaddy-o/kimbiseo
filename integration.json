@@ -1,6 +1,7 @@
 {
   "serial": ["apps/cli/test/grant-run-process.test.ts", "apps/cli/test/server-mode.test.ts", "apps/cli/test/starting-marker.test.ts"],
   "files": [
+    "apps/cli/test/audit.test.ts",
     "apps/cli/test/chat.test.ts",
     "apps/cli/test/claim.test.ts",
     "apps/cli/test/close.test.ts",

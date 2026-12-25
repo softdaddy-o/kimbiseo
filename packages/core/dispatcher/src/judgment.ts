@@ -1,6 +1,8 @@
 import { AskBriefInput, JudgmentRunResult, Spec, briefFlaws, flawText, consultJudgment, unsearched, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
-import type { BriefAsk, BriefWords, ContractClient, Guards, SearchedThread, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import type { BriefAsk, BriefWords, ContractClient, Guards, SearchedThread, JudgmentCharge, JudgmentEngine, JudgmentInput, JudgmentRead, JudgmentRunDraft, JudgmentSiteName, ProfileContext, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import { findingProblems } from './audit.js';
+import type { AuditScope } from './audit.js';
 import { estimateTokens } from './persona.js';
 
 // ---- Asking a judgment engine at a site and checking what comes back (core-extensions 4.17.3) -----------------------
@@ -12,6 +14,8 @@ export interface JudgmentProfile {
   timeoutSec: number;
   guards: Guards;
   startBudget?: number;
+  /** What the run may use (tools, skills, mcp): a judgment reads words written by others, so it must get no more than its profile says. */
+  context?: ProfileContext;
 }
 
 export interface FinalizeContext {
@@ -54,6 +58,7 @@ export function finalizeRunSpec(draft: JudgmentRunDraft, ctx: FinalizeContext): 
       instructions: 'none',
       schema: ctx.schema,
       ...(profile.startBudget !== undefined ? { startBudget: profile.startBudget } : {}),
+      ...(profile.context ? { context: profile.context } : {}),
     },
   };
 }
@@ -74,6 +79,8 @@ export interface SiteFacts {
   ownerWords?: boolean;
   /** The question a `brief` run reads for (J5), with the threads the code gave it: an answer without them is refused. */
   briefFor?: { askId: string; ask: BriefAsk; searched: SearchedThread[]; source: string | null; pages: string[]; words: BriefWords };
+  /** The checks and the subjects an audit run may name. */
+  audit?: AuditScope;
   /** The ids of the milestones of the projects (J1 `create` may name one). */
   milestones?: string[];
   /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
@@ -214,6 +221,14 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if ((parsed.data.source ?? null) !== q.source) bad('brief.source must be `source` as given');
         for (const f of briefFlaws(q.ask, parsed.data, q.words)) bad(`brief: ${flawText(f, q.ask)}`);
         if (parsed.data.state === 'ready') for (const c of parsed.data.checks) if (c.page && !q.pages.includes(c.page.url)) bad(`brief.checks: ${c.page.url} is not one of \`pages\``);
+        break;
+      }
+      case 'finding': {
+        if (!facts.audit) return bad('no facts were given for the audit');
+        for (const p of findingProblems(a, facts.audit)) bad(p);
+        const key = JSON.stringify([a.check, a.subject]);
+        if (used.has(key)) return bad('this check already names this subject');
+        used.add(key);
         break;
       }
       case 'promote':

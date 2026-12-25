@@ -32,6 +32,7 @@ import { FILE_HELP, addTextFileOptions, textFrom } from './text-input.js';
 import { webBaseOf, decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
 import { bareChatArgv, registerChat, unknownWord } from './chat.js';
 import { registerOps } from './ext.js';
+import { registerAuditCommands } from './audit-commands.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
 import { readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
@@ -4438,6 +4439,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   registerChat(program, io, { withBackend, emit, newCommandId });
   registerOps(program, io, { reportFailure, emit });
+  registerAuditCommands(program, { io, emit: (json, value, human) => emit(io, json, value, human), withBackend: async (fn, o) => void (await withBackend(io, fn, { quiet: true, ...o })), commandId: newCommandId });
   // Pack commands (`kim <pack id> <name>`) come last, so a pack id equal to a built-in name is seen; a failure here never touches the others.
   const packWarnings = registerPackCommands(program, deps.packCommands);
   // A refused pack command is silent on other runs; it is said when the user names that pack.

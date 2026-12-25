@@ -1,99 +1,431 @@
-import { isDeepStrictEqual } from 'node:util';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { stepText } from '@kimbiseo/contracts';
-/** Code-determined operational audit. The detector is deliberately pure; prose is a later concern. */
-export type AuditKind = 'stalled-task' | 'stalled-session' | 'empty-roadmap' | 'idle-milestone' | 'instruction-violation' | 'grant-held-too-long' | 'result-unsubmitted' | 'chair-item-missing-report';
-export type AuditSeverity = 'info' | 'warning' | 'critical';
-export type AuditOwner = 'coordinator' | 'worker' | 'chair' | 'resource-owner';
+
+/**
+ * The operational audit (docs/architecture/audit-persona.md). What is checked and how it is judged is text a user can edit (`config/audit.md`, else the
+ * built-in checks); a judgment run reads it with the facts. Code collects the facts, decides when to ask, checks the answer and records it.
+ */
+
+type Row = Record<string, unknown>;
+
+export const AUDIT_SEVERITIES = ['info', 'warning', 'critical'] as const;
+export const AUDIT_ACTORS = ['coordinator', 'worker', 'owner', 'resource-holder'] as const;
+export const AUDIT_SUBJECTS = ['task', 'project', 'milestone', 'run', 'grant', 'question'] as const;
+export type AuditSeverity = (typeof AUDIT_SEVERITIES)[number];
+export type AuditActor = (typeof AUDIT_ACTORS)[number];
+export type AuditSubjectKind = (typeof AUDIT_SUBJECTS)[number];
+
+/** One finding as it is stored. The newest record of an `id` is the finding; a record is written only when it changes. */
 export interface AuditFinding {
-  id: string; kind: AuditKind; severity: AuditSeverity; taskId: string | null; subjectId: string;
-  source: { collection: string; keys: string[]; observedAt: string };
-  evidence: Record<string, unknown>; owner: AuditOwner;
-  action: { command: 'kim chat'; targetTaskId: string | null; reasonCode: string };
-  state: 'open' | 'acknowledged' | 'resolved'; firstSeenAt: string; lastSeenAt: string;
+  id: string;
+  check: string;
+  subject: { kind: AuditSubjectKind; id: string };
+  /** The task the finding is told on, null when its subject belongs to none. */
+  taskId: string | null;
+  severity: AuditSeverity;
+  who: AuditActor;
+  reason: string;
+  next: string;
+  state: 'open' | 'acknowledged' | 'resolved';
+  /** Judgments in a row that did not report it. */
+  missed: number;
+  firstSeenAt: string;
+  /** When this record was written. */
+  at: string;
+  /** Why it is resolved or who acknowledged it. */
+  note: string | null;
 }
-export interface AuditSnapshot {
-  tasks?: Array<Record<string, unknown>>; sessions?: Array<Record<string, unknown>>;
-  projects?: Array<Record<string, unknown>>; milestones?: Array<Record<string, unknown>>;
-  resultArtifacts?: Array<{ taskId?: string | null }>;
-  auditTaskId?: string | null;
-  leases?: Array<Record<string, unknown>>; /** The newest stored record of each finding, as it was stored. */
-  findings?: Array<Pick<AuditFinding, 'id' | 'firstSeenAt' | 'state'> & Partial<AuditFinding>>;
-  instructionViolations?: Array<{ id: string; taskId?: string | null; subjectId: string; severity?: AuditSeverity; evidence?: Record<string, unknown>; owner?: AuditOwner }>;
+
+/** One judgment that ended with an answer. The newest one says when the next is due and what it had read. */
+export interface AuditRound {
+  at: string;
+  source: AuditInstruction['source'];
+  /** The state of the instruction and the facts it judged; the same key means that nothing changed. */
+  key: string;
+  summary: string;
+  reported: number;
+  opened: number;
+  resolved: number;
+  tokens: { input: number; cachedInput: number; output: number } | null;
 }
-export interface AuditOptions { now: string; stallMs?: number; grantMs?: number }
-const str = (v: unknown) => typeof v === 'string' ? v : null;
-const idText = (v: unknown) => v === null || v === undefined ? null : String(v);
-const age = (row: Record<string, unknown>, now: number) => { const t = str(row.updatedAt) ?? str(row.createdAt) ?? str(row.startedAt); const parsed = t ? Date.parse(t) : NaN; return Number.isFinite(parsed) ? Math.max(0, now - parsed) : 0; };
-const make = (kind: AuditKind, severity: AuditSeverity, subjectId: string, taskId: string | null, source: string, keys: string[], evidence: Record<string, unknown>, owner: AuditOwner, now: string, prior: Map<string, Pick<AuditFinding, 'firstSeenAt' | 'state'>>): AuditFinding => {
-  const id = `audit:${kind}:${subjectId}`; const last = prior.get(id); const old = last?.state === 'resolved' ? undefined : last; const firstSeenAt = old?.firstSeenAt ?? now;
-  return { id, kind, severity, taskId, subjectId, source: { collection: source, keys, observedAt: now }, evidence, owner, action: { command: 'kim chat', targetTaskId: taskId, reasonCode: kind }, state: old?.state ?? 'open', firstSeenAt, lastSeenAt: now };
+
+/** The raw rows of the ledger, the runs and the grants that the facts are made from. */
+export interface AuditRows {
+  tasks: Row[];
+  projects: Row[];
+  milestones: Row[];
+  waits: Row[];
+  asks: Row[];
+  /** The ids of the open questions that a coordinator has to work on before the owner sees them (question-brief.md). */
+  withCoordinator: string[];
+  /** The entries of the tasks that are at work, in any order. */
+  thread: Row[];
+  /** Results and reports. */
+  artifacts: Row[];
+  runs: Row[];
+  leases: Row[];
+}
+
+export interface AuditAdapter {
+  load(): Promise<AuditRows>;
+  /** The text of the user's instruction file, null when there is none. A file that cannot be read throws. */
+  instruction(): Promise<string | null>;
+  /** The newest record of every finding, and the newest round. */
+  findings(): Promise<AuditFinding[]>;
+  lastRound(): Promise<AuditRound | null>;
+  saveFinding(f: AuditFinding): Promise<void>;
+  saveRound(r: AuditRound): Promise<void>;
+  addThread(req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: Record<string, unknown> }): Promise<unknown>;
+}
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Collecting needs no model; a judgment comes at most this often, and only when something changed since the last one. */
+export const auditSchedule = { key: 'system/audit', everyMs: HOUR / 2, missedPolicy: 'skip' as const, template: { title: 'Operational audit', body: { kind: 'audit' }, lane: 'normal' as const, project: null } };
+export const AUDIT_JUDGE_EVERY_MS = 6 * HOUR;
+/** Judgment runs that may be started in one such span before the audit waits for the next one. */
+const TRIES = 2;
+/** A finding is resolved when this many judgments in a row do not report it. */
+const MISSES = 2;
+
+// ---- the instruction ---------------------------------------------------------------------------------------------------------
+
+export interface AuditInstruction {
+  text: string;
+  source: 'file' | 'built-in';
+  /** The checks: the `## ` headings, as written. */
+  checks: string[];
+}
+
+export const builtInChecks = (): string => readFileSync(new URL('../persona/kimbiseo/audit-checks.md', import.meta.url), 'utf8');
+
+const headings = (text: string): string[] => {
+  let fenced = false;
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const name = fenced ? undefined : /^##\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+    if (name !== undefined) out.push(name);
+  }
+  return [...new Set(out)];
 };
-export function detectAuditFindings(snapshot: AuditSnapshot, options: AuditOptions): AuditFinding[] {
-  const nowMs = Date.parse(options.now); const stallMs = options.stallMs ?? 30 * 60_000; const grantMs = options.grantMs ?? 2 * 60 * 60_000;
-  const prior = new Map((snapshot.findings ?? []).map(f => [f.id, f])); const out: AuditFinding[] = [];
-  for (const t of snapshot.tasks ?? []) if (['running', 'waiting'].includes(String(t.state)) && age(t, nowMs) >= stallMs) out.push(make('stalled-task', 'warning', String(t.id), idText(t.id), 'tasks', ['id','state','updatedAt'], { state: t.state, ageMs: age(t, nowMs) }, 'coordinator', options.now, prior));
-  for (const s of snapshot.sessions ?? []) if (['reserved', 'launching', 'running', 'unknown'].includes(String(s.state)) && age(s, nowMs) >= stallMs) out.push(make('stalled-session', 'warning', String(s.id), idText(s.taskId), 'sessions', ['id','taskId','state','updatedAt'], { state: s.state, ageMs: age(s, nowMs) }, 'coordinator', options.now, prior));
-  for (const p of snapshot.projects ?? []) if (String(p.status) !== 'done' && !snapshot.milestones?.some(m => m.projectId === p.id && String(m.status) !== 'done' && String(m.status) !== 'dropped')) out.push(make('empty-roadmap', 'warning', String(p.id), null, 'projects', ['id','status'], { status: p.status }, 'coordinator', options.now, prior));
-  for (const m of snapshot.milestones ?? []) if (['pending', 'active'].includes(String(m.status)) && !snapshot.tasks?.some(t => t.milestone === m.id && String(t.state) !== 'done')) out.push(make('idle-milestone', 'info', String(m.id), null, 'milestones', ['id','projectId','status'], { status: m.status }, 'coordinator', options.now, prior));
-  for (const v of snapshot.instructionViolations ?? []) out.push(make('instruction-violation', v.severity ?? 'critical', v.subjectId, v.taskId ?? null, 'instructionViolations', ['id','taskId','subjectId'], v.evidence ?? {}, v.owner ?? 'coordinator', options.now, prior));
-  for (const l of snapshot.leases ?? []) if (String(l.state) === 'granted' && age(l, nowMs) >= grantMs) out.push(make('grant-held-too-long', 'critical', String(l.id), null, 'leases', ['id','resource','state','createdAt'], { ageMs: age(l, nowMs), resource: l.resource }, 'resource-owner', options.now, prior));
-  for (const t of snapshot.tasks ?? []) if (String(t.state) === 'done' && t.resultSubmitted !== true && !snapshot.resultArtifacts?.some(a => idText(a.taskId) === idText(t.id))) out.push(make('result-unsubmitted', 'warning', String(t.id), idText(t.id), 'tasks/artifacts', ['id','resultSubmitted','resultArtifacts'], { resultSubmitted: t.resultSubmitted ?? null }, 'worker', options.now, prior));
-  for (const t of snapshot.tasks ?? []) if (t.chairItem === true && t.reportLinked !== true) out.push(make('chair-item-missing-report', 'warning', String(t.id), idText(t.id), 'tasks', ['id','chairItem','reportLinked'], {}, 'chair', options.now, prior));
+
+/** The user's file replaces the built-in checks as a whole. A file without one heading holds no check, so it is taken as not written yet: the built-in ones apply. */
+export function auditInstruction(file: string | null): AuditInstruction {
+  const own = file?.replace(/^\uFEFF/, '') ?? '';
+  const checks = headings(own);
+  if (checks.length > 0) return { text: own.trim(), source: 'file', checks };
+  const text = builtInChecks().trim();
+  return { text, source: 'built-in', checks: headings(text) };
+}
+
+// ---- the facts ---------------------------------------------------------------------------------------------------------------
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+const idOf = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+const obj = (v: unknown): Row => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {});
+const cut = (s: string, n: number): string => {
+  const line = s.replace(/\s+/g, ' ').trim();
+  return line.length <= n ? line : `${line.slice(0, n - 1)}…`;
+};
+/** The task states an audit looks at one by one; the backlog is only counted. */
+export const AT_WORK = ['ready', 'running', 'waiting', 'held'];
+const LIVE_RUN = ['reserved', 'launching', 'running', 'unknown'];
+
+export interface AuditFacts {
+  /** What the run reads. */
+  context: Row;
+  /** The subjects a finding may name, each with the task it is told on. */
+  subjects: Map<string, string | null>;
+  /** The facts without the running clock: an age counts only by its step (2 and 6 hours, 1, 3, 7 and 30 days), so that waiting alone is a change too, but not in every round. */
+  stamp: string;
+}
+
+export const subjectKey = (kind: string, id: string): string => `${kind}:${id}`;
+
+/** 0 up to 2 hours, then one step more at each bound. A time that has passed (below 0) has steps of its own, so the moment it passes is a change. */
+const step = (hours: number): number => (hours < 0 ? -1 - step(-hours) : [2, 6, 24, 72, 168, 720].filter((h) => hours >= h).length);
+const stampOf = (v: unknown): string => createHash('sha256').update(JSON.stringify(v, (k, x: unknown) => (typeof x === 'number' && /hours/i.test(k) ? step(x) : x))).digest('hex').slice(0, 32);
+
+export function auditFacts(rows: AuditRows, now: string): AuditFacts {
+  const nowMs = Date.parse(now);
+  const since = (v: unknown): number | null => {
+    const t = Date.parse(str(v) ?? '');
+    return Number.isFinite(t) ? Math.max(0, Math.round((nowMs - t) / HOUR)) : null;
+  };
+  const until = (v: unknown): number | null => {
+    const t = Date.parse(str(v) ?? '');
+    // Away from zero, so that a time that is still ahead is never 0 and one that has passed is below 0.
+    return Number.isFinite(t) ? Math.sign(t - nowMs) * Math.ceil(Math.abs(t - nowMs) / HOUR) : null;
+  };
+  const subjects = new Map<string, string | null>();
+  const name = (kind: AuditSubjectKind, id: string, taskId: string | null): string => {
+    subjects.set(subjectKey(kind, id), taskId);
+    return id;
+  };
+  const group = <T extends Row>(list: T[], key: (r: T) => string | null): Map<string, T[]> => {
+    const out = new Map<string, T[]>();
+    for (const r of list) {
+      const k = key(r);
+      if (k !== null) out.set(k, [...(out.get(k) ?? []), r]);
+    }
+    return out;
+  };
+  const byId = (a: Row, b: Row): number => String(a.id).localeCompare(String(b.id), 'en', { numeric: true });
+
+  // The entries of the audit itself are no progress of the task.
+  const last = new Map<string, Row>();
+  for (const e of rows.thread) {
+    const id = idOf(e.taskId);
+    if (id !== null && e.by !== 'audit' && Number(e.seq ?? 0) >= Number(last.get(id)?.seq ?? -1)) last.set(id, e);
+  }
+  const waits = new Map(rows.waits.filter((w) => !w.resolvedAt).map((w) => [idOf(w.taskId), w]));
+  const asks = rows.asks.filter((a) => a.status === 'open').sort(byId);
+  const files = group(rows.artifacts, (a) => idOf(a.taskId));
+  const has = (id: string, kind: string): boolean => (files.get(id) ?? []).some((a) => a.kind === kind);
+  const runs = group(rows.runs.filter((r) => r.kind !== 'judgment'), (r) => idOf(r.taskId));
+  const isAudit = (t: Row): boolean => obj(t.body).kind === 'audit';
+
+  const tasks = rows.tasks.filter((t) => AT_WORK.includes(String(t.state)) && !isAudit(t)).sort(byId).map((t) => {
+    const id = name('task', String(t.id), String(t.id));
+    const entry = last.get(id);
+    const wait = waits.get(id);
+    const failed = (runs.get(id) ?? []).filter((r) => (r.status === 'lost' || ['fail', 'invalid', 'policy'].includes(String(r.outcome))) && (since(r.endedAt) ?? Infinity) < 24).length;
+    const open = asks.filter((a) => idOf(a.taskId) === id).length;
+    return {
+      id,
+      title: cut(String(t.title), 100),
+      state: t.state,
+      project: t.project ?? null,
+      milestone: t.milestone ?? null,
+      assignees: t.assignees ?? null,
+      hoursSinceChange: since(t.updatedAt),
+      ...(t.state === 'held' ? { heldForHours: since(t.heldAt) } : {}),
+      ...(wait ? { waitsFor: cut(String(wait.label), 120), waitEndsInHours: until(wait.until) } : {}),
+      ...(open > 0 ? { openQuestions: open } : {}),
+      ...(failed > 0 ? { runsFailedLastDay: failed } : {}),
+      hasReport: has(id, 'report') || has(id, 'result'),
+      lastEntry: entry ? { by: String(entry.by).split(':').slice(0, 1).join(''), hoursAgo: since(entry.at), text: cut(String(entry.text), 160) } : null,
+    };
+  });
+  const finished = rows.tasks.filter((t) => t.state === 'done' && !isAudit(t) && (since(t.updatedAt) ?? Infinity) < 72).sort(byId).map((t) => {
+    const id = name('task', String(t.id), String(t.id));
+    return { id, title: cut(String(t.title), 80), outcome: t.importOutcome ?? 'done', hasResult: has(id, 'result'), hasReport: has(id, 'report') };
+  });
+  const open = rows.tasks.filter((t) => t.state !== 'done');
+  const ofMilestone = group(open, (t) => idOf(t.milestone));
+  const ofProject = group(open, (t) => idOf(t.project));
+  const roads = group(rows.milestones, (m) => idOf(m.projectId));
+  const projects = rows.projects.filter((p) => !['done', 'retired'].includes(String(p.status))).sort(byId).map((p) => {
+    const id = name('project', String(p.id), null);
+    const road = (roads.get(id) ?? []).sort((a, b) => Number(a.order) - Number(b.order));
+    const pending = road.filter((m) => m.status === 'pending');
+    const mine = ofProject.get(id) ?? [];
+    // A project that is not active is listed, so that a check can name it, but its roadmap is not at work.
+    if (p.status !== 'active') return { id, title: cut(String(p.title), 80), status: p.status, tasksAtWork: mine.filter((t) => AT_WORK.includes(String(t.state))).length };
+    return {
+      id,
+      title: cut(String(p.title), 80),
+      status: p.status,
+      tasksAtWork: mine.filter((t) => AT_WORK.includes(String(t.state))).length,
+      tasksInBacklog: mine.filter((t) => t.state === 'backlog').length,
+      hoursSinceTaskChange: mine.reduce<number | null>((least, t) => { const h = since(t.updatedAt); return h === null ? least : Math.min(least ?? h, h); }, null),
+      milestonesDone: road.filter((m) => m.status === 'done').length,
+      milestonesPending: pending.length,
+      // The active milestones, else the one that comes next: the others wait for their turn and are no gap.
+      milestonesNow: (road.some((m) => m.status === 'active') ? road.filter((m) => m.status === 'active') : pending.slice(0, 1)).map((m) => ({ id: name('milestone', String(m.id), null), title: cut(str(obj(m.goal).title) ?? String(m.id), 80), status: m.status, openTasks: (ofMilestone.get(String(m.id)) ?? []).length })),
+    };
+  });
+  const liveRuns = rows.runs.filter((r) => LIVE_RUN.includes(String(r.status)) && r.kind !== 'judgment').sort(byId).map((r) => ({
+    id: name('run', String(r.id), idOf(r.taskId)), task: idOf(r.taskId), status: r.status, worker: r.workerKind ?? 'kim', hoursSinceStart: since(r.startedAt ?? r.reservedAt), hoursSinceSign: since(r.heartbeatAt ?? r.startedAt ?? r.reservedAt),
+  }));
+  const grants = rows.leases.filter((l) => l.state === 'granted').sort(byId).map((l) => {
+    const start = Date.parse(str(l.startedAt) ?? str(l.grantedAt) ?? '');
+    const planned = typeof l.etaMin === 'number' && Number.isFinite(start) ? Math.round((nowMs - start - l.etaMin * 60_000) / HOUR) : null;
+    return { id: name('grant', String(l.id), idOf(l.taskId)), resource: l.resourceId, holder: l.holder, task: idOf(l.taskId), heldForHours: since(l.grantedAt), hoursPastPlan: planned, hoursSinceSign: since(l.heartbeatAt ?? l.startedAt ?? l.grantedAt) };
+  });
+  const questions = asks.map((a) => ({
+    id: name('question', String(a.id), idOf(a.taskId)), task: idOf(a.taskId), kind: a.kind, askedOf: a.assignee ?? (rows.withCoordinator.includes(String(a.id)) ? 'coordinator' : 'owner'), hoursOpen: since(a.createdAt), text: cut(String(a.question), 160), hasReport: a.taskId !== null && has(String(a.taskId), 'report'),
+  }));
+  const facts = { tasks, finishedLast3Days: finished, projects, runs: liveRuns, grants, questions };
+  return { context: { now, ...facts }, subjects, stamp: stampOf(facts) };
+}
+
+// ---- the answer --------------------------------------------------------------------------------------------------------------
+
+/** What an answer may name (`SiteFacts.audit`). */
+export interface AuditScope {
+  checks: string[];
+  subjects: ReadonlyMap<string, string | null>;
+}
+
+/** What is wrong with one `finding` action, empty when it can be recorded. */
+export function findingProblems(a: Row, scope: AuditScope): string[] {
+  const out: string[] = [];
+  const line = (key: string, max: number): void => {
+    const v = a[key];
+    if (typeof v !== 'string' || v.trim() === '' || /[\r\n]/.test(v) || v.length > max) out.push(`${key} must be one line of at most ${max} characters`);
+  };
+  if (!scope.checks.includes(String(a.check))) out.push('check must be one of the names in `checks`');
+  const subject = obj(a.subject);
+  if (!scope.subjects.has(subjectKey(String(subject.kind), String(subject.id)))) out.push('subject must be {kind, id} of something in the facts');
+  if (!(AUDIT_SEVERITIES as readonly unknown[]).includes(a.severity)) out.push(`severity must be ${AUDIT_SEVERITIES.join(', ')}`);
+  if (!(AUDIT_ACTORS as readonly unknown[]).includes(a.who)) out.push(`who must be ${AUDIT_ACTORS.join(', ')}`);
+  line('reason', 300);
+  line('next', 300);
   return out;
 }
 
-/** Window-less host scheduling declaration. The host invokes runAudit on each due slot. */
-export const auditSchedule = { key: 'system/audit', everyMs: 30 * 60_000, missedPolicy: 'skip' as const, template: { title: 'Operational audit', body: { kind: 'audit' }, lane: 'normal' as const, project: null } };
-export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledge' | 'resolve'): AuditFinding {
-  if (event === 'acknowledge' && finding.state === 'open') return { ...finding, state: 'acknowledged' };
-  if (event === 'resolve' && finding.state !== 'resolved') return { ...finding, state: 'resolved' };
-  return finding;
-}
-const firstSeen = (f: AuditFinding): boolean => f.firstSeenAt === f.lastSeenAt;
-/** What a record says about its finding. An age grows in every round and is no change; the round trip through the store makes both sides plain JSON. */
-const saying = (f: Partial<AuditFinding>): unknown => JSON.parse(JSON.stringify({ severity: f.severity, taskId: f.taskId, owner: f.owner, evidence: { ...f.evidence, ageMs: undefined } }));
-
-/**
- * The records a round stores (audit-persona.md): a finding that is new or back, one that says something else than its newest record, and one that is gone
- * (its record with the state `resolved`). A finding that is as it was stores nothing. `stored` is the newest record of each finding.
- */
-export function auditChanges(found: readonly AuditFinding[], stored: NonNullable<AuditSnapshot['findings']>, now: string): AuditFinding[] {
+/** The transition table of a finding, for one judgment (`reported`) or one collection (`reported` null). Returns only the records that changed. */
+export function auditChanges(stored: readonly AuditFinding[], reported: readonly Row[] | null, scope: AuditScope, now: string): AuditFinding[] {
+  const out: AuditFinding[] = [];
+  const said = new Map<string, Row>();
+  for (const a of reported ?? []) said.set(`audit:${String(a.check)}:${subjectKey(String(obj(a.subject).kind), String(obj(a.subject).id))}`, a);
   const prior = new Map(stored.map((f) => [f.id, f]));
-  // Several facts of one round may give the same finding (events of one type): the last one is the finding.
-  const current = new Map(found.map((f) => [f.id, f]));
-  const changed = [...current.values()].filter((f) => {
-    const old = prior.get(f.id);
-    return old === undefined || old.state === 'resolved' || !isDeepStrictEqual(saying(f), saying(old));
-  });
-  const gone = stored.filter((f): f is AuditFinding => f.state !== 'resolved' && !current.has(f.id) && f.evidence !== undefined).map((f) => ({ ...transitionAuditFinding(f, 'resolve'), lastSeenAt: now }));
-  return [...changed, ...gone];
-}
-
-export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
-  let written = 0;
-  for (const f of findings) if (f.taskId && f.state === 'open' && firstSeen(f)) {
-    try { await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: stepText('audit-finding', { note: f.severity, reason: f.kind, subject: f.subjectId }), ref: f }); }
-    catch { continue; }
-    written += 1;
+  for (const f of stored) {
+    if (f.state === 'resolved') continue;
+    const gone = !scope.checks.includes(f.check) ? 'check-removed' : !scope.subjects.has(subjectKey(f.subject.kind, f.subject.id)) ? 'subject-closed' : null;
+    if (gone) out.push({ ...f, state: 'resolved', note: gone, at: now });
+    else if (reported && !said.has(f.id)) out.push(f.missed + 1 >= MISSES ? { ...f, state: 'resolved', note: 'not-reported', at: now } : { ...f, missed: f.missed + 1, at: now });
   }
-  return written;
-}
-
-/** Host adapter: load a snapshot, decide, then append system entries. No session is edited. */
-export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions & { persist?: (finding: AuditFinding) => Promise<void> }): Promise<AuditFinding[]> {
-  const snapshot = await load();
-  const findings = detectAuditFindings(snapshot, options);
-  if (options.persist) {
-    for (const finding of auditChanges(findings, snapshot.findings ?? [], options.now)) {
-      try { await options.persist(finding); } catch { /* persistence is best-effort; the thread path still reports the finding */ }
+  for (const [id, a] of said) {
+    const old = prior.get(id);
+    const subject = obj(a.subject) as unknown as AuditFinding['subject'];
+    const says = { severity: a.severity as AuditSeverity, who: a.who as AuditActor, reason: String(a.reason).trim(), next: String(a.next).trim() };
+    if (!old || old.state === 'resolved') {
+      const taskId = scope.subjects.get(subjectKey(String(subject.kind), String(subject.id))) ?? null;
+      out.push({ id, check: String(a.check), subject: { kind: subject.kind, id: String(subject.id) }, taskId, ...says, state: 'open', missed: 0, firstSeenAt: now, at: now, note: null });
+    } else if (old.missed > 0 || old.severity !== says.severity || old.who !== says.who) {
+      // The same thing in other words is no change; a finding that became worse, or has another person to act, is.
+      out.push({ ...old, ...says, missed: 0, at: now });
     }
   }
-  await recordAuditFindings(findings, addThread);
-  return findings;
+  return out;
 }
 
+// ---- the rounds --------------------------------------------------------------------------------------------------------------
 
+export interface AuditQuestion {
+  context: Row;
+  scope: AuditScope;
+  answer(summary: string, findings: Row[], tokens: AuditRound['tokens']): Promise<void>;
+  /** The run gave no answer that can be recorded. */
+  failed(why: string): void;
+}
 
+export interface Audit {
+  /** Collects the facts (no model) and closes what is gone. Throws when something cannot be read; then nothing is stored. */
+  collect(): Promise<{ closed: number }>;
+  /** The key of the judgment that is due now, or null. Cheap: it is asked in every round. `tries` says how many runs were started for a key. */
+  due(tries: (key: string) => number): Promise<string | null>;
+  /** Collects the facts again and says what the judgment run of this key reads. */
+  question(key: string): Promise<AuditQuestion>;
+  /** Asks for a judgment now, whatever changed since the last one. */
+  request(): void;
+  findings(): Promise<AuditFinding[]>;
+  lastRound(): Promise<AuditRound | null>;
+  /** The last judgment that failed since the start of the server and after the last good one. */
+  lastFailure(): { at: string; why: string } | null;
+  instruction(): Promise<AuditInstruction>;
+  acknowledge(id: string, by: string): Promise<'ok' | 'unknown-finding' | 'not-open'>;
+}
 
+export function createAudit(d: AuditAdapter, now: () => Date, warn: (text: string, error: Error) => void): Audit {
+  let current: { facts: AuditFacts; instruction: AuditInstruction } | null = null;
+  let requested: string | null = null;
+  /** The key a run was started for; a request that comes after that is a new one, because the run may have read the old text. */
+  let running: string | null = null;
+  let failure: { at: string; why: string } | null = null;
+  let doubted = false;
+  /** The newest round; undefined until it was read from the store. */
+  let last: AuditRound | null | undefined;
 
+  /** Stores the records and tells a new finding on its task. Returns the ones that were stored. */
+  async function record(changes: AuditFinding[]): Promise<AuditFinding[]> {
+    const saved: AuditFinding[] = [];
+    for (const f of changes) {
+      try {
+        await d.saveFinding(f);
+        saved.push(f);
+        if (f.taskId && f.state === 'open' && f.firstSeenAt === f.at) {
+          await d.addThread({ commandId: `${f.id}:${f.firstSeenAt}`, taskId: f.taskId, by: 'audit', kind: 'system', text: stepText('audit-finding', { note: f.severity, reason: `${f.check}: ${f.reason} -> ${f.next}`, subject: `${f.subject.kind} ${f.subject.id}` }), ref: f as unknown as Row });
+        }
+      } catch (e) {
+        warn(`the audit finding ${f.id} was not recorded in full`, e as Error);
+      }
+    }
+    return saved;
+  }
 
+  async function collect(): Promise<{ closed: number }> {
+    const instruction = auditInstruction(await d.instruction());
+    // An editor may empty or replace the file for a moment while it saves. The checks of the user are given up only when the next look says so too, or their findings would close and come back.
+    if (instruction.source === 'built-in' && current?.instruction.source === 'file' && !doubted) {
+      doubted = true;
+      throw new Error('audit.md holds no check any more; if that is still so at the next look, the built-in checks apply');
+    }
+    doubted = false;
+    const at = now();
+    const facts = auditFacts(await d.load(), at.toISOString());
+    const closed = await record(auditChanges(await d.findings(), null, { checks: instruction.checks, subjects: facts.subjects }, at.toISOString()));
+    current = { facts, instruction };
+    return { closed: closed.length };
+  }
+
+  return {
+    collect,
+    async due(tries) {
+      const nowMs = now().getTime();
+      if (requested !== null && tries(requested) >= TRIES) requested = null;
+      if (requested === null) {
+        if (!current) return null;
+        if (last === undefined) last = await d.lastRound();
+        if (last && nowMs - Date.parse(last.at) < AUDIT_JUDGE_EVERY_MS) return null;
+        if (last && last.key === roundKey(current)) return null;
+      }
+      const key = requested ?? `audit:${Math.floor(nowMs / AUDIT_JUDGE_EVERY_MS)}`;
+      return tries(key) >= TRIES ? null : key;
+    },
+    async question(key) {
+      running = key;
+      // The facts of the last collection are up to half an hour old; a judgment reads new ones.
+      await collect();
+      const { facts, instruction } = current!;
+      const scope: AuditScope = { checks: instruction.checks, subjects: facts.subjects };
+      const known = (await d.findings()).filter((f) => f.state !== 'resolved');
+      return {
+        scope,
+        context: { checks: instruction.checks, instruction: instruction.text, openFindings: known.map((f) => ({ check: f.check, subject: f.subject, severity: f.severity, reason: f.reason })), facts: facts.context },
+        async answer(summary, reported, tokens) {
+          const at = now().toISOString();
+          const changes = auditChanges(await d.findings(), reported, scope, at);
+          const saved = await record(changes);
+          // A record that could not be stored is no finding yet: without its key the round counts as one before a change, so the next span judges again.
+          const round: AuditRound = { at, source: instruction.source, key: saved.length === changes.length ? roundKey({ facts, instruction }) : '', summary, reported: reported.length, opened: saved.filter((f) => f.state === 'open' && f.firstSeenAt === f.at).length, resolved: saved.filter((f) => f.state === 'resolved').length, tokens };
+          last = round;
+          await d.saveRound(round);
+          failure = null;
+          running = null;
+          if (requested === key) requested = null;
+        },
+        failed: (why) => void (failure = { at: now().toISOString(), why }),
+      };
+    },
+    // A request that no run was started for is the same request, so asking again starts no further run.
+    request: () => void (requested = requested !== null && requested !== running ? requested : `audit:asked:${now().toISOString()}`),
+    findings: () => d.findings(),
+    lastRound: () => d.lastRound(),
+    lastFailure: () => failure,
+    instruction: async () => auditInstruction(await d.instruction()),
+    async acknowledge(id, by) {
+      const f = (await d.findings()).find((x) => x.id === id);
+      if (!f) return 'unknown-finding';
+      if (f.state !== 'open') return 'not-open';
+      await d.saveFinding({ ...f, state: 'acknowledged', note: by, at: now().toISOString() });
+      return 'ok';
+    },
+  };
+}
+
+const roundKey = (c: { facts: AuditFacts; instruction: AuditInstruction }): string => stampOf([c.instruction.text, c.facts.stamp]);

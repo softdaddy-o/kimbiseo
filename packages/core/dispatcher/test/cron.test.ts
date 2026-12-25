@@ -114,14 +114,20 @@ describe('dispatcher with a cron schedule', () => {
     let broken = true;
     let loads = 0;
     const wrote: string[] = [];
+    // One finding is stored whose check is gone from the instruction: a round that can be read closes it.
+    const old = { id: 'audit:Gone:task:7', check: 'Gone', subject: { kind: 'task' as const, id: '7' }, taskId: '7', severity: 'info' as const, who: 'worker' as const, reason: 'r', next: 'n', state: 'open' as const, missed: 0, firstSeenAt: 'a', at: 'a', note: null };
     const d = await build(() => now, [], [], {
       load: async () => {
         loads++;
         if (broken) throw new Error('no read');
-        return { tasks: [{ id: 7, state: 'running', updatedAt: new Date(now - 3_600_000).toISOString() }] };
+        return { tasks: [], projects: [], milestones: [], waits: [], asks: [], withCoordinator: [], thread: [], artifacts: [], runs: [], leases: [] };
       },
+      instruction: async () => null,
+      findings: async () => (wrote.length === 0 ? [old] : []),
+      lastRound: async () => null,
+      saveFinding: async (f) => void wrote.push(`${f.id} ${f.state}`),
+      saveRound: async () => void wrote.push('round'),
       addThread: async () => void wrote.push('told'),
-      persist: async (f) => void wrote.push(f.id),
     });
     await d.tick();
     now += 1_800_000;
@@ -134,6 +140,6 @@ describe('dispatcher with a cron schedule', () => {
     now += 1_800_000;
     await d.tick();
     expect(loads).toBe(failed + 1);
-    expect(wrote).toEqual(['audit:stalled-task:7', 'told']);
+    expect(wrote).toEqual(['audit:Gone:task:7 resolved']);
   });
 });

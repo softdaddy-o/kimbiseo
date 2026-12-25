@@ -5,8 +5,8 @@ import { FORMAT_VERSIONS } from './version.js';
 
 // ---- The `judgment` slot: the one way the core asks for actions from a judgment run (core-extensions 4.17.3) ----
 
-/** The site a judgment is asked for: one of the three sites, or a pack role (`role:<id>`). */
-export const JudgmentSiteName = z.union([JudgmentSite, z.string().regex(/^role:[a-z0-9][a-z0-9-]*$/)]);
+/** The site a judgment is asked for: a site of the ledger, the audit (its answer is recorded by the dispatcher, never applied to a task), or a pack role (`role:<id>`). */
+export const JudgmentSiteName = z.union([JudgmentSite, z.literal('audit'), z.string().regex(/^role:[a-z0-9][a-z0-9-]*$/)]);
 export type JudgmentSiteName = z.infer<typeof JudgmentSiteName>;
 
 /**
@@ -22,7 +22,9 @@ export const JUDGMENT_SITE_OPS = {
   spec: ['draft', 'propose-split'],
   /** J5 (question-brief.md): reads for an earlier answer before the owner is asked, and writes the sentence. It answers nothing. */
   brief: ['brief'],
-} as const satisfies Record<z.infer<typeof JudgmentSite>, readonly string[]>;
+  /** The operational audit (audit-persona.md): it reports what it finds and changes nothing. */
+  audit: ['finding'],
+} as const satisfies Record<z.infer<typeof JudgmentSite> | 'audit', readonly string[]>;
 
 /** The ops of a site; empty for a role (its ops come from its manifest). */
 export function judgmentSiteOps(site: JudgmentSiteName): readonly string[] {

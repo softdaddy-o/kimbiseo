@@ -34,6 +34,19 @@
       "instructions": "none",
       "context": { "tools": ["Read", "Grep", "Glob"], "skills": "none", "mcp": "none" },
       "startBudget": 16000
+    },
+    "audit": {
+      "model": "haiku",
+      "effort": "low",
+      "models": { "codex": "default", "gemini": "flash" },
+      "role": "judgment",
+      "timeoutSec": 600,
+      "prefer": ["claude", "codex", "gemini"],
+      "requires": { "structuredOutput": ["none", "validated", "native"] },
+      "estimateTokens": 55000,
+      "instructions": "none",
+      "context": { "tools": [], "skills": "none", "mcp": "none" },
+      "startBudget": 60000
     }
   }
 }

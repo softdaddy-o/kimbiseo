@@ -6,6 +6,7 @@ import { stepText } from '@kimbiseo/contracts';
 const JUDGMENT_RUN_PREFIX = stepText('judgment-not-ended', { subject: '' }).trimEnd();
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { iso, sleep } from '@kimbiseo/contracts';
+import type { Audit, AuditQuestion, AuditRound } from './audit.js';
 import { recentCountOf, recentFor, runJudgment, settleSite } from './judgment.js';
 import type { JudgmentProfile, RunJudgmentDeps, SettleSiteRequest, SiteFacts } from './judgment.js';
 import { resolvePersona } from './persona.js';
@@ -69,6 +70,10 @@ interface Deps {
   clock: Clock;
   opts: JudgmentBatchOptions;
   profile: ProfileBody | undefined;
+  /** The operational audit: asked last of all, when it says that a judgment is due. */
+  audit?: Audit;
+  /** The profile of the audit runs. Default: `profile`. */
+  auditProfile?: ProfileBody | undefined;
   providers: () => ProviderCatalogEntry[];
   pickProvider: (profile: ProfileBody) => { fit: ProviderCatalogEntry[] };
   trace: (t: Omit<TraceInput, 'component' | 'actor'>) => Promise<unknown>;
@@ -92,7 +97,8 @@ type Candidate =
   | { site: 'thread'; key: string; taskId: string; entry: ThreadView }
   | { site: 'spec'; key: string; owner: SpecDraftView }
   | { site: 'wait'; key: string; wait: WaitView; queuedAt: string }
-  | { site: 'brief'; key: string; askId: string };
+  | { site: 'brief'; key: string; askId: string }
+  | { site: 'audit'; key: string };
 
 /** What J5 is given to read for one question (`ledger.briefReading`). */
 type BriefReadingView = NonNullable<Awaited<ReturnType<ContractClient<typeof ledgerContract>['briefReading']>>>;
@@ -367,6 +373,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return null;
   }
 
+  /** The operational audit (audit-persona.md): its key names the span or the request, so its tries are counted like those of an entry. */
+  async function auditCandidate(nowMs: number): Promise<Candidate | null> {
+    const key = (await d.audit?.due((k) => runs.get(k)?.length ?? 0)) ?? null;
+    return key !== null && due(key, nowMs) ? { site: 'audit', key } : null;
+  }
+
   /** The text of the result a review question waits on; null when it has none or cannot be read. */
   async function resultTextOf(ask: BriefReadingView['ask']): Promise<string | null> {
     const runId = /^result-review:(.+)$/.exec(ask.subject)?.[1];
@@ -394,13 +406,14 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   function entriesOf(c: Candidate): JudgmentEntry[] {
     if (c.site === 'inbox') return c.rows.map((r) => ({ id: r.id, by: r.by, text: r.text, at: r.at, taskId: null, status: r.status }));
+    if (c.site === 'audit') return [];
     if (c.site === 'brief') return [{ id: `ask:${c.askId}`, by: 'code', text: 'question', at: iso(clock.now()), taskId: null }];
     if (c.site === 'spec') return [{ id: `${c.owner.ownerKind}:${c.owner.ownerId}`, by: 'code', text: c.owner.title, at: iso(clock.now()), taskId: null }];
     if (c.site === 'wait') return [{ id: `wait:${c.wait.id}`, by: 'code', text: String((c.wait.on as { question?: unknown }).question ?? c.wait.label), at: c.queuedAt, taskId: c.wait.taskId }];
     return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
   }
 
-  async function bundleOf(c: Candidate, claim: Claim | null): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
+  async function bundleOf(c: Exclude<Candidate, { site: 'audit' }>, claim: Claim | null): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
     if (c.site === 'brief') {
       const r = await ledger.briefReading({ askId: c.askId });
       if (!r) throw new Error('the question is not open any more');
@@ -505,7 +518,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
 
-  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; tokens: AuditRound['tokens']; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
     return async (spec: RunSpec) => {
       const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
       let budget = first.budget;
@@ -559,6 +572,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       } else if (run.reservationId) {
         await d.tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
       }
+      if (run.usage) first.tokens = { input: (first.tokens?.input ?? 0) + run.usage.input, cachedInput: (first.tokens?.cachedInput ?? 0) + run.usage.cachedInput, output: (first.tokens?.output ?? 0) + run.usage.output };
       const result = run.result as { text?: string; summary?: string; reason?: string; detail?: string } | null;
       if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: stepText('judgment-not-ended', { subject: run.status, reason: result?.reason || undefined }) };
       first.ranOk = true;
@@ -582,6 +596,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const first = {
       budget,
       ranOk: false,
+      tokens: null as AuditRound['tokens'],
       started: async () => {
         await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'heavy', detail: c.key }));
         heavy.set(c.key, [...(heavy.get(c.key) ?? []), clock.now().getTime()]);
@@ -593,7 +608,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     starts.push(clock.now().getTime());
     if (c.site === 'wait') waitStarts.push(clock.now().getTime());
     // The proof must be newer than the previous try on this entry, or, for a first try, than the arrival of the entry.
-    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'wait' ? c.queuedAt : c.site === 'spec' || c.site === 'brief' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
+    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'wait' ? c.queuedAt : c.site === 'spec' || c.site === 'brief' || c.site === 'audit' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
     if (isCapped(c.key, clock.now().getTime())) {
       lastProbeMs = clock.now().getTime();
       await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'probe', detail: c.key }));
@@ -601,15 +616,17 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const previousTry = Math.max(Number.isFinite(arrived) ? arrived : 0, ...(runs.get(c.key) ?? []));
     runs.set(c.key, [...(runs.get(c.key) ?? []), clock.now().getTime()]);
     const settle = (end: SettleSiteRequest['end'], tries: number) =>
-      settleSite(ledger, { commandId: `judgment:${batchKey}`, key: c.key, site: c.site, read: claim?.read ?? null, tries, limits, end });
+      c.site === 'audit' ? null : settleSite(ledger, { commandId: `judgment:${batchKey}`, key: c.key, site: c.site, read: claim?.read ?? null, tries, limits, end });
     try {
-      const { context, facts } = await bundleOf(c, claim);
+      const asked: AuditQuestion | null = c.site === 'audit' ? await d.audit!.question(c.key) : null;
+      const { context, facts } = c.site === 'audit' ? { context: asked!.context, facts: { projects: [], openTaskIds: [], entryIds: [], audit: asked!.scope } } : await bundleOf(c, claim);
       const judgmentProfile: JudgmentProfile = {
         model: profile.model,
         ...(profile.effort ? { effort: profile.effort } : {}),
         timeoutSec: profile.timeoutSec,
         guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [], ...(profile.guards ?? {}) },
         ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
+        ...(profile.context ? { context: profile.context } : {}),
       };
       let n = 0;
       const out = await runJudgment(
@@ -621,6 +638,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         lastRunOkMs = clock.now().getTime();
         await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'runok', detail: c.key }));
       }
+      if (!out.ok && asked) {
+        asked.failed(`${out.reason}: ${out.detail}`);
+        await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: out.reason, inputs: { site: c.site, key: c.key, detail: out.detail.slice(0, 500) }, outcome: 'unchanged', correlationId: `wake:${c.key}` } as never);
+        return;
+      }
       if (!out.ok) {
         // The code default of the site: nothing changes. The entry stays `new` and `ledger.inbox_age` grows.
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
@@ -629,6 +651,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         await settle({ kind: 'failed', reason: out.reason, detail: out.detail, charge: out.reason === 'invalid-reply' ? 'attempts' : works ? 'runFailures' : null }, out.tries);
         return;
       }
+      if (asked) return await asked.answer(out.result.summary, out.result.actions, first.tokens);
       await settle({ kind: 'reply', summary: out.result.summary, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> }, out.tries);
     } catch (e) {
       await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'error', inputs: { site: c.site, key: c.key, detail: (e as Error).message }, outcome: 'unchanged', correlationId: `wake:${c.key}` } as never).catch(() => {});
@@ -691,11 +714,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (!c) c = await waitCandidate(nowMs);
       // A J3 entry held back by its own interval or cap does not hold back J4.
       if (c?.site === 'wait' && (await gate(nowMs, 'wait'))) {
-        const later = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs));
+        const later = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs)) ?? (await auditCandidate(nowMs));
         if (later && !(await gate(nowMs, later.site))) c = later;
       }
       // J5 before J4: a question that is open now waits for it.
-      if (!c) c = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs));
+      if (!c) c = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs)) ?? (await auditCandidate(nowMs));
       if (!c) return;
       const why = await gate(nowMs, c.site);
       if (why) {
@@ -717,7 +740,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         }
         return;
       }
-      const profile = d.profile;
+      const profile = (c.site === 'audit' ? d.auditProfile : undefined) ?? d.profile;
       let budget: Budget | null = null;
       if (engine.capabilities.llm) {
         const r = await reserveBudget(profile, `judgment:${c.key}:${nowMs}`);
