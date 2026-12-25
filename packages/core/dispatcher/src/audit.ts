@@ -47,9 +47,12 @@ export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledg
   if (event === 'resolve' && finding.state !== 'resolved') return { ...finding, state: 'resolved' };
   return finding;
 }
+/** A round that sees a finding for the first time: only this round stores it and tells it. A later round changes nothing that anything reads. */
+const firstSeen = (f: AuditFinding): boolean => f.firstSeenAt === f.lastSeenAt;
+
 export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
   let written = 0;
-  for (const f of findings) if (f.taskId && f.state === 'open' && f.firstSeenAt === f.lastSeenAt) {
+  for (const f of findings) if (f.taskId && f.state === 'open' && firstSeen(f)) {
     try { await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: stepText('audit-finding', { note: f.severity, reason: f.kind, subject: f.subjectId }), ref: f }); }
     catch { continue; }
     written += 1;
@@ -61,7 +64,7 @@ export async function recordAuditFindings(findings: AuditFinding[], addThread: (
 export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Parameters<typeof recordAuditFindings>[1], options: AuditOptions & { persist?: (finding: AuditFinding) => Promise<void> }): Promise<AuditFinding[]> {
   const findings = detectAuditFindings(await load(), options);
   if (options.persist) {
-    for (const finding of findings) {
+    for (const finding of findings.filter(firstSeen)) {
       try { await options.persist(finding); } catch { /* persistence is best-effort; the thread path still reports the finding */ }
     }
   }

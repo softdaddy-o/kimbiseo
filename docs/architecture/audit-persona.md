@@ -11,7 +11,7 @@ The ledger collections are the source of truth. Findings are a derived audit rec
 | When | Who | Condition | Transition |
 |---|---|---|---|
 | Every 30-minute due slot | scheduler | `auditSchedule` slot is due | read ledger snapshot and run detector |
-| Detection | audit code | rule predicate is true | create or refresh deterministic finding |
+| Detection | audit code | rule predicate is true | create the deterministic finding; a round that sees a stored finding again stores nothing |
 | Finding with task target | audit code | target task exists | append system `kim chat` entry with finding evidence |
 | Human or coordinator response | coordinator/chair | ledger command acknowledges or resolves | finding lifecycle is updated by the ledger command |
 
