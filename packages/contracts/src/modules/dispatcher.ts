@@ -24,7 +24,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.22.0',
+  version: '1.23.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -154,6 +154,8 @@ export const dispatcherContract = defineContract({
         /** `taskId` is null for an unfinished chat assignment (S5): no task exists yet, and `assignmentId` names its intent row (1.1). */
         inconsistencies: z.array(z.object({ row: z.string(), taskId: z.string().nullable(), runId: z.string().nullable(), ageSec: z.number(), assignmentId: z.string().nullable().default(null) })).default([]),
         oldestInconsistencyAgeSec: z.number().nullable().default(null),
+        /** Set while the newest judgment run was refused because the program cannot keep a judgment inside its limits; null after a judgment that ended with an answer. The source of `dispatcher.judgment_refused`. */
+        judgmentRefused: z.object({ at: z.string(), detail: z.string() }).nullable().default(null),
       }),
     },
     /** The findings of the audit (the newest record of each), its last judgment and the instruction it works by. `enabled` is false where the server runs no background work. */

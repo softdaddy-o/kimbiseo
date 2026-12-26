@@ -136,7 +136,7 @@ export const providerCases: ConformanceCase<Provider>[] = [
   {
     name: 'classifyError: answers from the closed list, and `none` only for a clean run',
     async run(p) {
-      const list = ['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'none'];
+      const list = ['quota', 'rate', 'auth', 'api', 'tool', 'confinement', 'crash', 'none'];
       const ok = p.classifyError(p.parse('', '', 0), 0);
       assert.equal(ok.class, 'none');
       const bad = p.classifyError(p.parse('', 'boom', 3), 3);

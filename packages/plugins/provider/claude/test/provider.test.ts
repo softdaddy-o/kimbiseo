@@ -47,6 +47,16 @@ describe('provider-claude', () => {
     expect([c.file, c.args[0]]).toEqual(['node', 'fake.mjs']);
   });
 
+  it('a program that does not know --restricted fails a judgment with its own reason, never as a crash', () => {
+    const p = parseStream('', "error: unknown option '--restricted'\n(Did you mean --resume?)\n", 1);
+    expect(p.error?.message).toMatch(/^confinement-unavailable: .*--restricted/);
+    expect(classify(p, 1)).toEqual({ class: 'confinement' });
+    // Another unknown option is what it was.
+    expect(classify(parseStream('', "error: unknown option '--other'", 1), 1).class).toBe('crash');
+    // The words in an answer are no refusal.
+    expect(classify(parseStream(success, "unknown option '--restricted'", 0), 0).class).toBe('none');
+  });
+
   it('interprets the profile context as arguments', () => {
     const p = create({ id: 'x', options: {}, clock: systemClock, logger: nullLogger });
     const small = p.command({ ...spec, instructions: 'inherit', context: { tools: [], skills: 'none', mcp: 'none' } }).args;

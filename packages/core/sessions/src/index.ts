@@ -721,7 +721,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const reason = cls.class === 'none' ? 'crash' : cls.class;
       result = {
         reason,
-        retryable: reason !== 'auth' && reason !== 'tool',
+        retryable: reason !== 'auth' && reason !== 'tool' && reason !== 'confinement',
         detail: parsed.error?.message ?? (stderr.trim().split(/\r?\n/).pop() || `exit code ${exit.code}`),
       };
     } else if (hookBad) {

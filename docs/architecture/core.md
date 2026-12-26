@@ -286,7 +286,7 @@ interface Provider {
                   hooks: 'command' | 'http' | 'none'; enforces: Enforces; windows: string[] };   // same values as the manifest (4.12)
   command(spec: RunSpec): { file: string; args: string[]; env: Record<string,string>; stdin?: string };
   parse(stdout: string, stderr: string, exitCode: number): ParsedRun;     // result, session id, usage
-  classifyError(p: ParsedRun): { class: 'quota'|'rate'|'auth'|'api'|'tool'|'crash'|'none'; retryAfterSec?: number; resetAt?: string };
+  classifyError(p: ParsedRun): { class: 'quota'|'rate'|'auth'|'api'|'tool'|'confinement'|'crash'|'none'; retryAfterSec?: number; resetAt?: string };
 }
 interface RunSpec { prompt: string; systemPromptFile?: string; schema?: JsonSchema; cwd: string; model: string; effort?: string;
   tools?: string[]; resumeSessionId?: string; profile: string; guards: Guards; timeoutSec: number; runId: string;
@@ -623,6 +623,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 |---|---|---|---|---|---|---|
 | `dispatcher.cycle_p95` | dispatcher | p95 of round `durationMs` (1 hour) | > 2 s (target) | > 5 s | slow round events | M4 |
 | `dispatcher.queue_age` | dispatcher | age of the oldest `ready` task the dispatcher serves (every effective assignee autonomous, `ledger.readyQueue`), counted from the time it became ready | > 30 min | > 2 h | task ids | M4 |
+| `dispatcher.judgment_refused` | dispatcher | whether the newest judgment run was refused because the program cannot keep it inside its limits (0 = no, 1 = yes; back to 0 when a judgment ends with an answer) | none | ≥ 1 | the reason and since when | M4 |
 | `resources.lease_overrun` | resources | number of leases past their end (granted and not swept, or expired with the reclaim not confirmed), as `resources.healthSignals` counts them | ≥ 1 | the module's `critical` (oldest past ten graces) | lease ids | M7 |
 | `resources.lease_unstarted` | resources | number of grants about to be revoked as `not-started` (past the warning, before the start limit) | ≥ 1 | — | resource ids | M7 |
 | `resources.lease_leftover` | resources | number of released leases that left a process running | ≥ 1 | — | resource ids | M7 |

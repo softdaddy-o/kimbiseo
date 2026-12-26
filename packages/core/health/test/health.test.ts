@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'ledger.milestone_idle', 'ledger.inbox_age', 'ledger.held_back_questions', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'dispatcher.judgment_refused', 'ledger.milestone_idle', 'ledger.inbox_age', 'ledger.held_back_questions', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'server.web_strings_missing', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -71,6 +71,14 @@ describe('signals (a row per threshold)', () => {
     expect(s.reasons[0]).toMatchObject({ taskId: 't9' });
     expect(level(base({ unplaced: [] }), 'dispatcher.unplaced').level).toBe('green');
     expect(level(base(), 'dispatcher.unplaced').level).toBe('unknown');
+  });
+
+  it('dispatcher.judgment_refused: a judgment that could not start inside its limits is red at once, with the reason; none is green; unread is unknown', () => {
+    const s = level(base({ judgment: { refused: { at: '2030-01-01T00:00:00.000Z', detail: 'confinement-unavailable: too old' } } }), 'dispatcher.judgment_refused');
+    expect(s.level).toBe('red');
+    expect(s.reasons[0]?.note).toContain('confinement-unavailable: too old');
+    expect(level(base({ judgment: { refused: null } }), 'dispatcher.judgment_refused').level).toBe('green');
+    expect(level(base({ judgment: null }), 'dispatcher.judgment_refused').level).toBe('unknown');
   });
 
   it.each([[5, 'green'], [16, 'yellow'], [59, 'yellow'], [61, 'red']])('ledger.inbox_age: the oldest new entry %i minutes old is %s; an empty inbox is green and an unread one is unknown', (min, want) => {

@@ -72,8 +72,8 @@ interface Deps {
   profile: ProfileBody | undefined;
   /** The operational audit: asked last of all, when it says that a judgment is due. */
   audit?: Audit;
-  /** The profile of the audit runs. Default: `profile`. */
-  auditProfile?: ProfileBody | undefined;
+  /** The sites that have a profile of their own. Default: `profile`. */
+  siteProfiles?: Partial<Record<JudgmentSiteName, ProfileBody | undefined>>;
   providers: () => ProviderCatalogEntry[];
   pickProvider: (profile: ProfileBody) => { fit: ProviderCatalogEntry[] };
   trace: (t: Omit<TraceInput, 'component' | 'actor'>) => Promise<unknown>;
@@ -116,6 +116,8 @@ export interface JudgmentBatch {
   idle(): Promise<void>;
   /** The read position in the thread log. */
   position(): Promise<number>;
+  /** The newest run that the program refused to start inside the limits of a judgment; null when a run ended with a result since. */
+  refused(): { at: string; detail: string } | null;
 }
 
 export function createJudgmentBatch(d: Deps): JudgmentBatch {
@@ -135,6 +137,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const runs = new Map<string, number[]>();
   /** When a judgment run (for any entry) last ended with a result: the proof that the provider works. A run that fails counts against its entry only if this is newer than the entry's previous try. */
   let lastRunOkMs = 0;
+  /** The newest run that the program refused to start inside the limits of a judgment (outcome `refused` of the log), until a run ends with a result. */
+  let refused: { at: string; detail: string } | null = null;
   /** When a capped entry (see `isCapped`) was last asked: one probe per backoffMaxSec in all. */
   let lastProbeMs = 0;
   /** Per wake key: the tries in which a provider run was really started (they cost tokens; an engine that fails before that costs nothing). */
@@ -175,7 +179,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
       } else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
       else if (r.outcome === 'probe') lastProbeMs = Math.max(lastProbeMs, t);
-      else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
+      else if (r.outcome === 'runok') {
+        lastRunOkMs = Math.max(lastRunOkMs, t);
+        refused = null;
+      } else if (r.outcome === 'refused') refused = { at: r.at as string, detail: key ?? '' };
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
         heavy.delete(key);
@@ -518,7 +525,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
 
-  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; tokens: AuditRound['tokens']; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; refused: string | null; tokens: AuditRound['tokens']; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
     return async (spec: RunSpec) => {
       const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
       let budget = first.budget;
@@ -574,6 +581,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       }
       if (run.usage) first.tokens = { input: (first.tokens?.input ?? 0) + run.usage.input, cachedInput: (first.tokens?.cachedInput ?? 0) + run.usage.cachedInput, output: (first.tokens?.output ?? 0) + run.usage.output };
       const result = run.result as { text?: string; summary?: string; reason?: string; detail?: string } | null;
+      if (result?.reason === 'confinement') first.refused = result.detail ?? '';
       if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: stepText('judgment-not-ended', { subject: run.status, reason: result?.reason || undefined }) };
       first.ranOk = true;
       return { ok: true, output: result.text && result.text.trim() !== '' ? result.text : (result.summary ?? '') };
@@ -596,6 +604,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const first = {
       budget,
       ranOk: false,
+      refused: null as string | null,
       tokens: null as AuditRound['tokens'],
       started: async () => {
         await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'heavy', detail: c.key }));
@@ -646,7 +655,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       );
       if (first.ranOk) {
         lastRunOkMs = clock.now().getTime();
+        refused = null;
         await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'runok', detail: c.key }));
+      }
+      if (first.refused !== null) {
+        refused = { at: iso(clock.now()), detail: first.refused };
+        await storage.transaction((tx) => tx.append('judgment_log', { at: refused!.at, site: c.site, outcome: 'refused', detail: refused!.detail }));
       }
       if (!out.ok && asked) {
         asked.failed(`${out.reason}: ${out.detail}`);
@@ -657,7 +671,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         // The code default of the site: nothing changes. The entry stays `new` and `ledger.inbox_age` grows.
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
         // A try counts only when the answer could not be used. A run that failed counts only when the provider has worked since the previous try on the entry (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
-        const works = out.reason === 'run-failed' && out.detail.startsWith(JUDGMENT_RUN_PREFIX) && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry;
+        // A program that refused the limits read nothing, so the entry has no part in it.
+        const works = first.refused === null && out.reason === 'run-failed' && out.detail.startsWith(JUDGMENT_RUN_PREFIX) && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry;
         await settle({ kind: 'failed', reason: out.reason, detail: out.detail, charge: out.reason === 'invalid-reply' ? 'attempts' : works ? 'runFailures' : null }, out.tries);
         return;
       }
@@ -750,7 +765,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         }
         return;
       }
-      const profile = (c.site === 'audit' ? d.auditProfile : undefined) ?? d.profile;
+      const profile = d.siteProfiles?.[c.site] ?? d.profile;
       let budget: Budget | null = null;
       if (engine.capabilities.llm) {
         const r = await reserveBudget(profile, `judgment:${c.key}:${nowMs}`);
@@ -776,6 +791,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   return {
     tick,
+    refused: () => refused,
     idle: async () => {
       while (inflight) await inflight;
     },

@@ -124,7 +124,7 @@ export type RunLanding = z.infer<typeof RunLanding>;
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.9.0',
+  version: '1.10.0',
   commands: {
     reserveRun: {
       req: z.object({

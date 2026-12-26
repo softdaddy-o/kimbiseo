@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { client, healthContract } from '@kimbiseo/contracts';
 import { startServer } from '@kimbiseo/server';
 import type { RunningServer } from '@kimbiseo/server';
-import { connect, makeHome } from './helpers.js';
+import { connect, makeHome, waitFor } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
@@ -17,6 +17,37 @@ afterEach(async () => {
 const logText = (home: string): string => (existsSync(join(home, 'logs', 'kim.log')) ? readFileSync(join(home, 'logs', 'kim.log'), 'utf8') : '');
 
 describe('health in the server', { timeout: 120_000 }, () => {
+  it('a Claude program that does not know --restricted: the judgment does not run, the entry stays new, and health names the reason', async () => {
+    const home = makeHome();
+    homes.push(home);
+    // Stands for an older program: it refuses the unknown option before anything else, and notes every time it went on.
+    const cli = join(home.home, 'old-cli.mjs');
+    const ran = join(home.home, 'ran.txt');
+    writeFileSync(cli, `import { appendFileSync } from 'node:fs';\nif (process.argv.includes('--restricted')) { console.error("error: unknown option '--restricted'"); process.exit(1); }\nappendFileSync(${JSON.stringify(ran)}, 'ran');\n`);
+    const file = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(file, 'utf8')) as { plugins: Array<{ id: string; options?: Record<string, unknown> }> };
+    plugins.plugins.find((p) => p.id === 'fake-llm')!.options = { executable: process.execPath, prefixArgs: [cli] };
+    writeFileSync(file, JSON.stringify({ ...plugins, plugins: [...plugins.plugins, { id: 'judge', slot: 'judgment', package: '@kimbiseo/judgment-llm' }] }));
+    writeFileSync(join(home.home, 'config', 'profiles', 'judgment.json'), JSON.stringify({ model: 'test-model', role: 'judgment', instructions: 'none', timeoutSec: 60, prefer: ['fake-llm'], estimateTokens: 100, context: { tools: [], skills: 'none', mcp: 'none' } }));
+    const s = await startServer({ home: home.home, env: home.env, idleTickMs: 200, minRoundGapMs: 20, healthIntervalMs: 3_600_000, backup: { everyMs: 0 } });
+    servers.push(s);
+    const c = await connect(home.home);
+    try {
+      const h = client(healthContract, c.remote);
+      expect((await h.signal({ id: 'dispatcher.judgment_refused' }))?.level).toBe('green');
+      await c.ledger.addInbox({ commandId: 'i1', by: 'user', text: 'do X' });
+      const red = await waitFor('the signal', async () => {
+        const x = await h.signal({ id: 'dispatcher.judgment_refused' });
+        return x?.level === 'red' ? x : null;
+      });
+      expect(red.reasons[0]?.note).toContain('confinement-unavailable: this Claude program does not know --restricted');
+      expect((await c.ledger.inbox({ status: 'new' })).length).toBe(1);
+      expect(existsSync(ran)).toBe(false);
+    } finally {
+      await c.remote.close();
+    }
+  });
+
   it('serves the report and one signal over the socket; thresholds come from health.json; a level change is logged', async () => {
     const home = makeHome();
     homes.push(home);
@@ -29,7 +60,7 @@ describe('health in the server', { timeout: 120_000 }, () => {
       const h = client(healthContract, c.remote);
       const r = await h.report({});
       const ids = Object.values(r.modules).flatMap((m) => m.signals.map((x) => x.id));
-      expect(ids).toHaveLength(34);
+      expect(ids).toHaveLength(35);
       expect(r.modules.dispatcher?.signals.find((x) => x.id === 'saga.inconsistency_age')?.level).toBe('green');
       expect(r.modules.ledger?.signals.find((x) => x.id === 'ledger.inbox_age')?.level).toBe('green');
       expect(r.modules.server?.signals.find((x) => x.id === 'server.backup_freshness')?.level).toBe('unknown'); // backups are off in this test

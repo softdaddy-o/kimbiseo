@@ -127,7 +127,8 @@ export interface ParsedRun {
   error?: { message: string; status?: number };
 }
 
-export type ErrorClass = 'quota' | 'rate' | 'auth' | 'api' | 'tool' | 'crash' | 'none';
+/** `confinement`: the program does not know the limits a judgment run is started with, so it refused to start: nothing ran and nothing was read. */
+export type ErrorClass = 'quota' | 'rate' | 'auth' | 'api' | 'tool' | 'confinement' | 'crash' | 'none';
 
 export interface Provider {
   /** Opaque plugin id chosen in the plugin list. Core code never branches on it. */
@@ -253,7 +254,7 @@ export const RunResultSchema = z.object({
 export { RunConflictResultSchema };
 
 export const RunFailSchema = z.object({
-  reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'policy', 'other']),
+  reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'confinement', 'crash', 'timeout', 'policy', 'other']),
   retryable: z.boolean(),
   detail: z.string(),
 });

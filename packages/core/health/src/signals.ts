@@ -16,6 +16,8 @@ export interface HealthInputs {
   readyTasks?: Array<{ taskId: string; since: string }> | null;
   /** Ready tasks the dispatcher cannot place (no workspace maps their project): each is a problem at once, not when the queue is old. `null`: not read. */
   unplaced?: Array<{ taskId: string; project: string | null; why: string }> | null;
+  /** The newest judgment run that was refused because the program cannot keep it inside its limits (`dispatcher.status`), `refused` null when there is none; `null`: not read. */
+  judgment?: { refused: { at: string; detail: string } | null } | null;
   /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
   inbox?: Array<{ entryId: string; since: string }> | null;
   /** The questions that are with a coordinator, not with the owner (question-brief.md): `toRead` ones wait for a reading, the others for the coordinator. `null`: not read. */
@@ -182,6 +184,23 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => {
       if (!i.unplaced) return NOT_MEASURED('the dispatcher queue was not read');
       return { value: i.unplaced.length, reasons: top(i.unplaced).map((t) => ({ taskId: t.taskId, note: t.why })) };
+    },
+  },
+  {
+    id: 'dispatcher.judgment_refused',
+    module: 'dispatcher',
+    unit: 'problems',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    // Red at once: while it lasts nothing new is read, sorted or asked, and only a person can update the program.
+    defaults: { yellow: 1, red: 1 },
+    stage: 'M4',
+    measure: (i) => {
+      if (i.judgment === undefined) return UNAVAILABLE('the judgment runs are not read in this build');
+      if (!i.judgment) return NOT_MEASURED('the dispatcher status was not read');
+      const r = i.judgment.refused;
+      return r ? { value: 1, reasons: [{ note: `no judgment can run (last refused at ${r.at}): ${r.detail}` }] } : { value: 0, reasons: [] };
     },
   },
   {

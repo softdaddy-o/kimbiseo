@@ -544,6 +544,29 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(1);
   });
 
+  it('a program that refuses the limits of a judgment: the refusal is in the status, also after a restart, no attempt is used, and it goes when a run ends with a result', async () => {
+    let old = true;
+    const view = (status: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status !== 'ended' ? null : old ? 'fail' : 'result', result: status !== 'ended' ? null : old ? { reason: 'confinement', retryable: false, detail: 'confinement-unavailable: too old' } : { summary: 'x', text: JSON.stringify({ summary: 'd', actions: [{ op: 'drop', inboxId: 'id-0001', reason: 'noise' }] }), artifact: null, ack: 'auto' } }) as unknown as RunView;
+    const sessions = { reserveRun: async () => ({ run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
+    const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxAttempts: 1, maxRunFailures: 1 });
+    expect((await w.d.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
+    for (let n = 0; n < 6; n++) {
+      await w.round();
+      w.advance(31 * 60 * 1000);
+    }
+    expect((await w.d.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
+    const again = await w.make();
+    await w.round(again);
+    expect((await again.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
+    old = false;
+    w.advance(31 * 60 * 1000);
+    await w.round(again);
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(1);
+    expect((await again.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
+  });
+
   it('RV1 inbox: an outage of 2 hours in which started runs fail uses no attempt; after it ends the entry is judged', async () => {
     const reserved: string[] = [];
     const state = { outage: true };
