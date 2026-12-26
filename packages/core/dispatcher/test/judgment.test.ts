@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CheckKind, ExceptionKind, Spec, judgmentSiteOps } from '@kimbiseo/contracts';
+import { ArtifactKindOfSpec, CheckKind, ExceptionAction, ExceptionKind, Spec, judgmentSiteOps, specGate } from '@kimbiseo/contracts';
 import type { JudgmentInput, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 import { DEFAULT_RECENT_COUNT, MILESTONES_TOTAL, estimateTokens, finalizeRunSpec, recentCountOf, recentFor, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
@@ -500,9 +500,14 @@ describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
     const sitePrompt = resolvePersona('spec').sitePrompt;
     const form = JSON.parse(/\{"goal"[\s\S]*?<number>\}\}/.exec(sitePrompt)![0].replaceAll('<number>', '5').replace('result|report|change', 'result').replaceAll('"<id>"', '"a"')) as unknown;
     expect(Spec.safeParse(form).error?.issues ?? []).toEqual([]);
-    const said = (name: string): string[] => [...new RegExp(`\`${name}\`: ([^\\n]*)`).exec(sitePrompt)![1]!.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!);
-    expect(said('when.kind').filter((k) => k !== 'action').slice(0, ExceptionKind.options.length).sort()).toEqual([...ExceptionKind.options].sort());
-    for (const k of ['review', 'user-ack', 'command', 'file']) expect(CheckKind.options).toContain(k);
+    expect(sitePrompt).toContain('replaces the present one as a whole. So copy everything');
+    expect(specGate(form as Spec, 'milestone').missing).toEqual([]);
+    const words = (from: string, to: string): string[] => [...sitePrompt.slice(sitePrompt.indexOf(from) + from.length, sitePrompt.indexOf(to, sitePrompt.indexOf(from))).matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!);
+    expect(words('- `when.kind`:', '`action`:').sort()).toEqual([...ExceptionKind.options].sort());
+    expect(words('`action`:', '\n').sort()).toEqual([...ExceptionAction.options].sort());
+    expect(CheckKind.options).toEqual(expect.arrayContaining(words('- `check.kind`:', 'Use `command`').filter((w) => !['cmd', 'path', 'exists'].includes(w))));
+    expect(words('- `check.kind`:', 'Use `command`')).toEqual(expect.arrayContaining(['review', 'user-ack', 'command', 'file']));
+    expect(sitePrompt).toContain('"artifactKind": "' + ArtifactKindOfSpec.options.join('|') + '"');
   });
 
   it('the larger J1 prompt still fits the start budget with the biggest batch', () => {

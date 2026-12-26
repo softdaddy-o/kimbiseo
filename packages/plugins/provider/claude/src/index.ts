@@ -149,7 +149,7 @@ export function buildArgs(spec: RunSpec, guardHookCommand?: string): string[] {
 
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model, '--no-session-persistence'];
   if (c.bare) args.push('--bare');
-  // A judgment reads words written by others. Its file tools see only its own (empty) folder, and the settings and instructions of the user are not loaded: they could open more, and
+  // A judgment reads words written by others. Its file tools see only the folder it starts in, and the settings and instructions of the user are not loaded: they could open more, and
   // `instructions: none` means none. Measured: without this flag it could read any file of this machine (#2168).
   if (spec.role === 'judgment') args.push('--restricted');
   // Tools: an allow list from the guards wins over the profile list; with neither, the provider default applies.

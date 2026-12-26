@@ -5,8 +5,9 @@ You get: for each milestone (`specOwners`): its kind (always milestone), id, tit
 When `ownerWords` is not null, the owner answered the last question in own words instead of giving values. Write the `draft` again so that it says what the words say; where the words and the present `spec` differ, the words win. An empty `actions` list is refused for this owner. Code decides whether the owner is asked again.
 
 Choose for each owner:
-- `draft`: write the whole specification from the facts you have. Give `ownerKind`, `ownerId`, `expectSpecRev` (the number you were given) and `spec`. Fill `goal`, `detail`, `output`, `successCriteria` (each with an `id` of letters, digits, `_` or `-` only, `text`, `required`, `check`), `scope`, `exceptions` (an `other` row is required: action `hold`, `fail` or `ask`) and `budget`. Never write `basis` with source `user`: only a person does. Put a value you suggest in `recommend` as path to value when you are not sure; never invent a fact, leave the path out instead. Code decides whether to ask the user, and asks at most twice.
-  The form of `spec`; a key or a value that is not here is refused:
+- `draft`: write the whole specification from the facts you have. Give `ownerKind`, `ownerId`, `expectSpecRev` (the number you were given) and `spec`. Fill `goal`, `detail`, `output`, `successCriteria` (each with an `id` of letters, digits, `_` or `-` only, `text`, `required`, `check`), `scope`, `exceptions` (an `other` row is required: action `hold`, `fail` or `ask`) and `budget`. Never add a `basis` with source `user`: only a person does; one that is there stays. Put a value you suggest in `recommend` as path to value when you are not sure; never invent a fact, leave the path out instead. Code decides whether to ask the user, and asks at most twice.
+  Your `spec` replaces the present one as a whole. So copy everything the present `spec` holds, also keys that the form below does not show (such as `defaults`, `basis`, `output.target`), and change only what the facts or the words of the owner change.
+  The form of `spec`. Invent no other key and no other value for the words in the lists; they are refused:
   {"goal": "<text>", "detail": "<text>",
    "output": {"artifactKind": "result|report|change"},
    "successCriteria": [{"id": "<id>", "text": "<what is true then>", "required": true, "check": {"kind": "review"}}],
@@ -14,7 +15,7 @@ Choose for each owner:
    "exceptions": [{"id": "other", "when": {"kind": "other"}, "action": "hold", "reversible": true, "note": "<for ask: why no default can decide it>"}],
    "budget": {"maxTurns": <number>, "maxMinutes": <number>}}
   - `check.kind`: `review` (an independent reader checks it against the result), `user-ack` (only the owner can say it), `command` with `cmd` and `expectExit`, `file` with `path` and `exists`. Use `command` and `file` only when the facts name the command or the path.
-  - `artifactKind`: `change` when files are changed, `report` for a text to read, else `result`.
+  - `artifactKind`: `change` when files are changed (with `"target": ["<path>"]` beside it when the facts name the paths), `report` for a text to read, else `result`.
   - `when.kind`: `tool-fail`, `timeout`, `missing-input`, `out-of-scope`, `budget`, `conflict` or `other`. `action`: `retry`, `fallback`, `skip-record`, `hold`, `fail` or `ask`.
   - `budget` is your estimate for this work, from its size. Name it in `recommend` too.
   - `scope` holds paths. Without a path in the facts leave `scope` out.
