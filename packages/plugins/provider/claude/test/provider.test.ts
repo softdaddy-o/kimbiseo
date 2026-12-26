@@ -54,6 +54,9 @@ describe('provider-claude', () => {
     expect(small).not.toContain('--setting-sources');
     // Measured: user settings only drops the project instructions.
     expect(p.command({ ...spec, instructions: 'none' }).args).toEqual(expect.arrayContaining(['--setting-sources', 'user']));
+    // A judgment reads what others wrote: its file tools stay in its own folder. A worker is not restricted.
+    expect(p.command({ ...spec, instructions: 'none', role: 'judgment' }).args).toContain('--restricted');
+    expect(small).not.toContain('--restricted');
     // No context: the provider default tools, nothing removed.
     expect(p.command(spec).args).not.toContain('--tools');
     const ruled = p.command({ ...spec, guards: { hooks: [], allowTools: ['Read', 'Edit', 'Bash', 'Bash(git add:*)', 'Bash(git commit:*)'], denyCommands: [], allowModels: [] } }).args;

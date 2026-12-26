@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judgmentSiteOps } from '@kimbiseo/contracts';
+import { CheckKind, ExceptionKind, Spec, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { JudgmentInput, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 import { DEFAULT_RECENT_COUNT, MILESTONES_TOTAL, estimateTokens, finalizeRunSpec, recentCountOf, recentFor, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
@@ -496,6 +496,13 @@ describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
     expect(prompt).toContain('scope.forbid');
     expect(estimateTokens(prompt)).toBeLessThanOrEqual(profile.startBudget!);
     expect(resolvePersona('spec').allowedOps).toEqual(['draft', 'propose-split']);
+    // The prompt shows the whole form of a draft, so the run has nothing to look up; the form is the one the ledger reads.
+    const sitePrompt = resolvePersona('spec').sitePrompt;
+    const form = JSON.parse(/\{"goal"[\s\S]*?<number>\}\}/.exec(sitePrompt)![0].replaceAll('<number>', '5').replace('result|report|change', 'result').replaceAll('"<id>"', '"a"')) as unknown;
+    expect(Spec.safeParse(form).error?.issues ?? []).toEqual([]);
+    const said = (name: string): string[] => [...new RegExp(`\`${name}\`: ([^\\n]*)`).exec(sitePrompt)![1]!.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!);
+    expect(said('when.kind').filter((k) => k !== 'action').slice(0, ExceptionKind.options.length).sort()).toEqual([...ExceptionKind.options].sort());
+    for (const k of ['review', 'user-ack', 'command', 'file']) expect(CheckKind.options).toContain(k);
   });
 
   it('the larger J1 prompt still fits the start budget with the biggest batch', () => {

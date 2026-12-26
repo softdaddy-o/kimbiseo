@@ -89,8 +89,8 @@ describe('kim task wait and kim wake', () => {
     const done = await kim(h, ['handback', id, '--wait-for', '2030-01-31T09:00']);
     expect(done.code, done.stderr).toBe(0);
   });
-  it('the line about what an audit did not read names the kinds', () => {
-    expect(leftOutLine(['task:1', 'task:2', 'project:p'])).toContain('NOT looked at in that judgment, because the facts were too many: 2 tasks, 1 project.');
+  it('the line about what an audit did not read names them', () => {
+    expect(leftOutLine(['task:1', 'task:2', 'project:p'])).toContain('NOT looked at in that judgment, because the facts were too many: 2 tasks (#1, #2), 1 project (p).');
   });
 });
 

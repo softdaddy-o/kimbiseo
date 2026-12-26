@@ -16,9 +16,12 @@ const RANK = { critical: 0, warning: 1, info: 2 } as const;
 
 /** Says what the last judgment did not read, so that no finding on it is not taken for a good word. */
 export function leftOutLine(keys: readonly string[]): string {
-  const n = new Map<string, number>();
-  for (const k of keys) n.set(k.split(':')[0]!, (n.get(k.split(':')[0]!) ?? 0) + 1);
-  return `NOT looked at in that judgment, because the facts were too many: ${[...n].map(([kind, c]) => `${c} ${kind}${c === 1 ? '' : 's'}`).join(', ')}. No finding on them does not mean that they are fine; the next judgment reads them first (--json names them)`;
+  const by = new Map<string, string[]>();
+  for (const k of keys) {
+    const [kind, id] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
+    by.set(kind, [...(by.get(kind) ?? []), kind === 'task' ? formatTaskId(id) : id]);
+  }
+  return `NOT looked at in that judgment, because the facts were too many: ${[...by].map(([kind, ids]) => `${ids.length} ${kind}${ids.length === 1 ? '' : 's'} (${ids.join(', ')})`).join(', ')}. No finding on them does not mean that they are fine; the next judgment reads them first`;
 }
 
 /** `kim audit`: what the audit found, the text it works by, and a judgment on request (docs/architecture/audit-persona.md). */

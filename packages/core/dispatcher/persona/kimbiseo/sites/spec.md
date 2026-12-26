@@ -6,6 +6,18 @@ When `ownerWords` is not null, the owner answered the last question in own words
 
 Choose for each owner:
 - `draft`: write the whole specification from the facts you have. Give `ownerKind`, `ownerId`, `expectSpecRev` (the number you were given) and `spec`. Fill `goal`, `detail`, `output`, `successCriteria` (each with an `id` of letters, digits, `_` or `-` only, `text`, `required`, `check`), `scope`, `exceptions` (an `other` row is required: action `hold`, `fail` or `ask`) and `budget`. Never write `basis` with source `user`: only a person does. Put a value you suggest in `recommend` as path to value when you are not sure; never invent a fact, leave the path out instead. Code decides whether to ask the user, and asks at most twice.
+  The form of `spec`; a key or a value that is not here is refused:
+  {"goal": "<text>", "detail": "<text>",
+   "output": {"artifactKind": "result|report|change"},
+   "successCriteria": [{"id": "<id>", "text": "<what is true then>", "required": true, "check": {"kind": "review"}}],
+   "scope": {"allow": ["<path>"], "forbid": ["<path>"]},
+   "exceptions": [{"id": "other", "when": {"kind": "other"}, "action": "hold", "reversible": true, "note": "<for ask: why no default can decide it>"}],
+   "budget": {"maxTurns": <number>, "maxMinutes": <number>}}
+  - `check.kind`: `review` (an independent reader checks it against the result), `user-ack` (only the owner can say it), `command` with `cmd` and `expectExit`, `file` with `path` and `exists`. Use `command` and `file` only when the facts name the command or the path.
+  - `artifactKind`: `change` when files are changed, `report` for a text to read, else `result`.
+  - `when.kind`: `tool-fail`, `timeout`, `missing-input`, `out-of-scope`, `budget`, `conflict` or `other`. `action`: `retry`, `fallback`, `skip-record`, `hold`, `fail` or `ask`.
+  - `budget` is your estimate for this work, from its size. Name it in `recommend` too.
+  - `scope` holds paths. Without a path in the facts leave `scope` out.
 - `propose-split`: only for an owner marked `splitRequested`. Give `ownerKind`, `ownerId`, `reason` and `parts` (2 to 8 items, each with `title` and `goal`). A person decides.
 
 An empty `actions` list is valid when you cannot add anything.

@@ -34,7 +34,7 @@ One judgment reads at most 64,000 bytes of facts with the open findings on them 
 | a judgment fails | dispatcher | no answer, or one that is refused twice | nothing is stored; at most two runs in one span of 6 hours (or for one request), each with one more try when its answer is refused, then the next span. `kim audit list` shows the failure and the trace keeps it |
 | `audit.md` is gone or has no heading any more | dispatcher | it held checks at the last look | the first look leaves the round out (an editor may be saving); at the second one the built-in checks apply |
 
-The run is one of the judgment batch: it comes after every other site, uses its daily cap and minimum gap, and while it runs (about a minute) an inbox entry waits. Its profile is `audit` (a small model), else `judgment`. It is started without tools, skills or MCP servers, because it reads words written by others. How far that holds depends on the provider: Claude gets no tool at all; Codex cannot be started without its shell and runs in a read-only sandbox instead, so there it can read files but change nothing.
+The run is one of the judgment batch: it comes after every other site, uses its daily cap and minimum gap, and while it runs (about a minute) an inbox entry waits. Its profile is `audit` (a small model), else `judgment`. It is started without tools, skills or MCP servers, because it reads words written by others. How far that holds depends on the provider: Claude gets no tool at all and is started with `--restricted` (as every judgment run), so the settings and instructions of the user are not loaded either; Codex cannot be started without its shell and runs in a read-only sandbox instead, so there it can read files but change nothing.
 
 ## Finding
 
