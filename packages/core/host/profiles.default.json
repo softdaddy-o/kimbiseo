@@ -46,7 +46,7 @@
       "estimateTokens": 62000,
       "instructions": "none",
       "context": { "tools": [], "skills": "none", "mcp": "none" },
-      "startBudget": 60000
+      "startBudget": 80000
     }
   }
 }

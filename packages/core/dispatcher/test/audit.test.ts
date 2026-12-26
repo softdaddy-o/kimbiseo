@@ -279,6 +279,19 @@ describe('the rounds of the audit', () => {
     expect(auditBrief(f as never, open, ['task:7'], 10_000)).toMatchObject({ openFindings: [{ subject: { id: 'p/M1' } }], leftOut: [] });
   });
 
+  it('every row has its turn, also when the facts are many times the cap', () => {
+    const f = factsOf({ tasks: Array.from({ length: 30 }, (_, i) => task({ id: i + 1 })) });
+    const max = 5 * Buffer.byteLength(JSON.stringify([f.context.tasks[29], []])) + 5;
+    const seen = new Set<string>();
+    let before: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const b = auditBrief(f as never, [], before, max);
+      for (const t of b.facts.tasks as Array<{ id: string }>) seen.add(t.id);
+      before = b.leftOut;
+    }
+    expect(seen.size).toBe(30);
+  });
+
   it('a request is judged at once, one time; two runs that failed end the tries of a span or a request', async () => {
     const { w, audit, judge } = world();
     await audit.collect();

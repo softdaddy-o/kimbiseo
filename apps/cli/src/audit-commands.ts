@@ -45,7 +45,8 @@ export function registerAuditCommands(program: Command, d: AuditCommandDeps): vo
           if (rows.length === 0) io.out('no open findings');
           const r = a.lastRound;
           io.out(r ? `last judgment ${r.at}: ${r.reported} reported, ${r.opened} new, ${r.resolved} resolved${r.tokens ? `; tokens ${r.tokens.input} in (${r.tokens.cachedInput} cached), ${r.tokens.output} out` : ''}` : 'no judgment yet');
-          if (r && r.leftOut.length > 0) io.out(leftOutLine(r.leftOut));
+          const leftOut = r?.leftOut ?? []; // a server from before the cap does not send it
+          if (leftOut.length > 0) io.out(leftOutLine(leftOut));
           if (a.lastFailure) io.out(`a later judgment failed ${a.lastFailure.at}: ${a.lastFailure.why.slice(0, 300)}`);
         });
       }, { ...(o.json ? { json: true } : {}) }),

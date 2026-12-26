@@ -65,15 +65,29 @@ describe('kim task wait and kim wake', () => {
     expect((await kim(h, ['wake', 'no-such-task', '--in', '1h'])).code).toBe(2);
     expect((await kim(h, ['handback', id, '--for', 'owner'])).stderr).toMatch(/--for is owner or task, and goes with --wait-for/);
     expect((await kim(h, ['handback', id, '--wait-for', '1d', '--note', 'n'])).stderr).toMatch(/refused: wake-for-required \(say who the note is for/);
-    // the refusal prints the whole command, and that command works as it stands
+    // the refusal prints the whole command; --to does not go with --wait-for, so it is not repeated
     const refused = await kim(h, ['handback', id, '--wait-for', '1d', '--to', 'inherit', '--note', "it's $5"]);
-    expect(refused.stderr).toContain(`type instead: kim handback ${id} --wait-for '1d' --to 'inherit' --note 'it'\\''s $5' --for owner\n`);
+    expect(refused.stderr).toContain(`type instead: kim handback ${id} --wait-for '1d' --note 'it'\\''s $5' --for owner\n`);
     expect(JSON.parse((await kim(h, ['handback', id, '--wait-for', '1d', '--note', 'n', '--json'])).stdout).typeInstead).toEqual([`kim handback ${id} --wait-for '1d' --note 'n' --for owner`, `kim handback ${id} --wait-for '1d' --note 'n' --for task`]);
     const line = (await kim(h, ['wake', id, '--in', '1h', '--note', 'look again'])).stderr.split('\n').find((l) => l.endsWith('--for task'))!.trim();
+    expect(JSON.parse((await kim(h, ['task', 'wait', id, '--in', '1h', '--note', 'n', '--json'])).stdout)).toMatchObject({ ok: false, reason: 'wake-for-required', typeInstead: [expect.stringContaining('--for owner'), expect.stringContaining('--for task')] });
     expect(line).toBe(`kim task wait ${id} --in '1h' --note 'look again' --for task`);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
     expect((await kim(h, ['task', 'wait', id, '--in', '1h', '--note', 'look again', '--for', 'task'])).code).toBe(0);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('waiting');
+  });
+  it('a session that may not name the owner gets the sentence for the coordinator with the time, and a wait without a note that works', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'x');
+    expect((await kim(h, ['task', 'executor', id, 'external'])).code).toBe(0);
+    h.env.KIM_SESSION_ID = '5a3f2c1e-7b7d-4a86-9f10-2f6b6c1d0e11';
+    const claimed = await kim(h, ['claim', id]);
+    expect(claimed.code, claimed.stderr).toBe(0);
+    const r = JSON.parse((await kim(h, ['handback', id, '--wait-for', '2030-01-31T09:00', '--note', 'submit the change', '--for', 'owner', '--json'])).stdout) as { reason: string; typeInstead: string[] };
+    expect(r).toMatchObject({ reason: 'wake-not-owner', typeInstead: [`kim chat --task ${id} 'For the owner, at 2030-01-31 09:00: submit the change'`, `kim handback ${id} --wait-for '2030-01-31T09:00'`] });
+    const done = await kim(h, ['handback', id, '--wait-for', '2030-01-31T09:00']);
+    expect(done.code, done.stderr).toBe(0);
   });
   it('the line about what an audit did not read names the kinds', () => {
     expect(leftOutLine(['task:1', 'task:2', 'project:p'])).toContain('NOT looked at in that judgment, because the facts were too many: 2 tasks, 1 project.');

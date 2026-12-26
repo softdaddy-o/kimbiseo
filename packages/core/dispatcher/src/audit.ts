@@ -262,21 +262,22 @@ export const AUDIT_FACTS_BYTES = 64_000;
 const LISTS: Array<[list: string, kind: AuditSubjectKind]> = [['grants', 'grant'], ['runs', 'run'], ['questions', 'question'], ['projects', 'project'], ['tasks', 'task'], ['finishedLast3Days', 'task']];
 
 /**
- * The facts and open findings that fit into `max`. Whole rows are left out, never a part of one: first come the rows that `before` names (left out of the last judgment), then the lists in the order above.
+ * The facts and open findings that fit into `max`. Whole rows are left out, never a part of one: first come the rows that `before` names (left out of the last judgment) in its order, then the lists in the order above.
  * What is left out is named, so that nobody takes silence about it for a good word, and no finding on it counts as missed.
  */
 export function auditBrief(facts: AuditFacts, open: readonly AuditFinding[], before: readonly string[], max = AUDIT_FACTS_BYTES): { facts: Row; openFindings: Row[]; leftOut: string[] } {
-  const late = new Set(before);
+  // The place in `before`: what was left out longest stands first in it, so that every row has its turn however many there are.
+  const place = new Map(before.map((k, i) => [k, i]));
   const rows = LISTS.flatMap(([list, kind]) => (facts.context[list] as Row[]).map((row) => {
     const keys = [subjectKey(kind, String(row.id)), ...((row.milestonesNow ?? []) as Row[]).map((m) => subjectKey('milestone', String(m.id)))];
     const findings = open.filter((f) => keys.includes(subjectKey(f.subject.kind, f.subject.id))).map((f) => ({ check: f.check, subject: f.subject, severity: f.severity, reason: f.reason }));
-    return { row, keys, findings, late: keys.some((k) => late.has(k)) };
+    return { row, keys, findings, turn: Math.min(...keys.map((k) => place.get(k) ?? Infinity)) };
   }));
   const read = new Set<Row>();
   const openFindings: Row[] = [];
   const leftOut: string[] = [];
   let left = max;
-  for (const r of [...rows.filter((x) => x.late), ...rows.filter((x) => !x.late)]) {
+  for (const r of [...rows.filter((x) => x.turn < Infinity).sort((a, b) => a.turn - b.turn), ...rows.filter((x) => x.turn === Infinity)]) {
     const size = Buffer.byteLength(JSON.stringify([r.row, r.findings]));
     if (size > left) {
       leftOut.push(...r.keys);
