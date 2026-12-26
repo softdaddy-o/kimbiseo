@@ -17,6 +17,8 @@ export const manifest: ProviderPlugin['manifest'] = {
     enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false },
     windows: ['5h', 'weekly'],
     context: ['settings', 'tools', 'skills', 'mcp', 'instructions'],
+    // The read-only sandbox of a judgment run stops writing; the shell in it can still read files.
+    judgmentReadsFiles: true,
   },
 };
 

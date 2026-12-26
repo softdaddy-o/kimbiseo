@@ -40,6 +40,8 @@ export interface ProviderCapabilities {
    * Absent means false.
    */
   remote?: boolean;
+  /** A judgment run with this provider can read files outside its own folder: its sandbox stops writing, not reading. `kim plugin list` says so. Absent means false. */
+  judgmentReadsFiles?: boolean;
 }
 
 /**
@@ -123,8 +125,8 @@ export interface ParsedRun {
   structured?: unknown;
   /** What the provider reports it actually loaded for this run. Absent when the provider does not report it. */
   loaded?: { hooks: string[]; tools: string[]; mcp: string[] };
-  /** Present when the provider itself reported a failed run. */
-  error?: { message: string; status?: number };
+  /** Present when the provider itself reported a failed run. `reason` names what `classifyError` must not guess from the message. */
+  error?: { message: string; status?: number; reason?: 'confinement' };
 }
 
 /** `confinement`: the program does not know the limits a judgment run is started with, so it refused to start: nothing ran and nothing was read. */
@@ -163,6 +165,7 @@ export const ProviderManifestSchema = z.object({
     windows: z.array(z.string()),
     context: z.array(z.enum(CONTEXT_ITEMS)),
     remote: z.boolean().optional(),
+    judgmentReadsFiles: z.boolean().optional(),
   }),
 });
 

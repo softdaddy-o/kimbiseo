@@ -50,7 +50,11 @@ describe('provider-claude', () => {
   it('a program that does not know --restricted fails a judgment with its own reason, never as a crash', () => {
     const p = parseStream('', "error: unknown option '--restricted'\n(Did you mean --resume?)\n", 1);
     expect(p.error?.message).toMatch(/^confinement-unavailable: .*--restricted/);
+    expect(p.error?.reason).toBe('confinement');
     expect(classify(p, 1)).toEqual({ class: 'confinement' });
+    // The named reason decides, not the words of the message.
+    expect(classify({ text: '', modelsUsed: [], error: { message: 'anything', reason: 'confinement' } }, 1)).toEqual({ class: 'confinement' });
+    expect(classify({ text: '', modelsUsed: [], error: { message: p.error!.message } }, 1).class).toBe('crash');
     // Another unknown option is what it was.
     expect(classify(parseStream('', "error: unknown option '--other'", 1), 1).class).toBe('crash');
     // The words in an answer are no refusal.

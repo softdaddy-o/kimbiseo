@@ -314,7 +314,7 @@ interface ParsedRun { text: string; structured?: unknown; sessionId?: string;
 |---|---|---|---|---|
 | `worker-small` | lookups, small edits | lower model, system prompt file, tool limit, empty MCP settings, slash commands off | lower model, dedicated `CODEX_HOME`, `--sandbox workspace-write` | lower model, dedicated context file name, `--approval-mode auto_edit` |
 | `worker-large` | implementation, design | above + higher model | above + higher model | above + higher model |
-| `judgment` | judgment run | built-in persona `kimbiseo` + per-site prompt (4.17), read-only tools | read-only sandbox | `--approval-mode plan` |
+| `judgment` | judgment run | built-in persona `kimbiseo` + per-site prompt (4.17), read-only tools | read-only sandbox: it stops writing, not reading, so the plugin declares `capabilities.judgmentReadsFiles` and `kim plugin list` says so | `--approval-mode plan` |
 
 - Model names of profiles, the allowed-model list and the provider preference list (plugin ids in order) are settings data. The dispatcher chooses the provider by capability: from the plugins that declare the capabilities a profile requires, the first one in preference order that `tokens.reserve` permits (4.12). No code branches on a provider name.
 - The context-shrinking items in the table above (empty MCP settings, restricted settings sources, `--bare` and so on) can also delete safety devices. Fact: Claude `--bare` reads no hooks, skills, MCP or CLAUDE.md, does not run hooks given through `--settings`, and does not use a subscription login (Claude Code headless documentation). Therefore:

@@ -66,8 +66,7 @@ interface StreamLine {
   modelUsage?: Record<string, unknown>;
 }
 
-/** How a run says that the program could not be started inside the limits of a judgment. */
-const CONFINEMENT = 'confinement-unavailable';
+/** What the program says when it does not know the flag that keeps a judgment inside its limits. */
 const UNKNOWN_RESTRICTED = /unknown option '?--restricted/;
 
 export function parseStream(stdout: string, stderr: string, exitCode: number): ParsedRun {
@@ -118,7 +117,9 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
     const said = stderr.trim();
     const last = said.split(/\r?\n/).pop() || `exit code ${exitCode}`;
     // The program checks its arguments before anything else, so one that does not know the flag has started nothing.
-    out.error = { message: UNKNOWN_RESTRICTED.test(said) ? `${CONFINEMENT}: this Claude program does not know --restricted, so it did not start the judgment; update it (${last})` : last };
+    out.error = UNKNOWN_RESTRICTED.test(said)
+      ? { reason: 'confinement', message: `confinement-unavailable: this Claude program does not know --restricted, so it did not start the judgment; update it (${last})` }
+      : { message: last };
   }
   return out;
 }
@@ -126,7 +127,7 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
 export function classify(p: ParsedRun, exitCode: number): { class: ErrorClass; retryAfterSec?: number } {
   const msg = p.error?.message ?? '';
   const status = p.error?.status;
-  if (msg.startsWith(CONFINEMENT)) return { class: 'confinement' };
+  if (p.error?.reason) return { class: p.error.reason };
   if (!p.error && exitCode === 0) return { class: 'none' };
   if (/usage limit|quota|credit balance|billing/i.test(msg)) return { class: 'quota' };
   if (status === 429 || /rate.?limit|too many requests/i.test(msg)) return { class: 'rate', retryAfterSec: 60 };

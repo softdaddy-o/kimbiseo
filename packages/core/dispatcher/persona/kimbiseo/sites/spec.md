@@ -16,7 +16,7 @@ Choose for each owner:
    "scope": {"allow": ["<path>"], "forbid": ["<path>"]},
    "exceptions": [{"id": "other", "when": {"kind": "other"}, "action": "hold", "reversible": true, "note": "<for ask: why no default can decide it>"}],
    "budget": {"maxTurns": <number>, "maxMinutes": <number>}}
-  - `check.kind`: `review` (an independent reader checks it against the result), `user-ack` (only the owner can say it), `command` with `cmd` and `expectExit`, `file` with `path` and `exists`. Use `command` and `file` only when the facts name the command or the path.
+  - `check.kind`: `review` (an independent reader checks it against the result), `user-ack` (only the owner can say it), `command` with `cmd` and `expectExit`, `file` with `path` and `exists`, `artifact-field` with `artifactKind`, `jsonPath`, `op` (eq, ne, gt, lt, contains, exists) and `value`, `none` (no check: only when not `required`). Use `command`, `file` and `artifact-field` only when the facts name their values.
   - `artifactKind`: `change` when files are changed (with `"target": ["<path>"]` beside it when the facts name the paths), `report` for a text to read, else `result`.
   - `when.kind`: `tool-fail`, `timeout`, `missing-input`, `out-of-scope`, `budget`, `conflict` or `other`. `action`: `retry`, `fallback`, `skip-record`, `hold`, `fail` or `ask`.
   - `budget` is your estimate for this work, from its size. Name it in `recommend` too.

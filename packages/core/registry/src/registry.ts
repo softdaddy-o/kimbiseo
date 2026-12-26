@@ -138,6 +138,8 @@ export interface PluginRow {
   /** True when the id is in the default list, which is the only truth for "on by default". */
   defaultOn: boolean;
   message?: string;
+  /** A loaded provider whose manifest says that a judgment run with it can read files outside its folder. */
+  judgmentReadsFiles?: boolean;
   /** Same-id plugins from other sources that lost to this one. */
   shadowed: Array<{ origin: Origin; location: string }>;
 }
@@ -464,6 +466,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         const diff = capabilitiesOutsideManifest(provider.capabilities, manifest.capabilities);
         if (diff) throw new Error(`provider capabilities differ from its manifest: ${diff}`);
         providers.set(id, { ...provider, id });
+        if (manifest.capabilities.judgmentReadsFiles) row.judgmentReadsFiles = true;
       } else if (manifest.slot === 'usage') {
         const reader = await ({ manifest, create: mod.create } as unknown as UsagePlugin).create(ctx);
         usageReaders.set(id, { ...reader, id });

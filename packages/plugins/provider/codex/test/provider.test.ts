@@ -25,6 +25,7 @@ describe('provider-codex', () => {
   it('declares what it can do, and fewer context items without a lean home', () => {
     expect(manifest.capabilities.structuredOutput).toBe('validated');
     expect(manifest.capabilities.enforces).toEqual({ hooks: false, denyCommands: false, allowTools: false, allowModels: false });
+    expect(make().capabilities.judgmentReadsFiles).toBe(true);
     expect(make().capabilities.context).toEqual(['tools', 'skills']);
     expect(make({ leanHome: '/lean' }).capabilities.context).toEqual(manifest.capabilities.context);
   });

@@ -27,10 +27,10 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
+async function world(o: { questionBriefs?: 'on'; beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: true }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
-  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), ...(o.questionBriefs ? { questionBriefs: o.questionBriefs } : {}) });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(ledgerContract, ledger.handlers);
   const c = client(ledgerContract, t);
@@ -575,19 +575,41 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     expect((await again.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
   });
 
-  it('an entry of the inbox is judged without the tools of the profile, a comment with them', async () => {
-    const seen: unknown[] = [];
+  it('an inbox entry and a draft are judged without the tools of the profile; a comment, a wait and a question with them', async () => {
+    const seen: Record<string, unknown> = {};
     const view = (status: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status === 'ended' ? 'result' : null, result: status === 'ended' ? { summary: 'x', text: JSON.stringify({ summary: 'none', actions: [] }), artifact: null, ack: 'auto' } : null }) as unknown as RunView;
-    const sessions = { reserveRun: async (r: { spec: { context?: { tools?: string[] }; guards: { allowTools: string[] } } }) => (seen.push([r.spec.context?.tools, r.spec.guards.allowTools]), { run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
-    const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: { ...caps2, context: ['tools'] } }], profiles: { judgment: { ...PROFILE, context: { tools: ['Read'] }, guards: { allowTools: ['Read'] } } } as never });
-    const task = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body, lane: 'normal', actor: 'user', tier: 'small' } as never)) as unknown as { id: string };
+    const sessions = {
+      get: async () => null,
+      reserveRun: async (r: { spec: { prompt: string; context?: { tools?: string[] }; guards: { allowTools: string[] } } }) => ((seen[r.spec.prompt] = [r.spec.context?.tools, r.spec.guards.allowTools]), { run: view('reserved'), created: true }),
+      start: async () => ({ ok: true, reason: null, run: view('running') }),
+      refresh: async () => ({ run: view('ended') }),
+    };
+    // The prompt is the name of the site, so what was started says which site it was for.
+    const engine: JudgmentEngine = { capabilities: { llm: true }, prepare: async (i) => ({ kind: 'run', runSpec: { prompt: i.site } }) };
+    const w = await world({ engine, sessions, tokens: allowAll, questionBriefs: 'on', providers: [{ id: 'fake', capabilities: { ...caps2, context: ['tools'] } }], profiles: { judgment: { ...PROFILE, context: { tools: ['Read'] }, guards: { allowTools: ['Read'] } } } as never });
+    const mk = async (n: string) => ((await w.c.create({ commandId: n, title: n, project: 'alpha', body, lane: 'normal', actor: 'user', tier: 'small', ack: 'user', state: 'ready' } as never)) as unknown as { id: string }).id;
+    const end = async (id: string, event: string, evidence: Record<string, unknown>) => {
+      const rev = async () => (await w.c.get({ id }))!.rev;
+      expect(await w.c.transition({ commandId: `s-${id}`, taskId: id, event: 'run-start', rev: await rev(), actor: 'dispatcher', evidence: { runId: `run-${id}` } } as never)).toMatchObject({ ok: true });
+      expect(await w.c.transition({ commandId: `e-${id}`, taskId: id, event, rev: await rev(), actor: 'dispatcher', evidence: { runId: `run-${id}`, ...evidence } } as never)).toMatchObject({ ok: true });
+    };
+    const [talked, waits, asks] = [await mk('talked'), await mk('waits'), await mk('asks')];
     await w.round();
     w.advance(1000);
-    await w.c.addThread({ commandId: 't', taskId: task.id, by: 'user', kind: 'comment', text: 'a word' } as never);
-    await w.round();
+    await end(waits, 'run-end:wait', { wait: { label: 'w', kind: 'judgment', on: { question: 'is it fixed?' }, until: '2030-01-01T01:00:00.000Z' } });
+    // A result that waits for the owner's word: a question opened by code, which nobody has read for yet.
+    const art = await w.c.registerArtifact({ commandId: 'art', taskId: asks, runId: `run-${asks}`, kind: 'result', path: 'out/r.md', meta: {} } as never);
+    await end(asks, 'run-end:result', { artifactId: (art as unknown as { id: string }).id });
+    await w.c.putMilestone({ commandId: 'ms', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } } as never);
+    await w.c.addThread({ commandId: 't', taskId: talked, by: 'user', kind: 'comment', text: 'a word' } as never);
     await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
-    await w.round();
-    expect(seen).toEqual([[['Read'], ['Read']], [[], []]]);
+    w.advance(60 * 60 * 1000);
+    for (let n = 0; n < 12 && Object.keys(seen).length < 5; n++) {
+      await w.round();
+      w.advance(60 * 1000); // a wait has an interval of its own, so the sites after it get their turn
+    }
+    const [none, all] = [[[], []], [['Read'], ['Read']]];
+    expect(seen).toEqual({ inbox: none, spec: none, thread: all, wait: all, brief: all });
   });
 
   it('RV1 inbox: an outage of 2 hours in which started runs fail uses no attempt; after it ends the entry is judged', async () => {

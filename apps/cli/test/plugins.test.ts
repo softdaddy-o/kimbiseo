@@ -61,6 +61,15 @@ export { create };
 const pluginsJson = (home: TestHome) => JSON.parse(readFileSync(join(home.home, 'config', 'plugins.json'), 'utf8')) as { plugins: Array<Record<string, unknown>> };
 
 describe('kim plugin list', () => {
+  it('plugin list says of a provider, and of no other, that a judgment run with it can read files outside its folder', async () => {
+    const home = fresh();
+    const r = await kim(home, ['plugin', 'list']);
+    expect(r.code, r.stderr).toBe(0);
+    const lines = r.stdout.split(/\r?\n/);
+    const said = lines.flatMap((l, i) => (l.includes('can read files outside its folder') ? [lines[i - 1]!.split(' ')[0]] : []));
+    expect(said).toEqual(['codex']);
+  });
+
   it('shows built-in, declared and drop-in plugins with their source, and skips dot folders', async () => {
     const home = fresh();
     plugin(join(home.home, 'plugins'), 'dropped');

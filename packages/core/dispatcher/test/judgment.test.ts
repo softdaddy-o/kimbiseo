@@ -505,8 +505,9 @@ describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
     const words = (from: string, to: string): string[] => [...sitePrompt.slice(sitePrompt.indexOf(from) + from.length, sitePrompt.indexOf(to, sitePrompt.indexOf(from))).matchAll(/`([a-z-]+)`/g)].map((m) => m[1]!);
     expect(words('- `when.kind`:', '`action`:').sort()).toEqual([...ExceptionKind.options].sort());
     expect(words('`action`:', '\n').sort()).toEqual([...ExceptionAction.options].sort());
-    expect(CheckKind.options).toEqual(expect.arrayContaining(words('- `check.kind`:', 'Use `command`').filter((w) => !['cmd', 'path', 'exists'].includes(w))));
-    expect(words('- `check.kind`:', 'Use `command`')).toEqual(expect.arrayContaining(['review', 'user-ack', 'command', 'file']));
+    // Every kind there is, and no other word but the arguments.
+    const args = ['cmd', 'expectExit', 'path', 'exists', 'artifactKind', 'jsonPath', 'op', 'value', 'required'];
+    expect(words('- `check.kind`:', 'Use `command`').filter((w) => !args.includes(w)).sort()).toEqual([...CheckKind.options].sort());
     expect(sitePrompt).toContain('"artifactKind": "' + ArtifactKindOfSpec.options.join('|') + '"');
   });
 

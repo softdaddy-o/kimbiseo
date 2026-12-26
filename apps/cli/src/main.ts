@@ -4431,6 +4431,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           io.out(fmt(t as string[]));
           const r = rows[i];
           if (r?.message) io.out(`    ${r.status}: ${r.message}`);
+          if (r?.judgmentReadsFiles) io.out('    a judgment run that uses it can read files outside its folder (its sandbox stops writing, not reading)');
           for (const s of r?.shadowed ?? []) io.out(`    hides the ${s.origin} plugin of the same id at ${s.location}`);
         }
         if (rows.some((r) => r.status === 'failed')) process.exitCode = 1;
