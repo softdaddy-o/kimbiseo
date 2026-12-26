@@ -63,6 +63,11 @@ describe('briefGaps', () => {
     expect(briefReread(q, ready(), { ...NO_NEWS, other: at }, now)).toEqual({ since: at, due: false });
     expect(briefReread(q, ready(), { ...NO_NEWS, other: at }, now + 1_800_000)).toEqual({ since: at, due: true });
     expect(briefReread(q, ready({ by: 'coordinator:c1' }), { ...NO_NEWS, other: at }, now + 1_800_000)).toBeNull();
+    // The answer of the owner was found: only new words of the owner can change that.
+    const found: AskBrief = { state: 'answered', answer: { taskId: 't1', seq: 3, quote: 'later' }, ...stamp };
+    expect(briefReread(q, found, { ...NO_NEWS, other: at }, now + 1_800_000)).toBeNull();
+    expect(briefReread(q, found, { ...NO_NEWS, owner: at, other: at }, now)).toEqual({ since: at, due: true });
+    expect(briefReread(q, found, { ...NO_NEWS, record: at }, now)).toEqual({ since: at, due: true });
   });
 
   it('the words of the owner in an entry of a coordinator are the ones the entry is marked with, never what its text looks like', () => {

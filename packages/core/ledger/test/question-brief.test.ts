@@ -244,6 +244,23 @@ describe('what a new comment does (2198)', () => {
     expect(await file(h, a.askId, { state: 'answered', answer: { taskId: a.id, seq, quote: 'go left' }, searched: r.searched })).toMatchObject({ ok: false, reason: 'quote-not-found' });
   });
 
+  it('an answer a judgment run found is read for again only when the owner said something; the question stays open with the coordinator', async () => {
+    const h = await on();
+    const a = await toAsking(h);
+    const e = await say(h, a.id, 'We go left.');
+    const brief = { state: 'answered', answer: { taskId: a.id, seq: e.seq, quote: 'We go left.' }, searched: (await read(h, a.askId)).searched };
+    expect((await h.c.applyJudgment({ commandId: h.cid(), site: 'brief', actions: [{ op: 'brief', askId: a.askId, brief }] } as never)).results[0]).toMatchObject({ ok: true, outcome: 'answered' });
+    h.clock.advance(MIN);
+    await say(h, a.id, 'noted, the work goes on', 'coordinator:c1');
+    h.clock.advance(5 * HOUR);
+    expect(await due(h)).toBe(0);
+    expect((await h.c.asks({ taskId: a.id }))[0]).toMatchObject({ status: 'open' });
+    expect(await where(h, a)).toEqual(WITH_COORDINATOR);
+    expect((await h.c.attention({ taskId: a.id })).items[0]!.heldBack).toContain('We go left.');
+    await say(h, a.id, 'No, right after all.');
+    expect(await due(h)).toBe(1);
+  });
+
   it('what a coordinator filed is read for again only when the owner said something', async () => {
     const h = await on();
     const a = await toAsking(h);

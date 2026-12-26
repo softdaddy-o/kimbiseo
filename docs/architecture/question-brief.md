@@ -60,7 +60,7 @@ The recommendation is the one of the sentence (`recommendOf`), on every list and
 | a coordinator; or the task or the milestone changed | stays, with that line | one hour after the reading |
 | the judgment run, a worker, the dispatcher, the audit, an entry of `notByOwner` | stays | no |
 
-A brief that a person or a coordinator filed is read for again only for words of the owner.
+A brief that a person or a coordinator filed is read for again only for words of the owner. So is one that found the answer of the owner (`answered`): the question stays open and with the coordinator, with the quote, until the coordinator answers or withdraws it.
 
 The owner's answer always counts, also when the question was taken back or read for again while the page was open. `answerTodo` takes `seenAt` (when the sentence that is on the page was written; a command without it uses the current one) and returns `since`: up to five comments of a coordinator that were written after it. The to-do page and `kim todo answer` show them; the chat page and `kim chat` ask for the same list with `writtenSince`. A question that is already closed is refused as before (`not-open`).
 

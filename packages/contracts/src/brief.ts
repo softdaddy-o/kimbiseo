@@ -217,8 +217,8 @@ export function briefReread(ask: BriefAsk & { createdAt: string }, brief: AskBri
   const first = (...at: (string | null)[]): string | undefined => at.filter((x): x is string => x !== null).sort()[0];
   const words = first(news.owner, news.record);
   if (words !== undefined) return { since: words, due: true };
-  // What a coordinator or the owner filed is their judgment: another comment of a coordinator does not have it read for again, words of the owner do.
-  if (news.other === null || byPerson(brief)) return null;
+  // What a coordinator or the owner filed is their judgment, and an answer of the owner that was found stays one: another comment of a coordinator or a change of the task does not have it read for again, words of the owner do.
+  if (news.other === null || byPerson(brief) || brief.state === 'answered') return null;
   return { since: news.other, due: nowMs - Date.parse(brief.at) >= BRIEF_REREAD_MS };
 }
 
