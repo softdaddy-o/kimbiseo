@@ -17,7 +17,8 @@ describe('the shipped instruction-care pack', () => {
 
   it('gives one weekly schedule without a command step, and its facts command', async () => {
     const { o } = ops();
-    await addPack(o, pack);
+    // The shipped pack asks for the program's own version line; the helper's 0.0.0 is for made-up packs.
+    await addPack({ ...o, coreVersion: '0.1.0' }, pack);
     const layer = loadPackLayer(o.paths);
     expect(layer.failures).toEqual([]);
     expect(layer.warnings).toEqual([]);

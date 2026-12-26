@@ -8,7 +8,7 @@
     "id": "desktop-editor",
     "apiVersion": "1.0",
     "requires": {
-      "core": ">=1.0 <2",
+      "core": ">=0.1 <2",
       "slots": ["resource"],
       "packs": { "desktop-presence": { "source": "builtin", "range": "^0.1" } }
     },

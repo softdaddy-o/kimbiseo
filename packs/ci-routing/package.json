@@ -7,7 +7,7 @@
     "kind": "pack",
     "id": "ci-routing",
     "apiVersion": "1.0",
-    "requires": { "core": ">=1.0 <2", "slots": [] },
+    "requires": { "core": ">=0.1 <2", "slots": [] },
     "provides": {
       "schedules": ["schedules/*.json"]
     },

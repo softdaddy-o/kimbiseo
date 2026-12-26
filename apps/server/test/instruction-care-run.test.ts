@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { fakeProviderCliPath, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { addPack } from '@kimbiseo/packs';
-import { createHost } from '@kimbiseo/host';
+import { appVersion, createHost } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
 import { connect, makeHome, waitFor } from './helpers.js';
 
@@ -36,7 +36,7 @@ describe('packs/instruction-care inside a run', () => {
     const provider = plugins.plugins.find((p) => p.id === 'fake-llm')!;
     provider.options = { ...provider.options, prefixArgs: [script] };
     writeFileSync(config, JSON.stringify(plugins));
-    await addPack({ paths: { home: home.home, configDir: join(home.home, 'config') }, coreVersion: '0.0.0' }, pack);
+    await addPack({ paths: { home: home.home, configDir: join(home.home, 'config') }, coreVersion: appVersion() }, pack);
 
     // What the owner said, written before the server starts (a test connection is no proven owner, so its comment would not be theirs).
     const host = await createHost({ home: home.home, env: home.env });

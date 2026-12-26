@@ -7,7 +7,7 @@
     "kind": "pack",
     "id": "desktop-presence",
     "apiVersion": "1.0",
-    "requires": { "core": ">=1.0 <2", "slots": ["resource"] },
+    "requires": { "core": ">=0.1 <2", "slots": ["resource"] },
     "provides": {
       "plugins": [],
       "resources": ["resources.d/*.json"]
