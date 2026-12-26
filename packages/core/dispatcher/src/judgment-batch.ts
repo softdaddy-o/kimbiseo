@@ -20,7 +20,7 @@ import type { PersonaSettings } from './persona.js';
 export const MILESTONES_PER_PROJECT = 5;
 export const MILESTONES_TOTAL = 60;
 
-export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } } };
+export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } }, indexes: [['at'], ['outcome']] };
 
 /** How far the dispatcher has read (never what was decided; that is `judgments` of the ledger): the row `*thread` is the entry of the thread log up to which every comment of the owner is handled, `wait:<id>` the last queue event of a judgment wait, and the row of a task its last handled comment, for an earlier version after a rollback. */
 export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor', fields: { seq: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
@@ -110,8 +110,9 @@ type Claim = Extract<Awaited<ReturnType<ContractClient<typeof ledgerContract>['c
 type SpecDraftView = Awaited<ReturnType<ContractClient<typeof ledgerContract>['specDrafts']>>[number];
 
 /**
- * The sites that get no tool, whatever the profile gives: what they need is in the prompt, and a replay of recorded inputs gave the same answers without the tools as often as with them (#2168).
+ * The sites whose run gets an empty tool list, whatever the profile gives: what they need is in the prompt, and a replay of recorded inputs gave the same answers without the tools as often as with them (#2168).
  * The answers at the other sites differed a little more often, so those keep the tools of the profile.
+ * What an empty list means is up to the provider: Claude gives no tool; Codex cannot start without its shell and stays in its read-only sandbox, where it can still read files.
  */
 const SITES_WITHOUT_TOOLS: readonly string[] = ['inbox', 'spec'];
 

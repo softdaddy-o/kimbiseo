@@ -28,7 +28,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
 }
 
 async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
-  const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+  const storage = await createTestStorage({ id: 's', options: { strictIndexes: true }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const t = createInprocTransport({ validateResponses: true });
