@@ -40,6 +40,8 @@ The unit level is enforced at run time. `tools/vitest/no-process.ts` is loaded b
 
 `createTestStorage` returns the memory plugin, which passes the same storage contract suite as the database plugin. A test that needs the real engine (a data folder, locks, restart, index strictness) calls `createDatabaseStorage` and is an integration file. The database engine is loaded only on that call, because its WebAssembly start costs seconds. A test file that is named for the database (`decision-db`, `tracker-db`, resources `versions`) uses it explicitly and is an integration file.
 
+Time limits are guards against a hang, never a measure of speed. A test that waits for a process, a file or a state polls for that condition up to `WAIT_LIMIT_MS` (`@kimbiseo/sdk/testing`), and a run that must still be alive at some point waits for a release file or is started far longer than any wait, so a busy PC makes a test slow and not red. The default test timeouts stand in the two vitest configurations; a new test sets its own only to go above them, and an older, lower one is removed when it is touched.
+
 Timer waits in a unit test use fake timers (`vi.useFakeTimers`), never a real sleep. A file that waits on real time, a real port or a real process belongs to the integration level.
 
 The tests that took more than one second before this change, with their causes, are listed in the W0b receipt.

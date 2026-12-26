@@ -318,7 +318,7 @@ describe('judgment batch: an entry that cannot be handled', () => {
       await w.round();
     }
     expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.id)).toEqual([good.id]);
-  }, 60_000);
+  });
 
   it('an entry that waits out its backoff does not block a comment on a task (J2 is reached)', async () => {
     let site = '';
@@ -735,7 +735,7 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
       w.advance(5 * 60 * 1000);
     }
     expect(reserved.length - first).toBeLessThanOrEqual(49);
-  }, 60_000);
+  });
 
   it('R2-a: several poison entries together use no more than one run per 30 minutes while nothing succeeds', async () => {
     const reserved: string[] = [];
@@ -1091,7 +1091,7 @@ describe('judgment batch: long threads, single run, failed J2', () => {
     await w.round();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.bundle.entries.map((e) => e.text)).toEqual(['yes, go ahead']);
-  }, 15_000); // a reader that ignores afterSeq must fail here by time, not hang
+  }); // a reader that ignores afterSeq must fail here by the test timeout, not hang
 
   const mk = async (w: Awaited<ReturnType<typeof world>>, n: number | string) => ((await w.c.create({ commandId: `mk${n}`, title: `job ${n}`, project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string }).id;
   const say = (w: Awaited<ReturnType<typeof world>>, taskId: string, text: string, by = 'user') => w.c.addThread({ commandId: `say:${text}`, taskId, by, kind: 'comment', text } as never);
@@ -1119,7 +1119,7 @@ describe('judgment batch: long threads, single run, failed J2', () => {
     await say(w, ids[3]!, 'on an old task');
     for (let i = 0; i < 4; i++) await w.round();
     expect(read(calls)).toEqual(['on the newest task', 'on an old task']);
-  }, 30_000);
+  });
 
   it('J2 starts at the newest entry the first time: nothing older is judged, then or after a restart; what comes while the server is down is', async () => {
     const { engine, calls } = engineOf(() => ({ actions: [] }));

@@ -17,7 +17,9 @@ import {
 import type { ContractClient, ProviderLookup, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { createSessions } from '@kimbiseo/sessions';
-import { removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { endRuns } from './end-runs.js';
+import type { ReservedRun } from './end-runs.js';
+import { removeDirPatiently, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 
 
 let storage: Storage;
@@ -40,15 +42,19 @@ async function setup(opts: { executable?: string; receiptTimeoutMs?: number } = 
     runRoot: join(dir, 'runs'),
     link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
-    receiptTimeoutMs: opts.receiptTimeoutMs ?? 20_000,
+    receiptTimeoutMs: opts.receiptTimeoutMs ?? WAIT_LIMIT_MS,
   });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   sessions = client(sessionsContract, t);
 }
 
+const reserved: ReservedRun[] = [];
 let n = 0;
-async function reserve(prompt: string, timeoutSec = 30) {
+// A run that has to be alive until its test ends it, however long a start or a process list takes on a busy PC: it waits for a file that nobody writes. It also ends when
+// its wrapper is gone, so no child is left behind.
+const LONG_RUN = `[waitfile=${join(tmpdir(), `kb-sess-never-${process.pid}`, 'release')}]`;
+async function reserve(prompt: string, timeoutSec = 600) {
   n++;
   const { run } = await sessions.reserveRun({
     commandId: `c${n}`,
@@ -61,10 +67,11 @@ async function reserve(prompt: string, timeoutSec = 30) {
     attempt: 1,
     spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec, runId: 'x' },
   });
+  reserved.push({ sessions, id: run.id, runDir: run.runDir });
   return run;
 }
 
-async function until(runId: string, pred: (s: string) => boolean, ms = 30_000) {
+async function until(runId: string, pred: (s: string) => boolean, ms = WAIT_LIMIT_MS) {
   const end = Date.now() + ms;
   for (;;) {
     const { run } = await sessions.refresh({ runId });
@@ -76,7 +83,11 @@ async function until(runId: string, pred: (s: string) => boolean, ms = 30_000) {
 
 beforeEach(() => setup());
 afterEach(async () => {
-  await storage.close();
+  try {
+    await endRuns(reserved);
+  } finally {
+    await storage.close();
+  }
   for (const d of allDirs.splice(0)) await removeDirPatiently(d);
 });
 
@@ -189,7 +200,7 @@ describe('sessions', () => {
   });
 
   it('reports a timeout as a retryable failure and ends the child', async () => {
-    const run = await reserve('[sleep=20000]', 1);
+    const run = await reserve(LONG_RUN, 1);
     await sessions.start({ commandId: 's', runId: run.id });
     const ended = await until(run.id, (s) => s === 'ended');
     expect(ended.outcome).toBe('fail');
@@ -197,7 +208,7 @@ describe('sessions', () => {
   });
 
   it('declares a run lost only with positive evidence that the wrapper and child are gone', async (ctx) => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     expect(started.run.pid).toBeGreaterThan(0);
     // Still alive: refresh must keep it running.
@@ -218,7 +229,7 @@ describe('sessions', () => {
     await sessions.start({ commandId: 's', runId: run.id });
     // Wait for the wrapper to finish on its own, without calling refresh meanwhile.
     const exitFile = join(run.runDir, 'exit.json');
-    const end = Date.now() + 20_000;
+    const end = Date.now() + WAIT_LIMIT_MS;
     while (!existsSync(exitFile) && Date.now() < end) await sleep(50);
     expect(JSON.parse(readFileSync(exitFile, 'utf8')).code).toBe(0);
     const { run: fresh } = await sessions.refresh({ runId: run.id });
@@ -228,7 +239,7 @@ describe('sessions', () => {
 
   it.runIf(process.platform === 'win32')('opens no visible window for the wrapper or the provider process', async () => {
     // The child must outlive a slow Get-Process start on a busy PC (6 s was gone at 10 s under load); cancel at the end of the test ends it.
-    const run = await reserve('[sleep=60000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperPid: number; childPid: number };
     expect(started.run.pid).toBe(receipt.wrapperPid);
@@ -236,12 +247,13 @@ describe('sessions', () => {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
     for (const line of out.trim().split(/\r?\n/)) expect(line.split(' ')[1]).toBe('0');
     await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test done' });
-    const end = Date.now() + 20_000;
+    const end = Date.now() + WAIT_LIMIT_MS;
     while (pidExists(receipt.wrapperPid) && Date.now() < end) await sleep(100);
+    expect(pidExists(receipt.wrapperPid)).toBe(false);
   });
 
   it('cancels a live run by pid', async () => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     await sessions.start({ commandId: 's', runId: run.id });
     const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
     expect(cancelled?.status).toBe('cancelled');
@@ -250,7 +262,7 @@ describe('sessions', () => {
   });
 
   it('records start times from evidence and never makes one up', async () => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperBornAt: string; childBornAt: string };
     expect(Number.isFinite(Date.parse(receipt.wrapperBornAt))).toBe(true);
@@ -268,7 +280,7 @@ describe('sessions', () => {
   }
 
   it('does not call a live run lost when its start time is unknown, and does not kill on that evidence', async () => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const wrapperPid = started.run.pid as number;
     await patchRun(run.id, { bornAt: null, childBornAt: null });
@@ -277,17 +289,17 @@ describe('sessions', () => {
     const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
     expect(cancelled?.status).toBe('cancelled');
     expect(pidExists(wrapperPid)).toBe(true);
-    const end = Date.now() + 20_000;
+    const end = Date.now() + WAIT_LIMIT_MS;
     while (pidExists(wrapperPid) && Date.now() < end) await sleep(100);
     expect(pidExists(wrapperPid)).toBe(false);
   });
 
   it('does not kill a process whose pid now has a different start time', async () => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const realWrapper = started.run.pid as number;
     // An unrelated process that now carries the pid the row remembers.
-    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { windowsHide: true, stdio: 'ignore' });
+    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { windowsHide: true, stdio: 'ignore' });
     const strangerPid = stranger.pid as number;
     try {
       const wrong = new Date(Date.now() - 3_600_000).toISOString();
@@ -303,27 +315,32 @@ describe('sessions', () => {
   });
 
   it('stops a wrapper that is still starting when its run is cancelled before any receipt was recorded', async () => {
-    const run = await reserve('[sleep=20000]');
+    // Not LONG_RUN: that child ends by itself when its wrapper is gone, and would hide a cancel that leaves the child running. This one stays unless it is ended.
+    const run = await reserve('[sleep=600000]');
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const wrapperPid = started.run.pid as number;
     const childPid = started.run.childPid as number;
-    // Put the row back into the state of a run whose receipt was never seen.
-    await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
-    const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'no-receipt' });
-    expect(cancelled?.status).toBe('cancelled');
-    const end = Date.now() + 20_000;
-    while ((pidExists(wrapperPid) || pidExists(childPid)) && Date.now() < end) await sleep(100);
-    expect(pidExists(wrapperPid)).toBe(false);
-    expect(pidExists(childPid)).toBe(false);
-    const left = await findNodeProcessesByCommandLine(run.runDir);
-    if (left !== null) expect(left).toEqual([]); // null: the process list is not readable here
+    try {
+      // Put the row back into the state of a run whose receipt was never seen.
+      await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
+      const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'no-receipt' });
+      expect(cancelled?.status).toBe('cancelled');
+      const end = Date.now() + WAIT_LIMIT_MS;
+      while ((pidExists(wrapperPid) || pidExists(childPid)) && Date.now() < end) await sleep(100);
+      expect(pidExists(wrapperPid)).toBe(false);
+      expect(pidExists(childPid)).toBe(false);
+      const left = await findNodeProcessesByCommandLine(run.runDir);
+      if (left !== null) expect(left).toEqual([]); // null: the process list is not readable here
+    } finally {
+      if (pidExists(childPid)) killTree(childPid); // test cleanup, by pid
+    }
   });
 
   it('keeps pid and start times when a run finished before its receipt was ever recorded', async () => {
     const run = await reserve('[sleep=200]');
     await sessions.start({ commandId: 's', runId: run.id });
     const exitFile = join(run.runDir, 'exit.json');
-    const end = Date.now() + 20_000;
+    const end = Date.now() + WAIT_LIMIT_MS;
     while (!existsSync(exitFile) && Date.now() < end) await sleep(50);
     await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
     const { run: fresh } = await sessions.refresh({ runId: run.id });
@@ -337,7 +354,7 @@ describe('sessions', () => {
       const run = await reserve('[sleep=200]');
       await sessions.start({ commandId: `s${bad}`, runId: run.id });
       const exitFile = join(run.runDir, 'exit.json');
-      const end = Date.now() + 20_000;
+      const end = Date.now() + WAIT_LIMIT_MS;
       while (!existsSync(exitFile) && Date.now() < end) await sleep(50);
       writeFileSync(exitFile, JSON.stringify({ formatVersion: bad, code: 0, signal: null, endedAt: new Date().toISOString(), timedOut: false }));
       await patchRun(run.id, { status: 'running' });
@@ -349,7 +366,7 @@ describe('sessions', () => {
 
   it('does not adopt a receipt whose pid now belongs to a different process, and never kills it', async () => {
     const run = await reserve('hi');
-    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { windowsHide: true, stdio: 'ignore' });
+    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { windowsHide: true, stdio: 'ignore' });
     const strangerPid = stranger.pid as number;
     try {
       // The receipt says: a wrapper with this pid started in the year 2000. The live process is not that wrapper.
@@ -372,7 +389,7 @@ describe('sessions', () => {
   });
 
   it('keeps the receipt identity when the OS agrees with it', async () => {
-    const run = await reserve('[sleep=20000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperBornAt: string };
     // The stored start time is the wrapper's own report (within clock tolerance), not a value taken from now.
@@ -382,7 +399,7 @@ describe('sessions', () => {
 
   it('adopts a live wrapper whose own start-time estimate is far off, because its command line names the run', async (ctx) => {
     // The run must outlive the OS readings below: on a loaded PC each takes many seconds, and the run is cancelled at the end.
-    const run = await reserve('[sleep=180000]');
+    const run = await reserve(LONG_RUN);
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const wrapperPid = started.run.pid as number;
     if ((await findNodeProcessesByCommandLine(run.runDir)) === null) {

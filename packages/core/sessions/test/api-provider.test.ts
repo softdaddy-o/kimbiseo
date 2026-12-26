@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, createLocalLink, createInprocTransport, createTestRegistry, createTestStorage, removeDirPatiently, runConformance, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, createInprocTransport, createTestRegistry, createTestStorage, removeDirPatiently, runConformance, sequentialIds, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
+import { endRuns } from './end-runs.js';
+import type { ReservedRun } from './end-runs.js';
 
 // M5C C1 and C2 through the sessions module: the HTTP API provider runs detached like a CLI, against a fake proxy on this
 // machine. Proves: the provider conformance suite, a renamed model ends the run as policy with an alert, usage is recorded
@@ -55,13 +57,14 @@ async function setup(): Promise<Provider> {
   expect(conformance.filter((x) => x.status === 'fail')).toEqual([]);
   const provider = registry.providers.get('api') as Provider;
   const providers: ProviderLookup = { get: (id) => (id === 'api' ? provider : undefined), list: () => [{ id: 'api', capabilities: provider.capabilities }] };
-  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: WAIT_LIMIT_MS });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   sessions = client(sessionsContract, t);
   return provider;
 }
 
+const reserved: ReservedRun[] = [];
 let n = 0;
 async function runOnce(allowModels: string[]): Promise<RunView> {
   n++;
@@ -74,10 +77,11 @@ async function runOnce(allowModels: string[]): Promise<RunView> {
     model: 'claude-test',
     profile: 'worker-small',
     attempt: 1,
-    spec: { prompt: 'say hello', cwd: join(dir, 'work'), model: 'claude-test', profile: 'worker-small', guards: { ...emptyGuards, allowModels }, timeoutSec: 30, runId: 'x' },
+    spec: { prompt: 'say hello', cwd: join(dir, 'work'), model: 'claude-test', profile: 'worker-small', guards: { ...emptyGuards, allowModels }, timeoutSec: 600, runId: 'x' },
   });
+  reserved.push({ sessions, id: run.id, runDir: run.runDir });
   await sessions.start({ commandId: `apis${n}`, runId: run.id });
-  const end = Date.now() + 40_000;
+  const end = Date.now() + WAIT_LIMIT_MS;
   for (;;) {
     const { run: r } = await sessions.refresh({ runId: run.id });
     if (r && ['ended', 'lost', 'cancelled'].includes(r.status)) return r;
@@ -103,9 +107,13 @@ beforeEach(async () => {
   await setup();
 });
 afterEach(async () => {
-  delete process.env[KEY_ENV];
-  server.close();
-  await storage.close();
+  try {
+    await endRuns(reserved);
+  } finally {
+    delete process.env[KEY_ENV];
+    server.close();
+    await storage.close();
+  }
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 

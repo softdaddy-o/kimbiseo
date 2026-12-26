@@ -10,8 +10,9 @@ const shared = {
   // A test that starts processes can miss a time on a PC that is busy with an editor or another build, and the same test passes alone. One retry keeps a land deterministic
   // (a real defect fails twice); vitest lists every retried test in its report, so a test that needs the retry is seen, not hidden.
   retry: 1,
-  testTimeout: 120_000,
-  hookTimeout: 120_000,
+  // A guard against a hang, not a measure of speed. It lies above WAIT_LIMIT_MS (@kimbiseo/sdk/testing), so a wait that never ends fails with its own message.
+  testTimeout: 600_000,
+  hookTimeout: 600_000,
 };
 
 /** The integration level: the files that start processes, servers or sockets (listed in integration.json). */

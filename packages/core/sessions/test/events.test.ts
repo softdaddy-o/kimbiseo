@@ -5,17 +5,24 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, parseTraceInputs, pidExists, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
-import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { fakeProviderCliPath } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
+import { endRuns } from './end-runs.js';
+import type { ReservedRun } from './end-runs.js';
 
 // The events of a run that the observation needs (core 4.4): start and end carry their times, a run with no output for a while is
 // reported once per stretch, and a lost run carries the class of its loss.
 
 const open: Storage[] = [];
 const dirs: string[] = [];
+const reserved: ReservedRun[] = [];
 afterEach(async () => {
-  for (const s of open.splice(0)) await s.close();
+  try {
+    await endRuns(reserved);
+  } finally {
+    for (const s of open.splice(0)) await s.close();
+  }
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 
@@ -31,7 +38,7 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
     runRoot: join(dir, 'runs'),
     link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
-    receiptTimeoutMs: 20_000,
+    receiptTimeoutMs: WAIT_LIMIT_MS,
     ...(o.idleAfterMs !== undefined ? { idleAfterMs: o.idleAfterMs } : {}),
   });
   const t = createInprocTransport({ validateResponses: true });
@@ -40,22 +47,22 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
   let n = 0;
   const reserve = async (prompt: string) => {
     n++;
-    return (
-      await sessions.reserveRun({
-        commandId: `c${n}`,
-        runKey: `task${n}:1:0`,
-        taskId: String(n),
-        taskRev: 1,
-        provider: 'p1',
-        model: 'test-model',
-        profile: 'worker-small',
-        attempt: 1,
-        spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 30, runId: 'x' },
-      })
-    ).run;
+    const { run } = await sessions.reserveRun({
+      commandId: `c${n}`,
+      runKey: `task${n}:1:0`,
+      taskId: String(n),
+      taskRev: 1,
+      provider: 'p1',
+      model: 'test-model',
+      profile: 'worker-small',
+      attempt: 1,
+      spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 600, runId: 'x' },
+    });
+    reserved.push({ sessions, id: run.id, runDir: run.runDir });
+    return run;
   };
   const events = async (name: string) => (await sessions.traceOutbox({ afterSeq: 0, limit: 500 })).filter((e) => e.name === name);
-  const until = async (runId: string, pred: (s: string) => boolean, ms = 30_000) => {
+  const until = async (runId: string, pred: (s: string) => boolean, ms = WAIT_LIMIT_MS) => {
     const end = Date.now() + ms;
     for (;;) {
       const { run } = await sessions.refresh({ runId });
@@ -98,19 +105,19 @@ describe('sessions.run.idle', () => {
       await h.sessions.start({ commandId: 's1', runId: run.id });
       // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
       // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
-      const readyBy = Date.now() + 60_000;
+      const readyBy = Date.now() + WAIT_LIMIT_MS;
       for (;;) {
         const { run: now } = await h.sessions.refresh({ runId: run.id });
         if (now?.status === 'running') break;
         // Any other status than reserved or launching means the run is over before it was seen running: say so, instead of waiting for a timeout.
         if (!now || (now.status !== 'reserved' && now.status !== 'launching')) throw new Error(`the run ended before it was seen running: status ${now?.status ?? 'missing'}`);
-        if (Date.now() > readyBy) throw new Error(`the run did not start within 60 s: status ${now.status}`);
+        if (Date.now() > readyBy) throw new Error(`the run did not start within ${WAIT_LIMIT_MS} ms: status ${now.status}`);
         await sleep(50);
       }
-      const end = Date.now() + 10_000;
+      const end = Date.now() + WAIT_LIMIT_MS;
       while ((await h.events('sessions.run.idle')).length === 0) {
         const { run: now } = await h.sessions.refresh({ runId: run.id });
-        if (Date.now() > end) throw new Error(`no idle event within 10 s of the run being seen running: status ${now?.status}`);
+        if (Date.now() > end) throw new Error(`no idle event within ${WAIT_LIMIT_MS} ms of the run being seen running: status ${now?.status}`);
         await sleep(50);
       }
       for (let i = 0; i < 5; i++) {
@@ -131,7 +138,7 @@ describe('sessions.run.idle', () => {
       writeFileSync(release, 'go');
       await h.sessions.cancel({ commandId: 's1-end', runId: run.id, reason: 'the test is over' });
     }
-  }, 90_000);
+  });
 
   it('a run that keeps producing output is never idle', async () => {
     const h = await setup({ idleAfterMs: 60_000 });
@@ -154,7 +161,10 @@ describe('sessions.run.lost carries the class of the loss', () => {
 
   it('a wrapper that disappeared is `vanished`, with the time since its last heartbeat', async (ctx) => {
     const h = await setup();
-    const run = await h.reserve('[sleep=20000]');
+    // The run must still be alive when it is ended below, however long the start and the process list take: it waits for a file that is never written.
+    const never = mkdtempSync(join(tmpdir(), 'kb-sev-never-'));
+    dirs.push(never);
+    const run = await h.reserve(`[waitfile=${join(never, 'release')}]`);
     const started = await h.sessions.start({ commandId: 's', runId: run.id });
     await h.sessions.refresh({ runId: run.id });
     if (!killTree(started.run.pid as number) && pidExists(started.run.pid as number)) {
@@ -183,7 +193,7 @@ describe('the scripted CLI [waitfile=...] is bounded', () => {
     const out = spawnSync(process.execPath, ['-e', middle], { encoding: 'utf8', timeout: 30_000 });
     const pid = Number(out.stdout.trim());
     expect(Number.isInteger(pid) && pid > 0).toBe(true);
-    const end = Date.now() + 15_000;
+    const end = Date.now() + WAIT_LIMIT_MS;
     while (pidExists(pid) && Date.now() < end) await sleep(100);
     expect(pidExists(pid)).toBe(false);
   });

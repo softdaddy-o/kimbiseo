@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { fakeProviderCliPath, removeDirPatiently, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { CommanderError } from 'commander';
 import { openBackend } from '../src/backend.js';
 import { main } from '../src/main.js';
@@ -54,7 +54,7 @@ let inProcess: Promise<unknown> = Promise.resolve();
 /** The `main` call of the last command, kept until it has really ended, also after a timeout. */
 let running: Promise<unknown> = Promise.resolve();
 // Shorter than the test timeout of every configuration, so a stuck command fails here with its output, not as a bare test timeout.
-const KIM_LIMIT_MS = 50_000;
+const KIM_LIMIT_MS = 110_000;
 export function kim(home: TestHome, args: string[], timeoutMs = KIM_LIMIT_MS): Promise<Finished> {
   // KIM_TEST_PROCESS=1 runs every command as a node process again, to measure the old way or to compare behavior.
   if (process.env.KIM_TEST_PROCESS === '1') return kimProcess(home, args, timeoutMs);
@@ -135,7 +135,7 @@ async function runInProcess(home: TestHome, args: string[], timeoutMs: number): 
 }
 
 /** Runs `kim <args>` to completion as a node process, like a user does. */
-export function kimProcess(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
+export function kimProcess(home: TestHome, args: string[], timeoutMs = KIM_LIMIT_MS): Promise<Finished> {
   return new Promise((resolveP, reject) => {
     const child = spawn(process.execPath, [kimBin, ...args], { env: home.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -163,7 +163,7 @@ export function kimBackground(home: TestHome, args: string[]) {
   return { child, out, exited };
 }
 
-export async function waitFor<T>(what: string, fn: () => T | undefined | null | false, timeoutMs = 30_000, stepMs = 50): Promise<T> {
+export async function waitFor<T>(what: string, fn: () => T | undefined | null | false, timeoutMs = WAIT_LIMIT_MS, stepMs = 50): Promise<T> {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const v = fn();
@@ -204,7 +204,7 @@ export async function seedTask(home: TestHome, text: string, over: { state?: 'ba
 }
 
 /** Polls `kim show --json` until the task is `done` or `held` (a server is running the rounds). */
-export async function waitSettled(home: TestHome, id: string, timeoutMs = 90_000): Promise<{ task: { state: string } } & Record<string, unknown>> {
+export async function waitSettled(home: TestHome, id: string, timeoutMs = WAIT_LIMIT_MS): Promise<{ task: { state: string } } & Record<string, unknown>> {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const r = await kim(home, ['show', id, '--json']);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { USER } from '@kimbiseo/contracts';
 import { createHost, credentialsPath, openCredentialStore } from '@kimbiseo/host';
-import { removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { removeDirPatiently, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { openBackend } from '../src/backend.js';
 import { openAsHost, kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -41,7 +41,7 @@ async function startServerProc(home: TestHome) {
     },
   };
   servers.push(handle);
-  const end = Date.now() + 90_000;
+  const end = Date.now() + WAIT_LIMIT_MS;
   for (;;) {
     const r = await kim(home, ['status', '--json', '--server']);
     if (r.code === 0 && JSON.parse(r.stdout).mode === 'server') break;
@@ -51,7 +51,7 @@ async function startServerProc(home: TestHome) {
   return handle;
 }
 
-describe('kim with a resident server', { timeout: 180_000 }, () => {
+describe('kim with a resident server', () => {
   it('a task put into the ledger while the server runs is run to done by the server; a failing one goes to a judgment wait', async () => {
     const home = fresh({ maxAttempts: 1 });
     await startServerProc(home);
@@ -97,7 +97,7 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
     expect(rest.map((e) => e.seq)).toEqual(all.slice(2).map((e) => e.seq));
 
     const last = all[all.length - 1]!.seq;
-    const follow = kim(home, ['events', '--follow', '--json', '--after', String(last), '--max-events', '2'], 20_000);
+    const follow = kim(home, ['events', '--follow', '--json', '--after', String(last), '--max-events', '2']);
     await new Promise((r) => setTimeout(r, 1500));
     await seedTask(home, 'second');
     const streamed = lines((await follow).stdout);
@@ -107,7 +107,7 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
   });
 });
 
-describe('kim while the server is down', { timeout: 180_000 }, () => {
+describe('kim while the server is down', () => {
   it('queues hold in the outbox when another process holds the database, and sends it when the server is back', async () => {
     const home = fresh();
     const holder = await createHost({ home: home.home, env: home.env });
@@ -208,7 +208,7 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
   });
 });
 
-describe('kim chat with a resident server', { timeout: 180_000 }, () => {
+describe('kim chat with a resident server', () => {
   it('shows an open question, takes /answer, and writes exactly one V14 answer through the server', async () => {
     const home = fresh();
     // no judgment run in the background of this test: the typed entries would otherwise be picked up
@@ -251,7 +251,7 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     const done = new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
-    const timer = setTimeout(() => child.kill(), 120_000);
+    const timer = setTimeout(() => child.kill(), WAIT_LIMIT_MS);
     child.stdin.write('/answer 1 b\n');
     child.stdin.end();
     const code = await done;
@@ -275,7 +275,7 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
   });
 });
 
-describe('caller identity over the socket', { timeout: 180_000 }, () => {
+describe('caller identity over the socket', () => {
   it('names the caller from KIM_SESSION_ID or nothing, and refuses to issue a credential to a caller that is not the owner', async () => {
     const home = fresh();
     await startServerProc(home);
@@ -306,7 +306,7 @@ describe('caller identity over the socket', { timeout: 180_000 }, () => {
   });
 });
 
-describe('who writes a milestone row (write-requests.md step 4)', { timeout: 240_000 }, () => {
+describe('who writes a milestone row (write-requests.md step 4)', () => {
   it('a declared session and an unnamed caller still change a status with kim roadmap status, (the rule that refuses every other change is tested in the ledger)', async () => {
     const home = fresh();
     const dir = mkdtempSync(join(tmpdir(), 'kb-ms-'));

@@ -10,6 +10,13 @@ export { client } from '@kimbiseo/contracts';
 export { loadFakeProvider } from './fake-provider.js';
 export type { FakeProviderOptions } from './fake-provider.js';
 
+/**
+ * How long a test waits for a condition before it gives up. It is a guard against a hang, never a measure of speed: a PC that is busy with an editor or another
+ * test run answers ten times slower, and the condition still comes. It stays below the test timeout of `vitest.integration.config.ts`, so a condition that never
+ * comes fails with its own message.
+ */
+export const WAIT_LIMIT_MS = 240_000;
+
 /** Absolute path of the scripted stand-in provider CLI that ships in `@kimbiseo/provider-fake`. Test entry only: the main entry needs no such package. */
 export const fakeProviderCliPath: string = join(createRequire(import.meta.url).resolve('@kimbiseo/provider-fake'), '..', '..', 'fixtures', 'cli.mjs');
 export { storageCases, readOnlyStorageCases, resourceCases, transportCases, machineLinkCases, runCases, runConformance, storageReadHandlers } from '@kimbiseo/registry';

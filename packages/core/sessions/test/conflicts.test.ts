@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WorkspaceConflictError, conflictKey, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, InspectResult, OwnedUnit, Provider, ProviderLookup, RunView, Storage, TraceEvent, VcsConflict, WorkspaceInstance, WorkspaceLookup } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, createLocalLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently, sequentialIds, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
+import { endRuns } from './end-runs.js';
+import type { ReservedRun } from './end-runs.js';
 
 // The VCS conflict outcome of a run (vcs-conflicts.md 3.2 to 4.5): a typed prepare error, the claim of a run and its confirmation by `inspect`.
 
@@ -66,16 +68,21 @@ beforeEach(async () => {
   const strict = await loadFakeProvider({ id: 'p1' });
   const fake: Provider = { ...strict, command: (spec) => strict.command({ ...spec, guards: emptyGuards, context: undefined, instructions: undefined }) };
   const providers: ProviderLookup = { get: (id) => (id === 'p1' ? fake : undefined), list: () => [{ id: 'p1', capabilities: fake.capabilities }] };
-  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: 20_000, workspaces: workspaces() });
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: WAIT_LIMIT_MS, workspaces: workspaces() });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   sessions = client(sessionsContract, t);
 });
 afterEach(async () => {
-  await storage.close();
+  try {
+    await endRuns(reserved);
+  } finally {
+    await storage.close();
+  }
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 
+const reserved: ReservedRun[] = [];
 let n = 0;
 async function reserve(prompt: string, units?: OwnedUnit[]) {
   n++;
@@ -88,12 +95,13 @@ async function reserve(prompt: string, units?: OwnedUnit[]) {
     model: 'test-model',
     profile: 'worker-small',
     attempt: 1,
-    spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: emptyGuards, timeoutSec: 30, runId: 'x' } as never,
+    spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: emptyGuards, timeoutSec: 600, runId: 'x' } as never,
     workspace: { plugin: 'ws', options: {}, project: null, ...(units ? { units } : {}) },
   });
+  reserved.push({ sessions, id: run.id, runDir: run.runDir });
   return run;
 }
-async function until(runId: string, pred: (r: RunView) => boolean, ms = 40_000): Promise<RunView> {
+async function until(runId: string, pred: (r: RunView) => boolean, ms = WAIT_LIMIT_MS): Promise<RunView> {
   const end = Date.now() + ms;
   for (;;) {
     const { run } = await sessions.refresh({ runId });

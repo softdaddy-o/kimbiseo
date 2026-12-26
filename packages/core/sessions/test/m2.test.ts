@@ -9,7 +9,9 @@ import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceE
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions, isToolCallMarkup, policyViolation } from '@kimbiseo/sessions';
-import { removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { endRuns } from './end-runs.js';
+import type { ReservedRun } from './end-runs.js';
+import { removeDirPatiently, WAIT_LIMIT_MS } from '@kimbiseo/sdk/testing';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
 
@@ -47,7 +49,7 @@ async function setup(extra: Record<string, Provider> = {}) {
     runRoot: join(dir, 'runs'),
     link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
-    receiptTimeoutMs: 20_000,
+    receiptTimeoutMs: WAIT_LIMIT_MS,
     workspaces: registry.workspaces,
   });
   const t = createInprocTransport({ validateResponses: true });
@@ -55,6 +57,7 @@ async function setup(extra: Record<string, Provider> = {}) {
   sessions = client(sessionsContract, t);
 }
 
+const reserved: ReservedRun[] = [];
 let n = 0;
 async function reserve(prompt: string, o: { provider?: string; model?: string; spec?: Record<string, unknown>; workspace?: { plugin: string; options?: Record<string, unknown>; project?: string | null } } = {}) {
   n++;
@@ -68,13 +71,14 @@ async function reserve(prompt: string, o: { provider?: string; model?: string; s
     model,
     profile: 'worker-small',
     attempt: 1,
-    spec: { prompt, cwd: join(dir, 'work'), model, profile: 'worker-small', guards: emptyGuards, timeoutSec: 30, runId: 'x', ...(o.spec ?? {}) } as never,
+    spec: { prompt, cwd: join(dir, 'work'), model, profile: 'worker-small', guards: emptyGuards, timeoutSec: 600, runId: 'x', ...(o.spec ?? {}) } as never,
     ...(o.workspace ? { workspace: { plugin: o.workspace.plugin, options: o.workspace.options ?? {}, project: o.workspace.project ?? null } } : {}),
   });
+  reserved.push({ sessions, id: run.id, runDir: run.runDir });
   return run;
 }
 
-async function until(runId: string, pred: (r: RunView) => boolean, ms = 40_000): Promise<RunView> {
+async function until(runId: string, pred: (r: RunView) => boolean, ms = WAIT_LIMIT_MS): Promise<RunView> {
   const end = Date.now() + ms;
   for (;;) {
     const { run } = await sessions.refresh({ runId });
@@ -92,7 +96,11 @@ const named = async (name: string) => (await events()).filter((e) => e.name === 
 
 beforeEach(() => setup());
 afterEach(async () => {
-  await storage.close();
+  try {
+    await endRuns(reserved);
+  } finally {
+    await storage.close();
+  }
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 
