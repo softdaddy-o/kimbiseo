@@ -26,6 +26,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
+// The project is not active, so every plan of these cases is asked for (SV3 `project-not-active`); what code takes without asking is in plan-taken.test.ts.
 async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; questionBriefs?: 'on' } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
@@ -33,7 +34,7 @@ async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; da
   const t = createInprocTransport({ validateResponses: true });
   t.mount(ledgerContract, ledger.handlers);
   const c = client(ledgerContract, t);
-  await c.putProject({ commandId: 'p1', id: 'alpha', title: 'Alpha', status: 'active' });
+  await c.putProject({ commandId: 'p1', id: 'alpha', title: 'Alpha', status: 'planned' });
   const engine = o.engine === undefined ? engineOf([{ actions: [] }]).engine : o.engine;
   const lookup: JudgmentLookup = { get: (id) => (id === 'fake' && engine ? engine : undefined), list: () => (engine ? [{ id: 'fake', llm: false }] : []) };
   const sessions = { active: async () => [] as RunView[], cancel: async () => ({ run: null }), ...(o.sessions ?? {}) };

@@ -15,9 +15,10 @@ const draftSpec = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+// The project is not active, so every plan of these cases is asked for (SV3 `project-not-active`); what code takes without asking is in plan-taken.test.ts.
 async function world() {
   const h = await boot();
-  await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
+  await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' }));
   await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
   return h;
 }
@@ -115,11 +116,12 @@ describe('the answer', () => {
     expect((await milestone(h)).spec?.successCriteria?.[0]?.id).toBe('c1');
   });
 
-  it('a milestone answered with values only is proposed; approve makes it approved', async () => {
+  it('a milestone answered with values only is no approval: code takes the plan when nothing else has to be asked', async () => {
     const h = await world();
     await draft(h, 'milestone', 'm1', draftSpec());
     const ask = (await gaps(h))[0]!;
     const values = { budget: { maxTurns: 9, maxMinutes: 9 }, 'exceptions.other': { id: 'x-other', when: { kind: 'other' }, action: 'hold', reversible: true }, 'scope.forbid': ['secrets/**'] };
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
     expect(await answer(h, ask.id, { values })).toMatchObject({ ok: true, specState: 'proposed', outcome: 'proposed' });
   });
 });

@@ -238,7 +238,7 @@ describe('words alone on a specification question', () => {
   const openGap = async (h: H) => (await h.c.asks({ status: 'open' })).find((a) => a.kind === 'spec_gap');
   async function asked() {
     const h = await boot();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' }));
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
     await draft(h, 'a failed sync is retried');
     return h;
@@ -285,7 +285,7 @@ describe('words alone on a specification question', () => {
     expect(await h.c.specDrafts({ limit: 20 })).toEqual([]);
     const row = { askId: gap.id, taskId: null, milestoneId: 'm1', commentSeq: null, read: false };
     expect(await h.c.typedAnswers({})).toEqual([row]);
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' } as never));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' } as never));
     await draft(h, 'goal two');
     expect(await h.c.typedAnswers({})).toEqual([]);
   });

@@ -2,7 +2,7 @@
 
 A question reaches the owner only with its sentence: what is to be decided, what follows from each option, and which one is recommended. Before that sentence is written, somebody reads the threads that may already hold the owner's answer. A question without a brief, or one the owner has already answered, stays with the coordinator.
 
-Setting: `owner-questions.json` in the config folder. Missing, unreadable or `briefs: "off"`: every question goes to the owner as it is, without a stored sentence (fail open; an installation without a coordinator or a judgment profile needs this).
+Setting: `owner-questions.json` in the config folder. Missing, unreadable or `briefs: "off"`: every question goes to the owner as it is, without a stored sentence (fail open; an installation without a coordinator or a judgment profile needs this). One exception holds with every setting: a plan with a command a model wrote is with the coordinator first (`command-check`).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -38,8 +38,9 @@ Who sees a question is derived on every read and never stored: `briefGaps` is em
 
 | Gap | When |
 |---|---|
+| `command-check` | the question is about a plan with a command a model wrote, and no coordinator (or the owner) has filed its sentence. No judgment run reads for it: the coordinator checks the command, then answers or files the sentence |
 | `unread` | nobody has read for it. This holds for a result to check as well: a conclusion line does not prove that the owner has not answered already |
-| `options` | the question has no options or an item without a proposed value (a session finds the value), or the brief does not explain exactly the options of the question |
+| `options` | the question has no options or an item without a proposed value (a session finds the value), or the brief does not explain exactly the options of the question. A plan that also holds a command a model wrote is the exception: the coordinator who checked it puts it to the owner with the one option `values` (the owner gives the values) |
 | `recommend` | the recommendation is not one of the options |
 | `machine-word` | an internal id, a path of a specification or a status word is in the sentence |
 | `limits`, `checks`, `all-met` | only when it is written: an effect holds a word of `limitWords`; a result to check has no `checks`; "all met" is claimed while a check has no page |
@@ -85,7 +86,9 @@ The reading also gives `pages`: the reports attached to the task and the web add
 
 A run that used its attempts tries again when somebody comments near the question or its source changes. A reading answers, closes and withdraws nothing. The event is `question.brief`.
 
-The budget of a specification is not a question. Turns and minutes can be raised later, so code keeps the one that was stored, else takes the recommended value and records it (`spec.budget_set`). A draft does not replace a budget a person wrote, unless it was written from new words of that person. The approval of a milestone stays a question, with that one item when nothing else is open. Anything that costs money is a filed decision and still goes to the owner.
+The budget of a specification is not a question. Turns and minutes can be raised later, so code keeps the one that was stored, else takes the recommended value and records it (`spec.budget_set`). A draft does not replace a budget a person wrote, unless it was written from new words of that person. It stops nothing and permits nothing.
+
+The approval of a plan is a question only where a person has to decide (SV3 in [core-schema.md](core-schema.md)): a step that cannot be undone, a command a model wrote, a missing value without a proposal, a plan changed after its approval or taken back once, a project that is not active. Everything else code takes, records and can take back (SV4, SV4u). The `approve` item names the reasons in `why`, and the sentence says what is chosen because of them. A plan with a command goes to the coordinator first (gap `command-check`). `kim roadmap plan list` shows what the rule says about each open question; one that nobody has to answer is taken back with a reason (`kim roadmap plan withdraw`), never deleted. Anything that costs money is a filed decision and still goes to the owner.
 
 ## Surfaces
 

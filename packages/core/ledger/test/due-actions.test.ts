@@ -141,7 +141,7 @@ describe('ledger.dueActions (T7)', () => {
 
   it('escalate: moves the question to the next actor of the chain, once per chain step', async () => {
     const h = await boot();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: {} }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned', settings: {} }));
     await h.storage.namespace('ledger').transaction((tx) => tx.update('projects', 'alpha', { settings: { actors: { escalation: ['person:owner', 'person:lead'] } } }));
     const a = await toAsking(h, { title: 'asks', project: 'alpha' } as never);
     await patchAsk(h, a.askId, { dueAt: h.iso(HOUR), onDue: 'escalate' });
@@ -165,7 +165,7 @@ describe('ledger.dueActions (T7)', () => {
 
   it('cancel: a milestone question holds no task, so it is cancelled with an event', async () => {
     const h = await boot();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: {} }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned', settings: {} }));
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
     const spec = { goal: 'g', detail: 'd', output: { artifactKind: 'result' }, successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'file', path: 'out.txt' } }] };
     await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec, recommend: {} }] } as never);

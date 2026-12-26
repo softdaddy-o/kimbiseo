@@ -1,8 +1,8 @@
 // Elicitation of a milestone specification (core-schema 5.3b, SP1b): SV2 draft, SV3 the question, SV4 proposal by code, SV5 the answer, SV6 the limit
 // of two questions, and the list of drafts a judgment run may fill in (J4). Code decides every step; a model only drafts and relays.
 // Only milestones are drafted and asked: individual tasks stay micro or light (follow-up SP1e).
-import type { IdFactory, Rec, Spec as SpecT, SpecGapItem, Tx } from '@kimbiseo/contracts';
-import { SPEC_GAP_QUESTION_LIMIT, SPEC_RECOMMENDED, questionText, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths } from '@kimbiseo/contracts';
+import type { IdFactory, PlanAskReason, PlanTaken, Rec, Spec as SpecT, SpecGapItem, Tx } from '@kimbiseo/contracts';
+import { SPEC_GAP_QUESTION_LIMIT, SPEC_RECOMMENDED, questionText, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths, takeProposed } from '@kimbiseo/contracts';
 import type { Env } from './decide.js';
 import { assertMilestone } from './invariants.js';
 import { sameSpec } from './specs.js';
@@ -64,17 +64,27 @@ export function createElicitation(d: ElicitDeps) {
   const usedOf = (asks: Rec[]): number => asks.filter((x) => x.status === 'answered').length;
 
   const seenAt = async (tx: Tx, o: Owner, type: string): Promise<boolean> =>
-    (await tx.find('events', { where: { taskId: o.subjectId, type }, limit: 200 })).some((e) => (e.payload as Rec | null)?.specRev === o.specRev);
+    (await tx.find('events', { where: { taskId: o.subjectId, type }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 200 })).some((e) => (e.payload as Rec | null)?.specRev === o.specRev);
   /** The one test of "this milestone is to be split" (SV6): it used its questions, or code requested a split for this `specRev` (an answer that changed nothing while the gate still fails). */
   const splitWanted = async (tx: Tx, o: Owner, asks: Rec[]): Promise<boolean> => usedOf(asks) >= SPEC_GAP_QUESTION_LIMIT || (await seenAt(tx, o, 'spec.split_requested'));
 
-  /** The owner's words that no draft has read yet (SV5w): a question was answered in words alone and no `spec.drafted` event names it, whatever changed the specification since. */
+  /** The events of one type about this milestone, oldest first. */
+  const eventsOf = async (tx: Tx, o: Owner, type: string): Promise<Rec[]> => (await tx.find('events', { where: { taskId: o.subjectId, type }, orderBy: [{ field: 'seq' }], limit: 1000 })) as Rec[];
+
+  /**
+   * The owner's words that no draft has read yet: a question that was answered in words alone (SV5w), or the reason of a plan that was taken back (SV4u, `undo:<specRev>`), that no
+   * `spec.drafted` event names, whatever changed the specification since.
+   */
   const wordsOf = async (tx: Tx, o: Owner, asks: Rec[]): Promise<{ askId: string; text: string } | null> => {
     const inWords = asks.filter((x) => x.status === 'answered' && typeof (x.answer as Rec | null)?.text === 'string');
-    if (inWords.length === 0) return null;
-    const read = new Set((await tx.find('events', { where: { taskId: o.subjectId, type: 'spec.drafted' }, limit: 1000 })).map((e) => (e.payload as Rec | null)?.readWords));
-    const ask = inWords.filter((x) => !read.has(x.id)).sort((a, b) => String(a.answeredAt).localeCompare(String(b.answeredAt))).at(-1);
-    return !ask ? null : { askId: ask.id as string, text: (ask.answer as Rec).text as string };
+    const words = [
+      ...inWords.map((x) => ({ askId: x.id as string, text: (x.answer as Rec).text as string, at: String(x.answeredAt) })),
+      ...(await eventsOf(tx, o, 'spec.taken_back')).map((e) => ({ askId: `undo:${String((e.payload as Rec).specRev)}`, text: String((e.payload as Rec).reason), at: String(e.at) })),
+    ];
+    if (words.length === 0) return null;
+    const read = new Set((await eventsOf(tx, o, 'spec.drafted')).map((e) => (e.payload as Rec | null)?.readWords));
+    const last = words.filter((x) => !read.has(x.askId)).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+    return last ? { askId: last.askId, text: last.text } : null;
   };
 
   /** Writes `spec.split_requested` once for a `specRev`. */
@@ -83,22 +93,40 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /**
-   * SV4, SV6 and SV3 in this order, for a draft milestone. A milestone with nothing missing, nothing risky and a budget of a person is proposed by code; otherwise one
-   * `spec_gap` question is opened for this `specRev` and never again for it, and a milestone that used its two questions is asked to be split,
-   * with no third question.
+   * The one rule of what a person is asked about a plan (SV3) and what code takes (SV4). `why` is empty: code takes the plan with its proposed values. It is not: only a person may say yes.
+   * An approval is remembered by its event; what it covered is not stored, so every change that ended an approval (`keepsApproval`) is asked for.
+   */
+  async function planRule(tx: Tx, o: Owner, recommend: Record<string, unknown>): Promise<{ spec: SpecT; taken: PlanTaken[]; unusable: string[]; why: PlanAskReason[] }> {
+    const p = takeProposed(o.spec, recommend);
+    const why = [...p.why];
+    if ((await eventsOf(tx, o, 'spec.approved')).length > 0 || (await eventsOf(tx, o, 'spec.set')).some((e) => (e.payload as Rec | null)?.specState === 'approved')) why.push('changed-after-approval');
+    if ((await eventsOf(tx, o, 'spec.taken_back')).length > 0) why.push('taken-back');
+    if ((await tx.get('projects', o.project))?.status !== 'active') why.push('project-not-active');
+    return { spec: p.spec, taken: p.taken, unusable: p.unusable, why };
+  }
+
+  /**
+   * SV4, SV6 and SV3 in this order, for a draft milestone. A plan that no person has to be asked about (`planRule`) is taken by code with its proposed values: it becomes `proposed`,
+   * never `approved`, and one event says what was taken and how to take it back. Otherwise one `spec_gap` question is opened for this `specRev` and never again for it, and a milestone that
+   * used its two questions is asked to be split, with no third question.
    */
   async function gateEval(tx: Tx, env: Env, id: string, recommend: Record<string, unknown> = {}): Promise<Gated> {
     const o = await owner(tx, id);
     if (!o || o.closed || o.specState !== 'draft') return { outcome: 'none' };
     const a = analyse(o);
     const at = stampOf(env);
-    // The turns and minutes are no item, but a milestone whose budget no person wrote still needs a person's approval to start: it is asked with that one item, not left `proposed` where nobody is told.
-    if (a.missing.length === 0 && a.risk.length === 0 && o.spec?.basis?.budget?.source === 'user') {
-      await tx.update('milestones', o.id, { specState: 'proposed' });
-      await event(tx, o, env, 'spec.proposed', 'code', { by: 'gate' });
+    const rule = await planRule(tx, o, recommend);
+    const asks = await gapAsks(tx, o);
+    if (rule.why.length === 0) {
+      if (!sameSpec(o.spec, rule.spec)) o.specRev += 1;
+      o.spec = rule.spec;
+      await tx.update('milestones', o.id, { spec: o.spec, specRev: o.specRev, specState: 'proposed' });
+      for (const x of asks.filter((q) => q.status === 'open')) await tx.update('asks', x.id as string, { status: 'cancelled' });
+      // The budget is information: nothing stops at it.
+      await event(tx, o, env, 'spec.proposed', 'code', { by: 'gate', taken: rule.taken, budget: o.spec.budget ?? null, undo: `kim roadmap plan undo ${o.id} --reason <why>` });
+      await assertMilestone(tx, o.id);
       return { outcome: 'proposed' };
     }
-    const asks = await gapAsks(tx, o);
     const subject = `spec-gap:${o.specRev}`;
     const same = asks.find((x) => x.subject === subject && x.status === 'open');
     if (same) return { outcome: 'asked', askId: same.id as string };
@@ -110,7 +138,8 @@ export function createElicitation(d: ElicitDeps) {
       await requestSplit(tx, env, o, used);
       return { outcome: 'split-requested' };
     }
-    const items: SpecGapItem[] = [...specGapItems(a.missing, a.risk, o.spec, recommend), { path: 'approve', reason: 'approve', recommend: true }];
+    const gaps = specGapItems(a.missing, a.risk, o.spec, recommend).map(({ recommend: value, ...i }) => (value === undefined || rule.unusable.includes(i.path) ? i : { ...i, recommend: value }));
+    const items: SpecGapItem[] = [...gaps, { path: 'approve', reason: 'approve', recommend: true, why: rule.why }];
     const all = items.every((i) => i.recommend !== undefined);
     const askId = d.ids();
     await tx.insert('asks', {
@@ -133,7 +162,7 @@ export function createElicitation(d: ElicitDeps) {
       answeredBy: null,
       fromWait: null,
     });
-    await event(tx, o, env, 'spec.gap_asked', 'code', { askId, items: items.map((i) => i.path) });
+    await event(tx, o, env, 'spec.gap_asked', 'code', { askId, items: items.map((i) => i.path), why: rule.why });
     await assertMilestone(tx, o.id);
     return { outcome: 'asked', askId };
   }
@@ -181,6 +210,12 @@ export function createElicitation(d: ElicitDeps) {
     const parsed = SpecGapAnswer.safeParse(req.answer);
     if (!parsed.success) return { ok: false, reason: 'answer-invalid' };
     const ans = parsed.data;
+    // The approval is an item of the question like the others, so it may come as the value of that item (`--value approve=false`).
+    // Two answers that differ, or one that is not exactly a yes or a no, are no answer.
+    const YES_NO = new Map<unknown, boolean>([[true, true], ['true', true], [false, false], ['false', false]]);
+    const said = [ans.approve, ans.values?.approve].filter((x) => x !== undefined).map((x) => YES_NO.get(x));
+    if (said.some((x) => x === undefined || x !== said[0])) return { ok: false, reason: 'answer-invalid:approve' };
+    const yes = said[0];
     const ask = await tx.get('asks', req.askId);
     if (!ask) return { ok: false, reason: 'no-such-ask' };
     if (ask.kind !== 'spec_gap') return { ok: false, reason: 'not-a-spec-gap' };
@@ -191,7 +226,7 @@ export function createElicitation(d: ElicitDeps) {
     if (ask.ownerKind !== 'milestone') return { ok: false, reason: 'owner-must-be-milestone' };
     const o = await owner(tx, ask.ownerId as string);
     if (!o) return { ok: false, reason: 'no-such-owner' };
-    if (ask.subject !== `spec-gap:${o.specRev}`) return { ok: false, reason: 'spec-gap-stale' };
+    if (ask.subject !== `spec-gap:${o.specRev}` || o.specState !== 'draft') return { ok: false, reason: 'spec-gap-stale' };
     if (ans.text !== undefined) {
       // SV5w: words alone fill no item and approve nothing. The milestone stays a draft and goes back to the drafting run (J4), which reads them (`wordsOf`).
       // `specRev` goes up although the specification is the same: a draft written before the words is refused by its `expectSpecRev`, and the next draft may ask again.
@@ -206,6 +241,8 @@ export function createElicitation(d: ElicitDeps) {
     for (const item of (ask.items ?? []) as SpecGapItem[]) {
       if (item.path === 'approve') continue;
       const value = ans.values?.[item.path] ?? (ans.choice === 'accept-recommended' ? item.recommend : undefined);
+      // A no needs no values: the ones that were given are kept.
+      if (value === undefined && yes === false) continue;
       if (value === undefined) return { ok: false, reason: `answer-incomplete:${item.path}` };
       const w = setSpecValueAt(spec, item.path, value);
       if (!w) return { ok: false, reason: `answer-path-invalid:${item.path}` };
@@ -227,18 +264,78 @@ export function createElicitation(d: ElicitDeps) {
     await event(tx, o, env, 'spec.set', req.actor, { changed, askId: req.askId, ...(req.via ? { via: req.via } : {}) });
     const a = analyse(o);
     let outcome: string;
-    if (a.missing.length === 0 && a.risk.length === 0) {
-      // A milestone is approved when the person said so (`approve` or accept-recommended), otherwise proposed.
-      const to = ans.approve === true || ans.choice === 'accept-recommended' ? 'approved' : 'proposed';
-      await tx.update('milestones', o.id, { specState: to, importedBy: null });
-      o.specState = to;
-      await event(tx, o, env, to === 'approved' ? 'spec.approved' : 'spec.proposed', req.actor, { by: 'answer', askId: req.askId });
-      outcome = to;
+    if (a.missing.length === 0 && a.risk.length === 0 && yes !== false && (yes === true || ans.choice === 'accept-recommended')) {
+      await tx.update('milestones', o.id, { specState: 'approved', importedBy: null });
+      o.specState = 'approved';
+      await event(tx, o, env, 'spec.approved', req.actor, { by: 'answer', askId: req.askId });
+      outcome = 'approved';
+    } else if (yes === false || (a.missing.length === 0 && a.risk.length === 0 && !changed)) {
+      // The person said no, or was asked for nothing but a yes and gave none: the plan is not taken by code later, and it is not a plan to split. It is a draft that was taken back (SV4u).
+      o.specRev += 1;
+      await tx.update('milestones', o.id, { specRev: o.specRev });
+      await event(tx, o, env, 'spec.taken_back', req.actor, { reason: 'The question about this plan was answered without a yes.' });
+      outcome = 'taken-back';
     } else {
+      // Values without a word about the approval: the one rule says whether code may take the plan now (SV4) or a reason to ask is left (SV3).
       outcome = (await gateEval(tx, env, o.id)).outcome;
+      const now = await owner(tx, o.id);
+      if (now) Object.assign(o, { specRev: now.specRev, specState: now.specState });
     }
     await assertMilestone(tx, o.id);
     return { ok: true, ownerKind: 'milestone', ownerId: o.id, specRev: o.specRev, specState: o.specState, outcome };
+  }
+
+  /** Closes the open question of a milestone whose plan is no draft any more. */
+  async function closeOpen(tx: Tx, id: string): Promise<void> {
+    const o = await owner(tx, id);
+    for (const x of o ? await gapAsks(tx, o) : []) if (x.status === 'open') await tx.update('asks', x.id as string, { status: 'cancelled' });
+  }
+
+  /** The values a question proposes, by path: what code would take in its place. A question for an older `specRev` says nothing about the plan of now. */
+  const proposedOf = (o: Owner, ask: Rec): Record<string, unknown> =>
+    ask.subject !== `spec-gap:${o.specRev}` ? {} : Object.fromEntries(((ask.items ?? []) as SpecGapItem[]).filter((i) => i.path !== 'approve' && i.recommend !== undefined).map((i) => [i.path, i.recommend]));
+
+  /** SV5x: takes an open question back. The row stays (`cancelled`), the event keeps the reason, and the gate runs at once, so the plan is taken and not asked for again. */
+  async function withdraw(tx: Tx, env: Env, a: { askId: string; reason: string; actor: string }): Promise<(Rejected & { why?: PlanAskReason[] }) | { ok: true; askId: string; milestoneId: string; specState: Owner['specState'] }> {
+    const ask = await tx.get('asks', a.askId);
+    if (!ask) return { ok: false, reason: 'no-such-ask' };
+    if (ask.kind !== 'spec_gap' || ask.ownerKind !== 'milestone') return { ok: false, reason: 'not-a-spec-gap' };
+    if (ask.status !== 'open') return { ok: false, reason: 'ask-not-open' };
+    const o = await owner(tx, ask.ownerId as string);
+    if (!o) return { ok: false, reason: 'no-such-owner' };
+    const recommend = proposedOf(o, ask);
+    const { why } = await planRule(tx, o, recommend);
+    if (!o.closed && o.specState === 'draft' && why.length > 0) return { ok: false, reason: 'question-still-needed', why };
+    await tx.update('asks', a.askId, { status: 'cancelled' });
+    await event(tx, o, env, 'spec.gap_withdrawn', a.actor, { askId: a.askId, reason: a.reason });
+    await gateEval(tx, env, o.id, recommend);
+    return { ok: true, askId: a.askId, milestoneId: o.id, specState: (await owner(tx, o.id))?.specState ?? o.specState };
+  }
+
+  /** SV4u: takes back a plan that code took. `specRev` goes up, as in SV5w, so a draft written before the words is refused. */
+  async function undo(tx: Tx, env: Env, a: { milestoneId: string; reason: string; actor: string }): Promise<Rejected | { ok: true; milestoneId: string; specRev: number; specState: Owner['specState'] }> {
+    const o = await owner(tx, a.milestoneId);
+    if (!o) return { ok: false, reason: 'no-such-milestone' };
+    if (o.closed) return { ok: false, reason: 'owner-closed' };
+    if (o.specState !== 'proposed') return { ok: false, reason: 'plan-not-proposed' };
+    o.specRev += 1;
+    await tx.update('milestones', o.id, { specRev: o.specRev, specState: 'draft' });
+    await event(tx, o, env, 'spec.taken_back', a.actor, { reason: a.reason });
+    return { ok: true, milestoneId: o.id, specRev: o.specRev, specState: 'draft' };
+  }
+
+  /** The open questions about a plan with what the rule says now. Read only. */
+  async function questions(tx: Tx): Promise<Array<{ askId: string; milestoneId: string; title: string; projectId: string; since: string; verdict: 'take' | 'ask' | 'closed'; why: PlanAskReason[]; taken: string[] }>> {
+    const out: Awaited<ReturnType<typeof questions>> = [];
+    for (const ask of (await tx.find('asks', { where: { status: 'open', kind: 'spec_gap' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })) as Rec[]) {
+      if (ask.ownerKind !== 'milestone') continue;
+      const o = await owner(tx, ask.ownerId as string);
+      if (!o) continue;
+      const over = o.closed || o.specState !== 'draft';
+      const rule = over ? { why: [], taken: [] } : await planRule(tx, o, proposedOf(o, ask));
+      out.push({ askId: ask.id as string, milestoneId: o.id, title: o.title, projectId: o.project, since: String(ask.createdAt), verdict: over ? 'closed' : rule.why.length > 0 ? 'ask' : 'take', why: rule.why, taken: rule.taken.map((t) => t.path) });
+    }
+    return out;
   }
 
   /** The model's proposal to split a milestone that used its questions. It changes nothing but the record: a person decides (G1). */
@@ -333,5 +430,5 @@ export function createElicitation(d: ElicitDeps) {
     return !o || o.closed ? null : wordsOf(tx, o, await gapAsks(tx, o));
   }
 
-  return { gateEval, draft, answer, proposeSplit, drafts, staleGaps, markStale, unreadWords };
+  return { gateEval, draft, answer, closeOpen, withdraw, undo, questions, proposeSplit, drafts, staleGaps, markStale, unreadWords };
 }

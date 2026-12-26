@@ -7,9 +7,10 @@ import type { H } from './helpers.js';
 const DAY = 24 * 60 * 60 * 1000;
 const spec = { goal: 'a failed sync is retried', detail: 'bounded retry', output: { artifactKind: 'result' }, successCriteria: [{ id: 'c1', text: 'retried', required: true, check: { kind: 'file', path: 'out/r.md', exists: true } }], scope: { allow: ['src'], forbid: ['secrets/**'] } };
 
+// The project is not active, so every plan of these cases is asked for (SV3 `project-not-active`); what code takes without asking is in plan-taken.test.ts.
 async function world(settings: Record<string, unknown> = {}) {
   const h = await boot();
-  await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings }));
+  await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned', settings }));
   await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
   await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec, recommend: {} }] } as never);
   return h;
@@ -51,7 +52,7 @@ describe('a stale specification question (SV20)', () => {
 
   it('a task that is ready runs with no specification gate call: a ready task of no milestone has no spec_gap question however long it waits', async () => {
     const h = await boot();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' }));
     const t = await ok(h.c.create({ commandId: h.cid(), title: 'read it', actor: 'user', project: 'alpha', state: 'ready' } as never));
     h.clock.advance(30 * DAY);
     expect(await h.c.markStaleSpecGaps({})).toEqual({ marked: 0, open: 0 });

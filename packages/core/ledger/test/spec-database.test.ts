@@ -46,7 +46,7 @@ describe('the specification on the real database', () => {
     const t = createInprocTransport({ validateResponses: true });
     t.mount(ledgerContract, ledger.handlers);
     const c = client(ledgerContract, t);
-    await c.putProject({ commandId: 'p', id: 'alpha', title: 'Alpha', status: 'active' });
+    await c.putProject({ commandId: 'p', id: 'alpha', title: 'Alpha', status: 'planned' });
     await c.putMilestone({ commandId: 'm', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
     expect(await c.specDrafts({ limit: 5 })).toMatchObject([{ ownerKind: 'milestone', ownerId: 'm1', questionsUsed: 0 }]);
     const draft = { goal: 'a failed sync is retried', detail: 'bounded retry', output: { artifactKind: 'result' }, successCriteria: spec().successCriteria, scope: { allow: ['src'], forbid: ['secrets'] } };

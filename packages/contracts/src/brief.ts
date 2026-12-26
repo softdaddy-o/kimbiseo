@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { asksForCommand } from './spec.js';
+import type { SpecGapItem } from './spec.js';
 
 /**
  * The brief of an open question (docs/architecture/question-brief.md): what is to be decided in one sentence, what follows from each option, and which one is
@@ -73,6 +75,8 @@ export interface BriefAsk {
   options: readonly string[];
   recommend: string | null;
   assignee?: string | null;
+  /** The items of a question about a plan (`spec_gap`). */
+  items?: readonly SpecGapItem[] | null;
   /** The brief that is stored now. */
   brief?: AskBrief | null | undefined;
 }
@@ -132,7 +136,7 @@ const MACHINE_WORDS: readonly RegExp[] = [
 export const hasMachineWord = (s: string): boolean => MACHINE_WORDS.some((r) => r.test(s));
 
 /** The names `briefGaps` can return. `unread`: nobody has read for this question yet. `answered` and `not-for-owner`: the reading found that the owner is not to be asked. `unrecorded`: only an unmarked report of the owner's words settles it. `shown` (on writing only): the owner already has the question, so such a report does not take it back. `owner-commented`: the owner said something since. */
-export type BriefGap = 'unread' | 'answered' | 'not-for-owner' | 'unrecorded' | 'shown' | 'options' | 'recommend' | 'machine-word' | 'limits' | 'checks' | 'all-met' | 'owner-commented';
+export type BriefGap = 'command-check' | 'unread' | 'answered' | 'not-for-owner' | 'unrecorded' | 'shown' | 'options' | 'recommend' | 'machine-word' | 'limits' | 'checks' | 'all-met' | 'owner-commented';
 
 /** How long a comment of the owner keeps a question off the owner's list while it is read for again; after that it comes back with a line that says so. A judgment run that does not work must not swallow a question. */
 export const BRIEF_HIDE_MS = 2 * 60 * 60 * 1000;
@@ -145,6 +149,11 @@ export function unsearched(searched: readonly SearchedThread[], required: readon
   return required.filter((r) => (read.get(r.taskId) ?? -1) < r.upTo).map((r) => r.taskId);
 }
 
+/** The one option of a sentence for a plan that holds a command and lacks a value nobody proposed: the owner gives the values. It is no button: the question is answered with values or words. */
+export const GIVE_VALUES = 'values';
+/** The options a sentence explains: those of the question. Such a plan has none, and a coordinator who checked the command must be able to put it to the owner. */
+export const briefOptionsOf = (ask: BriefAsk): readonly string[] => (ask.options.length === 0 && ask.kind === 'spec_gap' && asksForCommand(ask.items ?? []) ? [GIVE_VALUES] : ask.options);
+
 /** What is wrong with the sentence of a `ready` brief for this question; empty for the other states. `words`: also the rules that need the words of the installation (on writing). */
 export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief, words?: BriefWords): BriefGap[] {
   if (brief.state === 'unrecorded' && words && ask.brief?.state === 'ready') return ['shown'];
@@ -152,7 +161,8 @@ export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief, words
   const out: BriefGap[] = [];
   // Every option of the question is explained and none is added: the buttons are the options of the question.
   const ids = brief.options.map((o) => o.id);
-  if (ask.options.length === 0 || new Set(ids).size !== ids.length || ids.length !== ask.options.length || !ask.options.every((o) => ids.includes(o))) out.push('options');
+  const options = briefOptionsOf(ask);
+  if (options.length === 0 || new Set(ids).size !== ids.length || ids.length !== options.length || !options.every((o) => ids.includes(o))) out.push('options');
   if (!ids.includes(brief.recommend)) out.push('recommend');
   if ([brief.what, brief.recommendWhy, ...brief.options.flatMap((o) => [o.label, o.effect, o.limits ?? '']), ...brief.checks.flatMap((c) => [c.text, c.page?.name ?? ''])].some(hasMachineWord)) out.push('machine-word');
   if (words) {
@@ -168,7 +178,7 @@ export function briefFlaws(ask: BriefAsk, brief: AskBriefInput | AskBrief, words
 /** What to tell a writer about a flaw. */
 export function flawText(f: BriefGap, ask: BriefAsk): string {
   switch (f) {
-    case 'options': return `options must explain exactly: ${ask.options.join(', ')}`;
+    case 'options': return `options must explain exactly: ${briefOptionsOf(ask).join(', ')}`;
     case 'recommend': return 'recommend must be one of the options';
     case 'machine-word': return 'the sentence holds an internal id or a machine word';
     case 'limits': return 'an effect says what starts, ends or changes; put what is forbidden or left out into `limits`';
@@ -182,11 +192,17 @@ export function flawText(f: BriefGap, ask: BriefAsk): string {
 /** Whether a question is one the owner is only asked with a brief. A question that names one actor, a stop of the installation's policy (it has no options to explain), and a filed decision (it has the same fields already) are none. */
 export const wantsBrief = (ask: BriefAsk): boolean => !ask.assignee && !ask.subject?.startsWith('policy:') && BRIEF_KINDS.includes(ask.kind);
 
+const byPerson = (brief: AskBrief | null): boolean => brief !== null && /^(?:user$|coordinator:)/.test(brief.by);
+/** A plan with a command a model wrote is looked at by a coordinator first: only a sentence that a coordinator (or the owner) filed puts it to the owner. */
+const waitsForCoordinator = (ask: BriefAsk, brief: AskBrief | null): boolean => ask.kind === 'spec_gap' && asksForCommand(ask.items ?? []) && !byPerson(brief);
+
 /** Why this question is not put to the owner now; empty means it is. A question without a sentence never goes to the owner, however long it waits: a health signal tells a coordinator. */
 export function briefGaps(ask: BriefAsk, brief: AskBrief | null, news: BriefNews, nowMs: number): BriefGap[] {
   if (!wantsBrief(ask)) return [];
+  // First, whatever else is missing.
+  if (waitsForCoordinator(ask, brief)) return ['command-check'];
   // An item without a proposed value: a session finds the value, so there is nothing to read for and nothing to ask the owner.
-  if (ask.options.length === 0) return ['options'];
+  if (briefOptionsOf(ask).length === 0) return ['options'];
   if (brief === null) return ['unread'];
   if (brief.state !== 'ready') return [brief.state];
   const out = briefFlaws(ask, brief);
@@ -196,13 +212,13 @@ export function briefGaps(ask: BriefAsk, brief: AskBrief | null, news: BriefNews
 
 /** Since when the question waits to be read for, and whether a judgment run should do it now. Null: there is nothing new to read. */
 export function briefReread(ask: BriefAsk & { createdAt: string }, brief: AskBrief | null, news: BriefNews, nowMs: number): { since: string; due: boolean } | null {
-  if (!wantsBrief(ask) || ask.options.length === 0) return null;
+  if (!wantsBrief(ask) || ask.options.length === 0 || waitsForCoordinator(ask, brief)) return null;
   if (brief === null) return { since: ask.createdAt, due: true };
   const first = (...at: (string | null)[]): string | undefined => at.filter((x): x is string => x !== null).sort()[0];
   const words = first(news.owner, news.record);
   if (words !== undefined) return { since: words, due: true };
   // What a coordinator or the owner filed is their judgment: another comment of a coordinator does not have it read for again, words of the owner do.
-  if (news.other === null || /^(?:user$|coordinator:)/.test(brief.by)) return null;
+  if (news.other === null || byPerson(brief)) return null;
   return { since: news.other, due: nowMs - Date.parse(brief.at) >= BRIEF_REREAD_MS };
 }
 
@@ -210,7 +226,10 @@ export function briefReread(ask: BriefAsk & { createdAt: string }, brief: AskBri
 export const readySentence = (brief: AskBrief | null | undefined): Extract<AskBrief, { state: 'ready' }> | null => (brief?.state === 'ready' ? brief : null);
 
 /** The option that is recommended to the owner: the one of the sentence they read, else the one the question was asked with. Every list, card and `--accept-recommended` takes it from here. */
-export const recommendOf = (ask: { recommend: string | null; brief?: AskBrief | null | undefined }): string | null => readySentence(ask.brief)?.recommend ?? ask.recommend;
+export const recommendOf = (ask: { recommend: string | null; brief?: AskBrief | null | undefined }): string | null => {
+  const r = readySentence(ask.brief)?.recommend;
+  return r === undefined || r === GIVE_VALUES ? ask.recommend : r;
+};
 
 /** Why a question is not put to the owner, for a coordinator. */
 export function heldBackText(s: BriefStanding): string {
@@ -220,6 +239,7 @@ export function heldBackText(s: BriefStanding): string {
   if (b?.state === 'unrecorded') return `#${b.entry.taskId} entry ${b.entry.seq} reports words of the owner that may settle it: record them with kim chat --task ${b.entry.taskId} --owner-words "<words>"`;
   if (s.gaps.includes('owner-commented')) return 'the owner commented since; it is read for again and comes back within two hours';
   if (s.gaps.includes('options')) return 'there is nothing to choose from (no options, or an item without a proposed value): find the value, or file a decision with options';
+  if (s.gaps.includes('command-check')) return 'the plan holds a command a model wrote: check the command first; answer it, or file a sentence for the owner with kim todo brief';
   if (b === null) return 'nobody has read for an earlier answer yet';
   return `its sentence has a flaw (${s.gaps.join(', ')})`;
 }

@@ -388,7 +388,7 @@ describe('a specification gap (2198)', () => {
   const spec = { goal: 'a failed sync is retried', detail: 'add a bounded retry', output: { artifactKind: 'result' }, successCriteria: [{ id: 'c1', text: 'retried', required: true, check: { kind: 'file', path: 'out/r.md', exists: true } }], scope: { allow: ['src'], forbid: ['secrets/**'] } };
   it('the tasks of the milestone and the tasks its goal names must be read; the answer there is found', async () => {
     const h = await on();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' }));
     const named = await mk(h, { title: 'ordered elsewhere' });
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry', detail: `ordered in #${named.id}` } }));
     await say(h, named.id, 'Do it now.');
@@ -405,7 +405,7 @@ describe('a specification gap (2198)', () => {
 
   it('the budget is not an item: code takes the recommended one and records it', async () => {
     const h = await on();
-    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'planned' }));
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
     await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec, recommend: { budget: { maxTurns: 40, maxMinutes: 90 } } }] } as never);
     const m = (await h.c.milestones({ projectId: 'alpha' }))[0]!;

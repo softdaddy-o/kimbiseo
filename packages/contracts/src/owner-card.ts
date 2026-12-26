@@ -1,6 +1,7 @@
 import { DecisionMeta, decisionFieldsMissing } from './decision.js';
 import { heldBackText, isReadablePage, readySentence } from './brief.js';
 import type { AskBrief, BriefStanding } from './brief.js';
+import type { PlanAskReason } from './spec.js';
 
 // The owner card (docs/architecture/owner-card.md 2): what the owner needs to act in under a minute. A derived read model, never stored: each row has one source field, the CLI prints the
 // rows and the web draws the same rows, so the web shows nothing the CLI lacks. Pure: no I/O.
@@ -118,7 +119,7 @@ export interface CardAsk {
   options: readonly string[];
   recommend: string | null;
   createdAt: string;
-  items?: readonly { path: string; reason: string; recommend?: unknown }[] | null;
+  items?: readonly { path: string; reason: string; recommend?: unknown; why?: readonly PlanAskReason[] | undefined }[] | null;
 }
 export interface CardSource {
   /** The decision meta of a decision item. */
@@ -189,6 +190,16 @@ export function ownerCardOfReview(item: { id: string; taskId: string | null; tit
   };
 }
 
+/** Why a plan is asked for, for the reader of the card. */
+const PLAN_WHY: Record<PlanAskReason, string> = {
+  irreversible: 'it holds a step that cannot be undone',
+  'command-check': 'it holds a command a model wrote',
+  missing: 'a value is missing and nothing is proposed for it',
+  'changed-after-approval': 'it was changed after it had been approved',
+  'taken-back': 'it was taken back once',
+  'project-not-active': 'its project is not active',
+};
+
 /** The card of a specification gap: every open item with its reason and the proposed value, and one command per way to answer. */
 export function ownerCardOfSpecGap(item: { id: string; title: string; since: string }, ask: CardAsk): OwnerCard {
   const items = ask.items ?? [];
@@ -202,7 +213,7 @@ export function ownerCardOfSpecGap(item: { id: string; title: string; since: str
     rows.push({
       key: `item:${i.path}`,
       label: `Item ${i.path}`,
-      list: [i.reason === 'approve' ? 'the approval of the milestone' : `${i.reason}`, proposed, i.recommend === undefined ? `give: --value ${i.path}=<value>` : `accept it, or give your own: --value ${i.path}=<value>`],
+      list: [i.reason === 'approve' ? 'the approval of the milestone' : `${i.reason}`, ...(i.why ?? []).map((w) => `asked because ${PLAN_WHY[w]}`), ...(i.reason === 'approve' ? ['yes: the values above count as yours and the plan is approved', 'no (--value approve=false): the plan stays a draft and is written again'] : []), proposed, i.recommend === undefined ? `give: --value ${i.path}=<value>` : `accept it, or give your own: --value ${i.path}=<value>`],
     });
   }
   const all = items.length > 0 && items.every((i) => i.recommend !== undefined);
@@ -234,6 +245,8 @@ export function ownerCardOfBrief(card: OwnerCard, itemId: string, ask: CardAsk, 
   const kept = card.rows.filter((r) => r.key === 'landing' || (r.key === 'conclusion' && b.checks.length === 0));
   const seen = { shown: { word: 'open it here' }, said: { word: 'only the result says so' }, open: { word: 'not reached' } };
   const undo = card.rows.filter((r) => r.key === 'undo');
+  // A plan that lacks a value nobody proposed has no option to press: which values, and the command that gives them, stay on the card.
+  const values = ask.options.length === 0 && (ask.items ?? []).length > 0;
   return {
     kind: card.kind,
     rows: [
@@ -243,9 +256,10 @@ export function ownerCardOfBrief(card: OwnerCard, itemId: string, ask: CardAsk, 
       ...(b.checks.length > 0 ? [{ key: 'evidence', label: 'What it must show', ...listOf(b.checks.map((c) => ({ head: c.text, notes: [{ ...seen[c.state], text: c.page?.name ?? '', ...(c.page ? { link: c.page.url } : {}) }] }))) }] : []),
       { key: 'options', label: 'Options', ...listOf(b.options.map((o) => ({ head: o.label, notes: [{ word: 'then', text: o.effect }, ...(o.limits ? [{ word: 'limits', text: o.limits }] : [])] }))) },
       { key: 'recommend', label: 'Recommended', text: `${label(b.recommend)}: ${b.recommendWhy}` },
+      ...(values ? card.rows.filter((r) => r.key.startsWith('item:')) : []),
       ...undo,
     ],
-    answerWith: [...ask.options.map((id) => `${id}  kim todo answer ${itemId} ${id === 'accept-recommended' ? '--accept-recommended' : id}   [button: ${label(id)}]`), ownWordsLine(`kim todo answer ${itemId}`)],
+    answerWith: values ? card.answerWith : [...ask.options.map((id) => `${id}  kim todo answer ${itemId} ${id === 'accept-recommended' ? '--accept-recommended' : id}   [button: ${label(id)}]`), ownWordsLine(`kim todo answer ${itemId}`)],
     missing: [],
   };
 }

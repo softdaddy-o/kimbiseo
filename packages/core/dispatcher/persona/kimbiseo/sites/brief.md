@@ -14,7 +14,7 @@ Write `what`, `label`, `effect`, `reason` and `recommendWhy` in the language the
 
 What the usual options do; `effect` says the same in plain words:
 - `approve`: the result is accepted and the task is finished. `changes`: the result is not accepted, the task goes back to work with the owner's words. `continue`: the result is accepted and the same task goes on with the owner's words as its next step.
-- `accept-recommended`: every proposed value is taken and the milestone is approved, so its tasks can start.
+- `accept-recommended`: every proposed value is taken and the plan of the milestone is approved. The item `approve` says in `why` what makes a person decide: `irreversible` (a step that cannot be undone), `command-check` (a command a model wrote is to be run as a check), `missing` (a value nobody gave), `changed-after-approval`, `taken-back` (the owner took the plan back once), `project-not-active`. `what` names that concrete thing, not "the plan", and `effect` says what is done because of the yes. Without the yes nothing of the plan changes and it stays a draft; say so in `limits`.
 - `keep-waiting`: the same wait starts again. `proceed`: the task goes on without what it waited for. `hold`: the task stops until the owner says go. `close`: the task ends. `adopt`: the task takes over the work of the other holder.
 
 Never ask about turns, minutes or other run limits, and do not mention them. When it is not clear that the words are about this question, do not choose `answered`: choose `ready` and name the words in `recommendWhy`.

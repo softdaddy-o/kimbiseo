@@ -8,7 +8,7 @@ import { AskBrief, SearchedThread } from '../brief.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
-import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
+import { PLAN_ASK_REASONS, Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
 export type TaskState = z.infer<typeof TaskState>;
@@ -712,7 +712,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.35.0',
+  version: '2.36.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -723,6 +723,19 @@ export const ledgerContract = defineContract({
     setSpec: { req: SetSpecReq, res: SetSpecRes },
     /** SV5: the person's answer to a `spec_gap` question, matched by `askId`, not by the task's `rev`. */
     answerSpecGap: { req: AnswerSpecGapReq, res: AnswerSpecGapRes },
+    /**
+     * SV5x: the owner or a coordinator takes an open `spec_gap` question back, with the reason. The question stays in the ledger as cancelled. Refused (`question-still-needed`, with `why`) while
+     * SV3 would ask it again; otherwise code takes the plan at once (SV4), so it is not asked a second time. No result is kept under the command id: sent again, it is refused, because the question is not open any more.
+     */
+    withdrawPlanQuestion: {
+      req: z.object({ commandId: z.string().min(1), askId: z.string().min(1), by: z.string(), reason: z.string().trim().min(1).max(400) }),
+      res: z.union([z.object({ ok: z.literal(true), askId: z.string(), milestoneId: z.string(), specState: SpecState }), Rejected.extend({ why: z.array(z.enum(PLAN_ASK_REASONS)).optional() })]),
+    },
+    /** SV4u: the owner or a coordinator takes back a plan that code took: it is a draft again, the next draft reads the reason, and from then on this plan is asked for. */
+    undoPlan: {
+      req: z.object({ commandId: z.string().min(1), milestoneId: z.string().min(1), by: z.string(), reason: z.string().trim().min(1).max(1000) }),
+      res: z.union([z.object({ ok: z.literal(true), milestoneId: z.string(), specRev: z.number().int(), specState: SpecState }), Rejected]),
+    },
     /** AI-4: answers an item of `todo` (T3): a question goes through the one answer path it always had (`transition` `answer`, or `answerSpecGap`), after the check that the caller is an actor of the item (AI4, `not-your-item`). */
     answerTodo: { req: AnswerTodoReq, res: AnswerTodoRes },
     /** AI-6 N1: opens a notice (a question that only asks to be seen) for a task; owner, coordinator and the host only. */
@@ -1195,6 +1208,24 @@ export const ledgerContract = defineContract({
     mediaStatus: {
       req: z.object({ store: MediaStoreId, capBytes: z.number().int().positive(), storeUsage: StoreUsage }),
       res: MediaStatus,
+    },
+    /** The open questions about a plan, each with what the rule of SV3 and SV4 says about it now. Read only. */
+    planQuestions: {
+      req: z.object({}).default({}),
+      res: z.array(
+        z.object({
+          askId: z.string(),
+          milestoneId: z.string(),
+          title: z.string(),
+          projectId: z.string(),
+          since: z.string(),
+          /** `take`: code would take the plan; `ask`: it would be asked again, for `why`; `closed`: the milestone is not a draft any more. */
+          verdict: z.enum(['take', 'ask', 'closed']),
+          why: z.array(z.enum(PLAN_ASK_REASONS)),
+          /** The paths whose proposed value code would take. */
+          taken: z.array(z.string()),
+        }),
+      ),
     },
     /** The owner's answers in own words that a judgment run is to read (a wait on an open task, a milestone that is not closed), and whether it did. Words that a later answer of the same milestone replaced are not listed. */
     typedAnswers: {

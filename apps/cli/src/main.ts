@@ -2360,6 +2360,62 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  const planCmd = roadmapCmd.command('plan').description('the plans of milestones: which questions about them are open, take one back, or take back a plan that code took (question-brief.md)');
+  const planJson = (own: { json?: boolean }, cmd: Command): boolean => own.json === true || (cmd.optsWithGlobals() as { json?: boolean }).json === true;
+  planCmd
+    .command('list')
+    .option('--json', 'print one JSON document')
+    .description('the open questions about a plan, each with what the rule says now: take (nobody needs to be asked) or ask, and why; changes nothing')
+    .action(async (own: { json?: boolean }, cmd: Command) => {
+      const json = planJson(own, cmd);
+      await withBackend(
+        io,
+        async (b) => {
+          const rows = await b.ledger.planQuestions({});
+          emit(io, json, rows, () => {
+            if (rows.length === 0) io.out('no open question about a plan');
+            for (const r of rows) io.out(`${r.milestoneId}  ${r.verdict}${r.why.length > 0 ? ` (${r.why.join(', ')})` : ''}${r.taken.length > 0 ? `  takes: ${r.taken.join(', ')}` : ''}\n  ${r.title}\n  question ${r.askId} since ${r.since}`);
+          });
+        },
+        { quiet: true, json, readOnly: true },
+      );
+    });
+  planCmd
+    .command('withdraw')
+    .argument('<askId>', 'the question id (kim roadmap plan list)')
+    .requiredOption('--reason <text>', 'why nobody has to answer it (up to 400 characters)')
+    .option('--json', 'print one JSON document')
+    .description('take back an open question about a plan (owner or coordinator): it stays in the ledger as cancelled and code takes the plan; refused while the rule would ask it again')
+    .action(async (askId: string, own: { reason: string; json?: boolean }, cmd: Command) => {
+      const json = planJson(own, cmd);
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.withdrawPlanQuestion({ commandId: newCommandId('pqw'), askId: askId.replace(/^ask:/, ''), by: 'user', reason: own.reason });
+          emit(io, json, r, () => (r.ok ? io.out(`withdrew the question; the plan of ${r.milestoneId} is ${r.specState}`) : io.err(`refused: ${r.reason}${r.why ? ` (${r.why.join(', ')})` : ''}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json },
+      );
+    });
+  planCmd
+    .command('undo')
+    .argument('<milestoneId>', 'the full milestone id, <project>/<name>')
+    .requiredOption('--reason <text>', 'what is wrong with the plan; the next draft reads these words')
+    .option('--json', 'print one JSON document')
+    .description('take back a plan that code took (owner or coordinator): it is a draft again, and from then on it is asked for')
+    .action(async (milestoneId: string, own: { reason: string; json?: boolean }, cmd: Command) => {
+      const json = planJson(own, cmd);
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.undoPlan({ commandId: newCommandId('pun'), milestoneId, by: 'user', reason: own.reason });
+          emit(io, json, r, () => (r.ok ? io.out(`the plan of ${r.milestoneId} is a draft again`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json },
+      );
+    });
   roadmapCmd
     .command('add-milestone')
     .argument('<project>', 'the project id')

@@ -1,7 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
-import { OwnerQuestions, recommendOf, recordedWords } from '@kimbiseo/contracts';
+import { OwnerQuestions, asksForCommand, recommendOf, recordedWords } from '@kimbiseo/contracts';
 import type { ActorSettings, AskView, BriefStanding, ImportProfile, JudgmentMark, JudgmentRead, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf, heldBackText } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -553,8 +553,20 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
   const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
 
-  /** A question as readers get it: the recommendation is the one of its sentence. With the setting off a stored sentence is not shown (nobody keeps it up to date) and does not count. */
-  const shownAsk = (a: Rec): Rec => (briefsOn ? { ...a, recommend: recommendOf(a as never) } : { ...a, brief: null });
+  /**
+   * A question as readers get it: the recommendation is the one of its sentence. With the setting off a stored sentence is not shown (nobody keeps it up to date) and does not count, except the
+   * one of a command that a coordinator looked at (`standingFor`): it says what was found.
+   */
+  const shownAsk = (a: Rec): Rec => (briefsOn || (a.kind === 'spec_gap' && asksForCommand((a.items ?? []) as never)) ? { ...a, recommend: recommendOf(a as never) } : { ...a, brief: null });
+  /**
+   * What stands between a question and the owner, for every list of open questions; null: nothing. A command a model wrote is looked at by a coordinator first, so a question
+   * about one follows the same rule where the others are not held back (`briefs: 'off'`): it reaches the owner with a sentence, never without.
+   */
+  const standingFor = async (tx: Tx, a: unknown): Promise<BriefStanding | null> => {
+    const ask = a as AskView;
+    if (!briefsOn && !(ask.kind === 'spec_gap' && asksForCommand(ask.items ?? []))) return null;
+    return briefs.standingOf(tx, ask as never, clock.now().getTime());
+  };
   const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates, ...(briefsOn ? { briefOfRun: (ask, brief, by, at) => briefs.ofRun(tx, askView(ask) as unknown as AskView, brief, by, at) } : {}) });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
@@ -831,9 +843,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const briefsOn = questionSettings.briefs === 'on';
   /** Why a question is not put to the owner (question-brief.md); null when it is. */
   const heldBackOf = async (a: Rec): Promise<string | null> => {
-    if (!briefsOn) return null;
-    const s = await storage.transaction((tx) => briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime()));
-    return s.gaps.length > 0 ? heldBackText(s) : null;
+    const s = await storage.transaction((tx) => standingFor(tx, a));
+    return s !== null && s.gaps.length > 0 ? heldBackText(s) : null;
   };
 
   /**
@@ -1632,6 +1643,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const subjectId = req.ownerKind === 'task' ? req.ownerId : `milestone:${req.ownerId}`;
         await tx.append('events', { v: ROW_V, type: 'spec.set', taskId: subjectId, actor: req.actor, payload: { ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed, approve: req.approve }, at });
         for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: subjectId, actor: req.actor, payload: e.payload, at });
+        // A question about a plan is open only while the plan is a draft: the approval given here answers it.
+        if (!task && specState !== 'draft') await elicit.closeOpen(tx, req.ownerId);
         const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -1650,6 +1663,25 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return r;
       });
       return out as never;
+    },
+
+    // These two keep no result under a command id: `answerTodo` looks an id up before it looks at the question, so a remembered success would be taken for a stored answer. Sent twice, the second is refused.
+    async withdrawPlanQuestion(req, ctx) {
+      return (await storage.transaction(async (tx) => {
+        const actor = callerOf(req.by, ctx);
+        if (!isOwnerActor(actor)) return { ok: false, reason: 'not-owner', state: null, rev: null };
+        const r = await elicit.withdraw(tx, mkEnv(tx), { askId: req.askId, reason: req.reason, actor });
+        return r.ok ? r : { ...r, state: null, rev: null };
+      })) as never;
+    },
+
+    async undoPlan(req, ctx) {
+      return (await storage.transaction(async (tx) => {
+        const actor = callerOf(req.by, ctx);
+        if (!isOwnerActor(actor)) return { ok: false, reason: 'not-owner', state: null, rev: null };
+        const r = await elicit.undo(tx, mkEnv(tx), { milestoneId: req.milestoneId, reason: req.reason, actor });
+        return r.ok ? r : { ...r, state: null, rev: null };
+      })) as never;
     },
 
     async setMilestone(req) {
@@ -2589,13 +2621,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // A notice is not a question: every reader of the open questions gets none unless it asks for them (one place, not one filter per reader).
       if (!includeNotices) where.kind = { in: QUESTION_ASK_KINDS };
       return (await storage.transaction(async (tx) => {
-        const mineOnly = audience === 'owner' && briefsOn;
+        const mineOnly = audience === 'owner';
         const rows = (await tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit: mineOnly ? 5000 : limit })).map(askView);
         // With the setting off a stored sentence is not shown: nobody keeps it up to date.
         if (!mineOnly) return rows.map(shownAsk);
         const out: Rec[] = [];
         for (const a of rows) {
-          const s = a.status === 'open' ? await briefs.standingOf(tx, a as unknown as AskView, clock.now().getTime()) : null;
+          const s = a.status === 'open' ? await standingFor(tx, a) : null;
           if (s !== null && s.gaps.length > 0) continue;
           out.push({ ...shownAsk(a), rereadSince: s?.rereadSince ?? null });
           if (out.length >= limit) break;
@@ -2951,7 +2983,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (parsed.success) projectSettings[id] = parsed.data;
         }
         const standings: Record<string, BriefStanding> = {};
-        for (const a of briefsOn ? asks : []) standings[a.id as string] = await briefs.standingOf(tx, a as never, clock.now().getTime());
+        for (const a of asks) {
+          const standing = await standingFor(tx, a);
+          if (standing) standings[a.id as string] = standing;
+        }
         return { standings, asks, submits, works, requests, decisions, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
@@ -3001,6 +3036,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async markStaleSpecGaps() {
       return (await storage.transaction((tx) => elicit.markStale(tx, mkEnv(tx)))) as never;
+    },
+
+    async planQuestions() {
+      return (await storage.transaction((tx) => elicit.questions(tx))) as never;
     },
 
     async briefsDue({ limit }) {

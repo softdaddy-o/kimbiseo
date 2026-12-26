@@ -474,6 +474,14 @@ export const SPEC_RECOMMENDED = {
   output: { artifactKind: 'result' as const },
 } as const;
 
+/**
+ * Why a plan is put to a person although it can be taken back (SV3). `irreversible`: a model wrote an exception row that cannot be undone. `command-check`: a model wrote a command that
+ * is to be run as a check. `missing`: a value is missing and nothing is proposed for it. `changed-after-approval`: a person approved the plan before, and it was changed in something the
+ * approval covered. `taken-back`: a person took the plan back after code had taken its proposed values. `project-not-active`: the project is not the one being worked on.
+ */
+export const PLAN_ASK_REASONS = ['irreversible', 'command-check', 'missing', 'changed-after-approval', 'taken-back', 'project-not-active'] as const;
+export type PlanAskReason = (typeof PLAN_ASK_REASONS)[number];
+
 export const SpecGapItem = z
   .object({
     path: z.string().min(1),
@@ -481,11 +489,13 @@ export const SpecGapItem = z
     reason: z.string().min(1),
     /** The value the question proposes; the answer `accept-recommended` writes it. Absent: it must be answered. */
     recommend: z.unknown().optional(),
+    /** On the `approve` item: why the plan is asked for at all. A question opened before the rule has none. */
+    why: z.array(z.enum(PLAN_ASK_REASONS)).optional(),
   })
   .strict();
 export type SpecGapItem = z.infer<typeof SpecGapItem>;
 
-/** The answer to a `spec_gap` question (SV5): accept every recommendation, or give a value for every item; `approve` approves a milestone. Or the owner's words alone (`text`, SV5w): they fill nothing and approve nothing, the next draft reads them. */
+/** The answer to a `spec_gap` question (SV5): accept every recommendation, or give a value for every item; `approve` approves a milestone; a no needs nothing beside it. Or the owner's words alone (`text`, SV5w): they fill nothing and approve nothing, the next draft reads them. */
 export const SpecGapAnswer = z
   .object({
     choice: z.literal('accept-recommended').optional(),
@@ -494,7 +504,7 @@ export const SpecGapAnswer = z
     text: z.string().refine((t) => t.trim() !== '', 'empty').optional(),
   })
   .strict()
-  .refine((a) => (a.text !== undefined ? a.choice === undefined && a.values === undefined && a.approve === undefined : a.choice !== undefined || a.values !== undefined), { message: 'give choice or values, or text alone' });
+  .refine((a) => (a.text !== undefined ? a.choice === undefined && a.values === undefined && a.approve === undefined : a.choice !== undefined || a.values !== undefined || a.approve === false), { message: 'give choice or values, a no (approve: false), or text alone' });
 export type SpecGapAnswer = z.infer<typeof SpecGapAnswer>;
 
 /** Maps a gate refusal to the item a person is asked about. `recommend` is the model's value for that path when it gave one. */
@@ -588,11 +598,60 @@ export function setSpecValueAt(spec: Spec | null | undefined, path: string, valu
   return { spec: out as Spec, path };
 }
 
-/** Marks paths as written by a user (the person answered or approved them). */
+/** Marks paths as written by a user (the person answered or approved them). A value with rows was accepted with every row in it, so what the risk rule reads below the path is marked too. */
 export function markUser(spec: Spec, paths: readonly string[]): Spec {
   const basis = { ...(spec.basis ?? {}) };
-  for (const p of paths) basis[p] = { ...(basis[p] ?? {}), source: 'user' };
+  const below = specRiskPaths(spec).filter((r) => paths.some((p) => r.startsWith(`${p}.`)));
+  for (const p of [...paths, ...below]) basis[p] = { ...(basis[p] ?? {}), source: 'user' };
   return { ...spec, basis };
+}
+
+/** Whether a question asks for the approval of a command a model wrote: the rule said so when it was asked (`why`), or, for a question from before `why`, an item is the risk of a check (only a command is one) or a proposed value holds a command. */
+export function asksForCommand(items: readonly SpecGapItem[]): boolean {
+  const holds = (v: unknown): boolean => (Array.isArray(v) ? v.some(holds) : isObj(v) ? v.kind === 'command' || Object.values(v).some(holds) : false);
+  return items.some((i) => i.why?.includes('command-check') || (i.reason === 'risk' && /^(?:successCriteria\..+\.)?check$/.test(i.path)) || holds(i.recommend));
+}
+
+export interface PlanTaken {
+  path: string;
+  /** The reason of the item (`missing`, `tbd`, `risk`). */
+  reason: string;
+  value: unknown;
+}
+
+/**
+ * SV4: the plan with every proposed value in it, what was taken, and what of it only a person may decide (empty: code may take the plan). A taken value is never a person's: its basis is
+ * `inferred`. `unusable` are the paths whose proposal does not fit. A forbid list and an output outside the scope are taken: both are words of the plan that can be changed later. Pure.
+ */
+export function takeProposed(spec: Spec | null | undefined, recommend: Record<string, unknown> = {}): { spec: Spec; taken: PlanTaken[]; unusable: string[]; why: PlanAskReason[] } {
+  let next: Spec = spec ?? {};
+  const taken: PlanTaken[] = [];
+  const unusable: string[] = [];
+  for (const i of specGapItems(specGate(next, 'milestone').missing, specRiskPaths(next), next, recommend)) {
+    if (i.recommend === undefined) continue;
+    if (i.reason === 'risk' && sameJson(specValueAt(next, i.path), i.recommend)) {
+      // The plan holds the value already: nothing to write.
+      taken.push({ path: i.path, reason: i.reason, value: i.recommend });
+      continue;
+    }
+    const w = setSpecValueAt(next, i.path, i.recommend);
+    // A proposal that is no value for its path, or leaves it missing, proposes nothing: the path is asked for without it.
+    if (!w || !Spec.safeParse(w.spec).success || specGate(w.spec, 'milestone').missing.some((m) => m.path === i.path)) {
+      unusable.push(i.path);
+      continue;
+    }
+    // A proposal may replace something a person wrote below or above its path: that mark stays only where the value stayed.
+    next = claimBasis({ ...w.spec, basis: { ...(w.spec.basis ?? {}), [w.path]: { source: 'inferred' } } }, next, false);
+    taken.push({ path: w.path, reason: i.reason, value: i.recommend });
+  }
+  const why = new Set<PlanAskReason>();
+  if (!Spec.safeParse(next).success || specGate(next, 'milestone').missing.length > 0) why.add('missing');
+  // Judged on the plan as it would be taken: a proposed value may itself hold a command or a row that cannot be undone.
+  for (const p of specRiskPaths(next)) {
+    if (p.startsWith('exceptions.')) why.add('irreversible');
+    else if (p === 'check' || p.startsWith('successCriteria.')) why.add('command-check');
+  }
+  return { spec: next, taken, unusable, why: [...why] };
 }
 
 /**
