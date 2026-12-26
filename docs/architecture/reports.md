@@ -1,11 +1,12 @@
 # Owner reports: `kim report progress` and `kim report away`
 
-Two read-only reports for the owner. They replace the progress report and the away (morning) report of the legacy system and are the "summary report" that core-schema 5.3b refers to.
+Read-only reports for the owner. `progress` and `away` replace the progress report and the away (morning) report of the legacy system and are the "summary report" that core-schema 5.3b refers to.
 
 - `kim report progress`: where each roadmap stands now, what waits on the owner, and what each machine is doing.
 - `kim report away [--since <time>]`: what happened since the owner last wrote: decisions taken for them, finished work, new questions, what runs, what stalled, what waits, machines, problems.
+- `kim report words --since <time>`: what the owner said since then, over every task (ledger query `ownerWords`): their own comments and the words a coordinator's entry records as theirs, by the same rule as question briefs. Read-only.
 
-The documents of a task (a design, a result write-up) are a separate part, section 7: `kim report attach` stores one and the task page opens it. That part writes a file and an artifact; the two reports above stay read-only.
+The documents of a task (a design, a result write-up) are a separate part, section 7: `kim report attach` stores one and the task page opens it. That part writes a file and an artifact; the reports above stay read-only.
 
 Both read the ledger, the resource manager, the dispatcher and the health report. Nothing is written: no "last report" time is stored, no state moves. Every value in a report is derived from a stored record at the moment it is built (single source rule); a report is never read back as an input.
 

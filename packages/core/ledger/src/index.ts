@@ -3007,6 +3007,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return briefsOn ? await storage.transaction((tx) => briefs.due(tx, clock.now().getTime(), limit)) : [];
     },
 
+    async ownerWords({ since, limit }) {
+      const from = Date.parse(since);
+      if (Number.isNaN(from)) throw new ContractError('ledger.ownerWords: since must be an ISO time');
+      return await storage.transaction((tx) => briefs.said(tx, new Date(from).toISOString(), limit));
+    },
+
     async briefReading({ askId }) {
       return (await storage.transaction((tx) => briefs.read(tx, askId))) as never;
     },

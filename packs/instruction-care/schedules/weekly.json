@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "weekly",
+  "cron": "${values.cron}",
+  "missedPolicy": "catchup-one",
+  "template": {
+    "title": "Weekly instruction care",
+    "body": {
+      "prompt": "Weekly instruction care. Run `kim instruction-care facts`. It prints the rules of this work and the facts; the output is long, so send it to a temporary file of your own and read all of it. Follow the rules. This work only proposes: it changes no instruction, rule or setting."
+    }
+  }
+}

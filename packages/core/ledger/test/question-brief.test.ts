@@ -416,3 +416,26 @@ describe('a specification gap (2198)', () => {
 });
 
 
+
+describe('the words of the owner since a time (ownerWords)', () => {
+  it('takes their own comments and what a coordinator records as theirs, and leaves out the listed entries and what an agent says', async () => {
+    const h = await on();
+    const t = await mk(h, {});
+    await say(h, t.id, 'said before');
+    h.clock.advance(HOUR);
+    const since = h.clock.now().toISOString();
+    await say(h, t.id, 'ask me less often');
+    await say(h, t.id, 'the owner said: keep it small', 'coordinator:c1', ['keep it small']);
+    await say(h, t.id, 'a report without their words', 'coordinator:c1');
+    await say(h, t.id, 'an agent says the owner wants more', 'llm:x');
+    const got = await h.c.ownerWords({ since });
+    expect(got.entries.map((e) => e.words)).toEqual([['keep it small'], ['ask me less often']]);
+    expect(got.cut).toBe(0);
+    expect((await h.c.ownerWords({ since, limit: 1 })).cut).toBe(1);
+    const listed = await on({ notByOwner: [got.entries[1]!.seq] });
+    const u = await mk(listed, {});
+    for (let i = 1; i < got.entries[1]!.seq; i++) await say(listed, u.id, `entry ${i}`, 'llm:x');
+    await say(listed, u.id, 'written by somebody else');
+    expect((await listed.c.ownerWords({ since: '2000-01-01T00:00:00.000Z' })).entries.map((e) => e.seq)).not.toContain(got.entries[1]!.seq);
+  });
+});

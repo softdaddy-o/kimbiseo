@@ -1264,9 +1264,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('list')
     .option('--state <state>', 'open, decided, withdrawn or all (the default)')
     .option('--task <taskId>', 'only the decisions of this task')
+    .option('--server', 'read only through the running server; without one, fail instead of opening the ledger here')
     .option('--json', 'print one JSON document')
     .description('the decisions, oldest first')
-    .action(async (o: { state?: string; task?: string; json?: boolean }) => {
+    .action(async (o: { state?: string; task?: string; json?: boolean; server?: boolean }) => {
       if (o.state !== undefined && o.state !== 'all' && !DecisionState.safeParse(o.state).success) {
         io.err(`error: --state is one of ${[...DecisionState.options, 'all'].join(', ')}`);
         process.exitCode = 2;
@@ -1279,7 +1280,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const rows = (await b.ledger.artifactsList({ kind: 'decision', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || o.state === 'all' || (r.meta as { state?: string }).state === o.state);
           emit(io, o.json, rows, () => (rows.length === 0 ? io.out('no decisions') : rows.forEach((r) => io.out(decisionLine(r as never)))));
         },
-        { quiet: true, json: o.json ?? false },
+        { quiet: true, readOnly: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
       );
     });
   decisionCmd
@@ -2743,6 +2744,24 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--http <url>', 'read through the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
     .option('--limit <n>', 'rows shown per list (default 5)')
     .action(async (o: ReportOpts) => runReport('away', o));
+  reportCmd
+    .command('words')
+    .description('what the owner said since a time, over every task: their own comments and the words a coordinator recorded as theirs, newest first')
+    .requiredOption('--since <time>', 'an ISO time')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { since: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.ownerWords({ since: o.since, limit: 2000 });
+          emit(io, o.json, r, () => {
+            for (const e of r.entries) for (const w of e.words) io.out(`${e.at}  ${formatTaskId(e.taskId)}  ${w}`);
+            if (r.cut > 0) io.out(`${r.cut} older entries did not fit`);
+          });
+        },
+        { quiet: true, serverOnly: true, json: o.json ?? false },
+      );
+    });
   // Documents attached to a task (reports.md, section 7): the one write of this group, and it only adds a file and an artifact; no task state changes.
   reportCmd
     .command('attach <task> <file...>')

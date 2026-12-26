@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "facts",
+  "description": "gather what the owner said and decided lately (read only)",
+  "entry": "scripts/facts.mjs",
+  "options": [
+    { "flag": "--days", "value": "number", "description": "how many days back", "default": "${values.days}" },
+    { "flag": "--rules", "value": "file", "description": "your copy of learn.md", "default": "${values.rulesFile}" }
+  ]
+}

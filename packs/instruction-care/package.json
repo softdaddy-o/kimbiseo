@@ -1,0 +1,19 @@
+{
+  "name": "@kimbiseo-packs/instruction-care",
+  "version": "0.1.0",
+  "description": "Once a week, proposes at most three changes to the instructions, from what the owner said and decided",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "instruction-care",
+    "apiVersion": "1.0",
+    "requires": { "core": ">=0.0 <2", "slots": [] },
+    "provides": {
+      "schedules": ["schedules/*.json"],
+      "commands": ["commands/*.json"]
+    },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": ["node", "kim"], "network": [], "files": [] },
+    "secrets": []
+  }
+}

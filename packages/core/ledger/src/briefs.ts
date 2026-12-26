@@ -33,6 +33,8 @@ export interface BriefReading {
 
 const mentioned = (v: unknown): string[] => [...new Set([...JSON.stringify(v ?? '').matchAll(/#(\d{1,9})\b/g)].map((m) => m[1]!))];
 
+const SAID_SCAN = 100_000;
+
 export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settings: OwnerQuestions }) {
   /** `near`: the threads whose next comment makes a reading old. `all`: the threads that must have been read. */
   async function threadsOf(tx: Tx, ask: AskView): Promise<{ near: string[]; all: string[] }> {
@@ -233,5 +235,13 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     return lacks.length > 0 ? { lacks } : { brief: { ...parsed.data, source: null, by, at } as AskBrief };
   }
 
-  return { standingOf, sinceOf, due, read, write, ofRun };
+  /** What the owner said from `since` on, over every task, by the same rule as above; newest first. */
+  async function said(tx: Tx, since: string, limit: number): Promise<{ entries: Array<{ taskId: string; seq: number; at: string; words: string[] }>; cut: number }> {
+    const found = (await tx.find('thread', { where: { kind: { in: ['comment', 'answer', 'decision'] }, at: { gte: since } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: SAID_SCAN })) as Rec[];
+    const all = found.map((e) => ({ taskId: e.taskId as string, seq: Number(e.seq), at: String(e.at), words: ownerWordsOf(e) })).filter((e) => e.words.length > 0);
+    // A full scan may have left entries behind: that is said too, never `cut: 0`.
+    return { entries: all.slice(0, limit), cut: Math.max(all.length - limit, found.length >= SAID_SCAN ? 1 : 0) };
+  }
+
+  return { standingOf, sinceOf, due, read, write, ofRun, said };
 }

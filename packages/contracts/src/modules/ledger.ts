@@ -1243,6 +1243,14 @@ export const ledgerContract = defineContract({
       req: z.object({ limit: z.number().int().min(1).max(200).default(50) }).default({ limit: 50 }),
       res: z.array(z.object({ askId: z.string(), taskId: z.string().nullable(), key: z.string() })),
     },
+    /**
+     * What the owner said from `since` on, newest first: their own comments (not the entries `notByOwner` lists) and the words a
+     * coordinator's entry records word for word. `cut`: how many older ones did not fit.
+     */
+    ownerWords: {
+      req: z.object({ since: z.string().min(1), limit: z.number().int().min(1).max(2000).default(1000) }),
+      res: z.object({ entries: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), words: z.array(z.string()) })), cut: z.number().int() }),
+    },
     /** What there is to read before the owner is asked one question: the threads that must be read, with the comments of the owner and of coordinators in them. */
     briefReading: {
       req: z.object({ askId: z.string().min(1) }),

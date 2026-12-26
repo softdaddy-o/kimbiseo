@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cron": { "type": "string", "default": "0 9 * * 1", "description": "When the weekly task is made (server time)." },
+    "days": { "type": "string", "pattern": "^[1-9][0-9]?$", "default": "7", "description": "How many days back the facts go." },
+    "rulesFile": { "type": "string", "default": "", "description": "Your own copy of learn.md (full path). Empty: the learn.md of the pack." }
+  }
+}
