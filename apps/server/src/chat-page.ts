@@ -625,10 +625,10 @@ ${TODO_VIEW_SCRIPT}
 
   function sizeText(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
   var DOC_REFUSAL = { 'not-found': 'This report is not on the task.', 'not-a-report': 'This is not an attached report.', unopenable: 'The stored file cannot be opened safely.', 'missing-file': 'The stored file is gone.', 'too-large': 'The report is too large to show.', unavailable: 'The report could not be loaded.' };
-  /** An HTML report is shown as the report wrote it, in a frame that cannot do anything: the server serves it as a page of its own (no script, no form, no popup, no origin; the report's own style and the pictures embedded in it as data: addresses only, nothing is requested), so this page's token and policy are out of its reach. */
+  /** An HTML report is shown as the report wrote it, in a frame that can only open a clicked link in a new tab: the server serves it as a page of its own (no script, no form, no top navigation, no origin; the report's own style and the pictures embedded in it as data: addresses only, nothing is requested), so this page's token and policy are out of its reach. */
   function htmlFrame(core, d) {
     var frame = el('iframe', 'htmlframe');
-    frame.setAttribute('sandbox', '');
+    frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('title', d.title);
     var note = el('p', 'note', T('Opening the report...'));

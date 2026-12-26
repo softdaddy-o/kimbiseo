@@ -14,6 +14,7 @@ import { createHealthService, loadHealthRules, mayPutExternal } from './health.j
 import { startDiskCollector } from './disk-collector.js';
 import { startLocalDiskMeter } from './disk-local.js';
 import { guardSource, reportHandlers } from './reports.js';
+import { frameDocuments } from './frame-document.js';
 import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
 
@@ -100,12 +101,12 @@ function planHttpEntrance(host: Host, opts: ServerOptions, secret: (name: string
 /** The html of an attached report for a frame of the report page: the key is `report:<task>/<artifact>`; any other key, a report that is not html or one that cannot be opened is no document. */
 function reportFrames(host: Host): HttpFrames {
   return {
-    async read(key) {
+    read: frameDocuments(async (key) => {
       const m = /^report:([^/]+)\/([^/]+)$/.exec(key);
       if (!m) return null;
       const r = await readReport({ home: host.home, ledger: host.ledger }, { taskId: m[1]!, artifactId: m[2]! });
       return r.ok && r.format === 'html' ? r.text : null;
-    },
+    }),
   };
 }
 

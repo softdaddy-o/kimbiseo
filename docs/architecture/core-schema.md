@@ -430,7 +430,7 @@ The order is the contract. Every step is idempotent (the same input twice → ze
 | `hookd` | none | local sockets and named pipes use Node built-in `net` |
 | `hook-client` | none | zero dependencies to cut start cost. Whether it is a single executable is measured in M5 |
 | `resource-process` | `ps-list` | process name and command-line match |
-| `apps/server` | `pino`, `write-file-atomic` | logs, backup files. HTTP dependencies only in the `transport-http` plugin |
+| `apps/server` | `pino`, `write-file-atomic`, `parse5` | logs, backup files, the links of an html report (an html parser that follows the rules of the browsers). HTTP dependencies only in the `transport-http` plugin |
 | `apps/cli` | `commander` | subcommands and argument validation |
 | `apps/web` | An optional front end. The host that turned on the `http` transport serves it as static files. The framework is decided in M8 (candidate: dependency-free server-rendered HTML + `htmx`) | keep it small |
 | development | `typescript`, `tsup`, `vitest`, `dependency-cruiser`, `@changesets/cli`, `gitleaks` (CI binary) | build, test, boundary check, release, public gate |

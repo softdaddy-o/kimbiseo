@@ -31,8 +31,9 @@ export const bodyLimit = (module: string, op: string): number => (module === 'se
 /** A frame address works this long: long enough to load the frame and reload it, short enough that a copied address is dead soon. */
 const FRAME_TTL_MS = 10 * 60_000;
 const FRAME_KEY = /^[\x21-\x7e]{1,300}$/;
-/** The policy of a frame document: the report's own style, pictures and clips embedded in it and nothing else; no script, form, popup, frame, base or request; the frame has no origin (sandbox). */
+/** The policy of a frame document: the report's own style, pictures and clips embedded in it and nothing else; no script, form, frame, base address or request; the frame has no origin (sandbox). In a document that says its links are made for it (`opensLinks`) a clicked link may open a new tab, which is an ordinary tab (without the second flag the site opened there would have no origin either and would not work). */
 const FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
+const FRAME_CSP_LINKS = `${FRAME_CSP} allow-popups allow-popups-to-escape-sandbox`;
 /** The time a caller has to send an ordinary request. An upload of media is bounded by its own idle time and by the whole-request limit. */
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Longer than the longest upload, and shorter than the hour after which the recovery reaps an unfinished one. */
@@ -156,10 +157,11 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       const sig = Buffer.from(q.get('s') ?? '');
       const want = Buffer.from(FRAME_KEY.test(key) && Number.isSafeInteger(expires) ? frameSig(key, expires) : '');
       if (want.length === 0 || sig.length !== want.length || !timingSafeEqual(sig, want) || expires < Date.now()) return refuse(res, 403, 'Forbidden', 'the frame address is not valid or has expired');
-      const html = await frames.read(key).catch(() => null);
-      if (html === null) return refuse(res, 404, 'NotFound', 'there is no such document');
+      const found = await frames.read(key).catch(() => null);
+      if (found === null) return refuse(res, 404, 'NotFound', 'there is no such document');
+      const { html, opensLinks } = typeof found === 'string' ? { html: found, opensLinks: false } : found;
       const packed = await encodeBody(req, html);
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...packed.headers, 'cache-control': 'no-store', 'content-security-policy': FRAME_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...packed.headers, 'cache-control': 'no-store', 'content-security-policy': opensLinks ? FRAME_CSP_LINKS : FRAME_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
       res.end(packed.body);
       return;
     }

@@ -52,6 +52,7 @@
     "apps/server/test/channels.test.ts",
     "apps/server/test/events.test.ts",
     "apps/server/test/fatal-log.test.ts",
+    "apps/server/test/frame-document.test.ts",
     "apps/server/test/health.test.ts",
     "apps/server/test/http.test.ts",
     "apps/server/test/media-http.test.ts",

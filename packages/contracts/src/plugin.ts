@@ -74,7 +74,7 @@ export interface ListenOptions {
   pages?: Record<string, HttpPage>;
   /**
    * Documents the http transport shows inside a frame of a page (the stored html of a report). The document is a page of its own, served
-   * with its own policy (no script, no request but embedded pictures, `sandbox`), so the page's policy does not reach it. Other transports ignore it.
+   * with its own policy (no script, no request but embedded pictures, `sandbox` that lets a clicked link open a new tab and nothing else), so the page's policy does not reach it. Other transports ignore it.
    */
   frames?: HttpFrames;
   /**
@@ -119,9 +119,15 @@ export interface HttpMedia {
   object(taskId: string, artifactId: string): Promise<HttpMediaObject>;
 }
 
+/** A frame document whose links may open a new tab. Only for html in which every link carries `rel="noopener"`: a site opened with an opener could move the tab of the page. */
+export interface HttpFrameDocument {
+  html: string;
+  opensLinks: true;
+}
+
 /** Where the http transport reads a frame document. `key` is what the page asked a ticket for; null says there is no such document (or it is not for a frame). */
 export interface HttpFrames {
-  read(key: string): Promise<string | null>;
+  read(key: string): Promise<string | HttpFrameDocument | null>;
 }
 
 /** One page of the http entrance. `body` is called for each request with a fresh nonce for the inline script and style (the page puts it in the nonce attribute). */

@@ -527,7 +527,7 @@ describe('http transport: fixed pages', () => {
 });
 
 describe('http transport: documents in a frame', () => {
-  const frames = { read: async (key: string) => (key === 'doc:1' ? '<p>one</p>' : null) };
+  const frames = { read: async (key: string) => (key === 'doc:1' ? '<p>one</p>' : key === 'doc:links' ? { html: '<p>links</p>', opensLinks: true as const } : null) };
   const withFrames = async <T>(fn: (endpoint: string) => Promise<T>): Promise<T> => {
     const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, frames }, service());
     try {
@@ -549,9 +549,14 @@ describe('http transport: documents in a frame', () => {
       expect(csp).toContain("default-src 'none'");
       expect(csp).toContain("style-src 'unsafe-inline'");
       expect(csp).toMatch(/(^|; )sandbox$/);
-      expect(csp).not.toMatch(/script-src|connect-src|allow-/);
+      expect(csp).not.toMatch(/script-src|connect-src/);
       expect(r.headers.get('x-content-type-options')).toBe('nosniff');
       expect(r.headers.get('referrer-policy')).toBe('no-referrer');
+      // only a document that says its links are made for it may open a tab, and nothing else changes
+      const links = (await (await ticket(endpoint, 'doc:links')).json()) as { res: { url: string } };
+      const l = await fetch(`${endpoint}${links.res.url}`);
+      expect(await l.text()).toBe('<p>links</p>');
+      expect(l.headers.get('content-security-policy')).toBe(`${csp} allow-popups allow-popups-to-escape-sandbox`);
     });
   });
 

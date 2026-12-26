@@ -560,7 +560,7 @@ describe('the chat page in a DOM', () => {
       expect(fake.calls.filter((c) => c.op === 'reportDocument')[0]!.req).toEqual({ taskId: 't1', artifactId: 'r1' });
     });
 
-    it('shows an html report in a frame that can do nothing, at the signed address the server gave, and puts none of its markup in the page', async () => {
+    it('shows an html report in a frame that can only open links in a new tab, at the signed address the server gave, and puts none of its markup in the page', async () => {
       const fake = fresh();
       fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><h1 onclick="window.hacked=2">Hello</h1><img src="data:image/png;base64,AA"></body></html>' }) };
       const dom = boot(fake, '#/doc/t1/r1');
@@ -570,8 +570,8 @@ describe('the chat page in a DOM', () => {
       const frames = Array.from(box.querySelectorAll('iframe'));
       expect(frames).toHaveLength(1);
       const f = frames[0]!;
-      // an empty sandbox: no script, no same origin, no forms, no popups, no top navigation
-      expect(f.getAttribute('sandbox')).toBe('');
+      // only a clicked link may open a tab: no script, no same origin, no forms, no top navigation
+      expect(f.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
       expect(f.getAttribute('referrerpolicy')).toBe('no-referrer');
       expect(f.getAttribute('srcdoc')).toBeNull();
       expect(f.getAttribute('src')).toBe('/frame?k=report%3At1%2Fr1&e=1&s=sig');
