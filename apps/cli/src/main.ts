@@ -3491,7 +3491,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             }
             const by = principalString(who.principal);
             const file = enqueue(home, { commandId, kind: 'transition', taskId: id, event, actor: by, evidence });
-            emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued for ${by} (${file}); the next kim command of the same caller sends it when the server is back.`));
+            emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. Saved, not yet in the ledger: the command was queued for ${by} (${file}); the next kim command of the same caller sends it when the server is back.`));
           } else io.err(`error: ${opened.reason}`);
           process.exitCode = opened.kind === 'down' ? 3 : 2;
           return;

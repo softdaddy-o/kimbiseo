@@ -2,7 +2,7 @@ import { attachReport, readReport } from '@kimbiseo/reports';
 import { chatPagesFor } from './chat-page.js';
 import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { ContractDef, CredentialLookup, Handlers, HttpFrames, HttpMedia, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
-import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, markServed, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
@@ -143,6 +143,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
   let host: Host;
   const stateHome = opts.home ?? defaultHome(opts.env ?? process.env);
+  // First of all: from here on this home is a served one. A mark that cannot be written stops the start with nothing changed.
+  markServed(stateHome);
   // The marker is renewed by a timer of its own, so a slow lock attempt does not let it grow old. A write that fails is only a missed renewal:
   // the marker is a hint to clients, and the start never fails because of it.
   // It is written from the very start: the first database open (migration, plugin load) can take long too.

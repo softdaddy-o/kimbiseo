@@ -1,6 +1,6 @@
 import { CREDENTIAL_REFUSED, StorageLockedError, UNKNOWN, USER, client, principalOf, principalString, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, Principal, RemoteTransport } from '@kimbiseo/contracts';
-import { createHost, flushOutbox, helloFrom, listOutbox, loadConfig, openCredentialStore, probeServer, readStarting } from '@kimbiseo/host';
+import { createHost, flushOutbox, helloFrom, listOutbox, loadConfig, openCredentialStore, probeServer, readStarting, isServedHome } from '@kimbiseo/host';
 import type { FlushResult, MediaHost } from '@kimbiseo/host';
 
 /**
@@ -152,9 +152,16 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
   // database, so wait for it (the caller's grace time bounds this; a stale marker or a dead process is ignored).
   const waiting = readStarting(home);
   if (waiting && waiting.pid !== process.pid) return { ok: false, kind: 'down', reason: `server down: a server (pid ${waiting.pid}) is starting and waits for the database`, starting: true };
+  // A command with an issued token never hosts itself where a server serves: while that server restarts, a run or a session would
+  // open the ledger on its own, with the code and settings of its own shell. It waits for the server like any other client.
+  const issued = helloFrom(env).credential !== undefined && isServedHome(home);
   // This process may become the host, but the command is still a call of its caller: the same rule names it as on the server's socket, and the host's own right to write under any name is not lent to it.
   const { principal, reason, warning } = await callerOf(home, env);
   if (!principal) return { ok: false, kind: 'down', reason, starting: false };
+  if (issued) {
+    const why = probe.state === 'unreachable' ? probe.reason : 'no server is running';
+    return { ok: false, kind: 'down', reason: `server down: ${why}. A command with an issued token does not open the ledger by itself here: run it again when the server is up`, starting: true };
+  }
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
     const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}), ...(o.readOnly ? { readOnly: true } : {}) });

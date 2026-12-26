@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { TRACE_INPUT_SCHEMAS } from '@kimbiseo/contracts';
@@ -11,6 +11,11 @@ import { TRACE_INPUT_SCHEMAS } from '@kimbiseo/contracts';
  */
 export const EXIT_FILE = 'server.exit';
 export const PENDING_EVENTS_FILE = 'server.events.jsonl';
+/**
+ * The one record that a home is served by a server: a server start writes it before any other server trace, and nothing
+ * removes it. `server.json` and `server.exit` come and go with a server and say nothing about this.
+ */
+export const SERVED_FILE = 'server.served';
 
 export const PENDING_EVENT_NAMES = ['server.watchdog.killed', 'server.watchdog.cap_reached'] as const;
 export type PendingEventName = (typeof PENDING_EVENT_NAMES)[number];
@@ -80,6 +85,20 @@ function takeFile(taking: string, events: PendingServerEvent[]): number {
   }
   return dropped;
 }
+
+/** What stands under the name of the record: the entry itself, never what a link points to. Server and CLI judge by this one. */
+const servedEntry = (home: string) => lstatSync(join(home, SERVED_FILE), { throwIfNoEntry: false });
+
+/** Written once. Throws when it cannot write: a server whose home is not marked must not start. */
+export function markServed(home: string): void {
+  mkdirSync(home, { recursive: true });
+  const entry = servedEntry(home);
+  if (!entry) writeFileSync(join(home, SERVED_FILE), '');
+  // A folder or a link is not the record (a link could vanish with its target): the start stops, so that a person looks at it.
+  else if (!entry.isFile()) throw new Error(`${join(home, SERVED_FILE)} is not a file: remove it, then start the server again`);
+}
+
+export const isServedHome = (home: string): boolean => servedEntry(home) !== undefined;
 
 export function writeExitMarker(home: string, pid: number, nowMs: number): void {
   try {

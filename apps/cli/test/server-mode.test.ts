@@ -55,6 +55,7 @@ describe('kim with a resident server', () => {
   it('a task put into the ledger while the server runs is run to done by the server; a failing one goes to a judgment wait', async () => {
     const home = fresh({ maxAttempts: 1 });
     await startServerProc(home);
+    expect(existsSync(join(home.home, 'server.served'))).toBe(true);
 
     const okId = await seedTask(home, 'say hello again');
     const doc = await waitSettled(home, okId);
