@@ -1,6 +1,6 @@
 # Weekly instruction care: rules
 
-The aim: the owner has to say the same thing less often. You only propose. You change no instruction, rule or setting, you write no file but your page and your decision file, and you change no task but this one.
+The aim: the owner has to say the same thing less often. You only propose. You change no instruction, rule or setting, you write no file but your page, your decision file and your own temporary copy of the facts (outside any repository), and you change no task but this one.
 
 ## Read
 
@@ -14,7 +14,7 @@ The aim: the owner has to say the same thing less often. You only propose. You c
 
 List on your page every proposal of an earlier weekly task that the owner adopted (read its decision with `kim decision list --server --task <that task>`) and that is not applied yet, as "adopted, waiting to be applied". An answer that says "some" without numbers adopts none: say so. You register and change nothing for them.
 
-For each earlier proposal the owner adopted whose review date has come: measure its number again, and say keep or take back. A number that did not move is "take back".
+Judge only an adopted proposal that is applied: you read its new text in place. When its review date has come, measure its number again and say keep or take back; a number that did not move is "take back". If it has been in place for less than 14 days, say so and judge it later. A proposal that is not applied stays in the waiting list and is never judged.
 
 ## Propose
 
