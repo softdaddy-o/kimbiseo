@@ -27,7 +27,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
+async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
@@ -45,7 +45,7 @@ async function world(o: { beforeApply?: () => Promise<void>; engine?: JudgmentEn
       sessions: sessions as never,
       tokens: (o.tokens ?? {}) as never,
       providers: () => (o.providers ?? []) as never,
-      profiles: { judgment: PROFILE, 'worker-small': { ...PROFILE } },
+      profiles: { judgment: PROFILE, 'worker-small': { ...PROFILE }, ...(o.profiles ?? {}) },
       workDir: 'work',
       clock,
       logger: nullLogger,
@@ -546,8 +546,9 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
 
   it('a program that refuses the limits of a judgment: the refusal is in the status, also after a restart, no attempt is used, and it goes when a run ends with a result', async () => {
     let old = true;
+    let gate: Promise<void> | null = null;
     const view = (status: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status !== 'ended' ? null : old ? 'fail' : 'result', result: status !== 'ended' ? null : old ? { reason: 'confinement', retryable: false, detail: 'confinement-unavailable: too old' } : { summary: 'x', text: JSON.stringify({ summary: 'd', actions: [{ op: 'drop', inboxId: 'id-0001', reason: 'noise' }] }), artifact: null, ack: 'auto' } }) as unknown as RunView;
-    const sessions = { reserveRun: async () => ({ run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
+    const sessions = { reserveRun: async () => (await gate, { run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
     const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxAttempts: 1, maxRunFailures: 1 });
     expect((await w.d.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
     await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
@@ -556,8 +557,14 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
       w.advance(31 * 60 * 1000);
     }
     expect((await w.d.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
+    w.advance(72 * 60 * 60 * 1000); // longer than the time the counts are read back for
+    let open = (): void => {};
+    gate = new Promise((r) => (open = r)); // the next run does not start yet, so the status can only come from the log
     const again = await w.make();
-    await w.round(again);
+    await again.tick();
+    expect((await again.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
+    open();
+    await again.judgmentIdle();
     expect((await again.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
     expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
     old = false;
@@ -565,6 +572,21 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     await w.round(again);
     expect((await w.c.inbox({ status: 'dropped' })).length).toBe(1);
     expect((await again.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
+  });
+
+  it('an entry of the inbox is judged with the profile without tools, a comment with `judgment-read`', async () => {
+    const seen: unknown[] = [];
+    const view = (status: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status === 'ended' ? 'result' : null, result: status === 'ended' ? { summary: 'x', text: JSON.stringify({ summary: 'none', actions: [] }), artifact: null, ack: 'auto' } : null }) as unknown as RunView;
+    const sessions = { reserveRun: async (r: { spec: { context?: { tools?: string[] } } }) => (seen.push(r.spec.context?.tools), { run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
+    const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: { ...caps2, context: ['tools'] } }], profiles: { judgment: { ...PROFILE, context: { tools: [] } }, 'judgment-read': { ...PROFILE, context: { tools: ['Read'] } } } });
+    const task = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body, lane: 'normal', actor: 'user', tier: 'small' } as never)) as unknown as { id: string };
+    await w.round();
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId: task.id, by: 'user', kind: 'comment', text: 'a word' } as never);
+    await w.round();
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
+    await w.round();
+    expect(seen).toEqual([['Read'], []]);
   });
 
   it('RV1 inbox: an outage of 2 hours in which started runs fail uses no attempt; after it ends the entry is judged', async () => {

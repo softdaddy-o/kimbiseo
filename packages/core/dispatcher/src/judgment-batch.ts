@@ -169,6 +169,9 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     // Only the last 48 hours matter (the daily cap and the attempts on an entry); older rows are never read.
     const from = iso(new Date(clock.now().getTime() - 2 * DAY_MS));
     const rows = await storage.transaction((tx) => tx.find('judgment_log', { where: { at: { gte: from } }, orderBy: [{ field: 'seq' }], limit: 100_000 }));
+    // The refusal lasts until a run ends with a result, however old it is.
+    const [end] = await storage.transaction((tx) => tx.find('judgment_log', { where: { outcome: { in: ['refused', 'runok'] } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 }));
+    refused = end?.outcome === 'refused' ? { at: end.at as string, detail: (end.detail as string | null) ?? '' } : null;
     for (const r of rows) {
       const t = Date.parse(r.at as string);
       if (!Number.isFinite(t)) continue;
@@ -179,10 +182,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
       } else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
       else if (r.outcome === 'probe') lastProbeMs = Math.max(lastProbeMs, t);
-      else if (r.outcome === 'runok') {
-        lastRunOkMs = Math.max(lastRunOkMs, t);
-        refused = null;
-      } else if (r.outcome === 'refused') refused = { at: r.at as string, detail: key ?? '' };
+      else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
         heavy.delete(key);
