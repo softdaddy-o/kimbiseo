@@ -561,6 +561,7 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     let open = (): void => {};
     gate = new Promise((r) => (open = r)); // the next run does not start yet, so the status can only come from the log
     const again = await w.make();
+    expect((await again.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' }); // before the first round
     await again.tick();
     expect((await again.handlers.status({}, {} as never)).judgmentRefused).toMatchObject({ detail: 'confinement-unavailable: too old' });
     open();
@@ -574,11 +575,11 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     expect((await again.handlers.status({}, {} as never)).judgmentRefused).toBeNull();
   });
 
-  it('an entry of the inbox is judged with the profile without tools, a comment with `judgment-read`', async () => {
+  it('an entry of the inbox is judged without the tools of the profile, a comment with them', async () => {
     const seen: unknown[] = [];
     const view = (status: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status === 'ended' ? 'result' : null, result: status === 'ended' ? { summary: 'x', text: JSON.stringify({ summary: 'none', actions: [] }), artifact: null, ack: 'auto' } : null }) as unknown as RunView;
-    const sessions = { reserveRun: async (r: { spec: { context?: { tools?: string[] } } }) => (seen.push(r.spec.context?.tools), { run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
-    const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: { ...caps2, context: ['tools'] } }], profiles: { judgment: { ...PROFILE, context: { tools: [] } }, 'judgment-read': { ...PROFILE, context: { tools: ['Read'] } } } });
+    const sessions = { reserveRun: async (r: { spec: { context?: { tools?: string[] }; guards: { allowTools: string[] } } }) => (seen.push([r.spec.context?.tools, r.spec.guards.allowTools]), { run: view('reserved'), created: true }), start: async () => ({ ok: true, reason: null, run: view('running') }), refresh: async () => ({ run: view('ended') }) };
+    const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens: allowAll, providers: [{ id: 'fake', capabilities: { ...caps2, context: ['tools'] } }], profiles: { judgment: { ...PROFILE, context: { tools: ['Read'] }, guards: { allowTools: ['Read'] } } } as never });
     const task = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body, lane: 'normal', actor: 'user', tier: 'small' } as never)) as unknown as { id: string };
     await w.round();
     w.advance(1000);
@@ -586,7 +587,7 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     await w.round();
     await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
     await w.round();
-    expect(seen).toEqual([['Read'], []]);
+    expect(seen).toEqual([[['Read'], ['Read']], [[], []]]);
   });
 
   it('RV1 inbox: an outage of 2 hours in which started runs fail uses no attempt; after it ends the entry is judged', async () => {

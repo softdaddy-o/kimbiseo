@@ -256,7 +256,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   };
   const waitEngine = opts.waits === false ? null : createWaitEngine({ ledger, facts: liveFacts(ledger, opts.resources), clock, ...(opts.waits ? { opts: opts.waits } : {}), trace });
   if (opts.judgment) {
-    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, ...(audit ? { audit } : {}), siteProfiles: { audit: opts.profiles.audit, thread: opts.profiles['judgment-read'], wait: opts.profiles['judgment-read'], brief: opts.profiles['judgment-read'] }, providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
+    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, ...(audit ? { audit, auditProfile: opts.profiles.audit } : {}), providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
   }
 
   async function flushRoundWindow(): Promise<void> {
@@ -1935,7 +1935,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         running: running.length,
         inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000), assignmentId: f.assignmentId ?? null })),
         oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
-        judgmentRefused: batch?.refused() ?? null,
+        judgmentRefused: (await batch?.refused()) ?? null,
       };
     },
     async placement() {

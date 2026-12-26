@@ -200,7 +200,7 @@ export const SIGNALS: SignalDef[] = [
       if (i.judgment === undefined) return UNAVAILABLE('the judgment runs are not read in this build');
       if (!i.judgment) return NOT_MEASURED('the dispatcher status was not read');
       const r = i.judgment.refused;
-      return r ? { value: 1, reasons: [{ note: `no judgment can run (last refused at ${r.at}): ${r.detail}` }] } : { value: 0, reasons: [] };
+      return r ? { value: 1, reasons: [{ note: `the newest judgment could not start inside its limits (${r.at}): ${r.detail}` }] } : { value: 0, reasons: [] };
     },
   },
   {

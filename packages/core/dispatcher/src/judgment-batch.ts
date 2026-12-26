@@ -72,8 +72,8 @@ interface Deps {
   profile: ProfileBody | undefined;
   /** The operational audit: asked last of all, when it says that a judgment is due. */
   audit?: Audit;
-  /** The sites that have a profile of their own. Default: `profile`. */
-  siteProfiles?: Partial<Record<JudgmentSiteName, ProfileBody | undefined>>;
+  /** The profile of the audit runs. Default: `profile`. */
+  auditProfile?: ProfileBody | undefined;
   providers: () => ProviderCatalogEntry[];
   pickProvider: (profile: ProfileBody) => { fit: ProviderCatalogEntry[] };
   trace: (t: Omit<TraceInput, 'component' | 'actor'>) => Promise<unknown>;
@@ -109,6 +109,12 @@ type Claim = Extract<Awaited<ReturnType<ContractClient<typeof ledgerContract>['c
 /** One owner whose specification a J4 run may draft or split (`ledger.specDrafts`). */
 type SpecDraftView = Awaited<ReturnType<ContractClient<typeof ledgerContract>['specDrafts']>>[number];
 
+/**
+ * The sites that get no tool, whatever the profile gives: what they need is in the prompt, and a replay of recorded inputs gave the same answers without the tools as often as with them (#2168).
+ * The answers at the other sites differed a little more often, so those keep the tools of the profile.
+ */
+const SITES_WITHOUT_TOOLS: readonly string[] = ['inbox', 'spec'];
+
 export interface JudgmentBatch {
   /** One look at the ledger. Starts at most one judgment run, in the background; never throws. */
   tick(): Promise<void>;
@@ -117,7 +123,7 @@ export interface JudgmentBatch {
   /** The read position in the thread log. */
   position(): Promise<number>;
   /** The newest run that the program refused to start inside the limits of a judgment; null when a run ended with a result since. */
-  refused(): { at: string; detail: string } | null;
+  refused(): Promise<{ at: string; detail: string } | null>;
 }
 
 export function createJudgmentBatch(d: Deps): JudgmentBatch {
@@ -138,7 +144,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   /** When a judgment run (for any entry) last ended with a result: the proof that the provider works. A run that fails counts against its entry only if this is newer than the entry's previous try. */
   let lastRunOkMs = 0;
   /** The newest run that the program refused to start inside the limits of a judgment (outcome `refused` of the log), until a run ends with a result. */
-  let refused: { at: string; detail: string } | null = null;
+  let refused: { at: string; detail: string } | null | undefined; // undefined: not read from the log yet
   /** When a capped entry (see `isCapped`) was last asked: one probe per backoffMaxSec in all. */
   let lastProbeMs = 0;
   /** Per wake key: the tries in which a provider run was really started (they cost tokens; an engine that fails before that costs nothing). */
@@ -169,9 +175,6 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     // Only the last 48 hours matter (the daily cap and the attempts on an entry); older rows are never read.
     const from = iso(new Date(clock.now().getTime() - 2 * DAY_MS));
     const rows = await storage.transaction((tx) => tx.find('judgment_log', { where: { at: { gte: from } }, orderBy: [{ field: 'seq' }], limit: 100_000 }));
-    // The refusal lasts until a run ends with a result, however old it is.
-    const [end] = await storage.transaction((tx) => tx.find('judgment_log', { where: { outcome: { in: ['refused', 'runok'] } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 }));
-    refused = end?.outcome === 'refused' ? { at: end.at as string, detail: (end.detail as string | null) ?? '' } : null;
     for (const r of rows) {
       const t = Date.parse(r.at as string);
       if (!Number.isFinite(t)) continue;
@@ -639,13 +642,14 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       c.site === 'audit' ? null : settleSite(ledger, { commandId: `judgment:${batchKey}`, key: c.key, site: c.site, read: claim?.read ?? null, tries, limits, end });
     try {
       const { context, facts } = c.site === 'audit' ? { context: asked!.context, facts: { projects: [], openTaskIds: [], entryIds: [], audit: asked!.scope } } : await bundleOf(c, claim);
+      const noTools = SITES_WITHOUT_TOOLS.includes(c.site);
       const judgmentProfile: JudgmentProfile = {
         model: profile.model,
         ...(profile.effort ? { effort: profile.effort } : {}),
         timeoutSec: profile.timeoutSec,
-        guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [], ...(profile.guards ?? {}) },
+        guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [], ...(profile.guards ?? {}), ...(noTools ? { allowTools: [] } : {}) },
         ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
-        ...(profile.context ? { context: profile.context } : {}),
+        ...(noTools ? { context: { ...profile.context, tools: [] } } : profile.context ? { context: profile.context } : {}),
       };
       let n = 0;
       const out = await runJudgment(
@@ -765,7 +769,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         }
         return;
       }
-      const profile = d.siteProfiles?.[c.site] ?? d.profile;
+      const profile = (c.site === 'audit' ? d.auditProfile : undefined) ?? d.profile;
       let budget: Budget | null = null;
       if (engine.capabilities.llm) {
         const r = await reserveBudget(profile, `judgment:${c.key}:${nowMs}`);
@@ -791,7 +795,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   return {
     tick,
-    refused: () => refused,
+    // The refusal lasts until a run ends with a result, however old it is, so it is read apart from the counts of `load`; a run that ended while the log was read is newer than what it said.
+    refused: async () => {
+      if (refused !== undefined) return refused;
+      const [end] = await storage.transaction((tx) => tx.find('judgment_log', { where: { outcome: { in: ['refused', 'runok'] } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 }));
+      if (refused === undefined) refused = end?.outcome === 'refused' ? { at: end.at as string, detail: (end.detail as string | null) ?? '' } : null;
+      return refused;
+    },
     idle: async () => {
       while (inflight) await inflight;
     },

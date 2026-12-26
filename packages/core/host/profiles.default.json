@@ -32,18 +32,6 @@
       "requires": { "structuredOutput": ["none", "validated", "native"] },
       "estimateTokens": 6000,
       "instructions": "none",
-      "context": { "tools": [], "skills": "none", "mcp": "none" },
-      "startBudget": 16000
-    },
-    "judgment-read": {
-      "model": "sonnet",
-      "models": { "codex": "default", "gemini": "pro" },
-      "role": "judgment",
-      "timeoutSec": 600,
-      "prefer": ["claude", "codex", "gemini"],
-      "requires": { "structuredOutput": ["none", "validated", "native"] },
-      "estimateTokens": 6000,
-      "instructions": "none",
       "context": { "tools": ["Read", "Grep", "Glob"], "skills": "none", "mcp": "none" },
       "startBudget": 16000
     },
