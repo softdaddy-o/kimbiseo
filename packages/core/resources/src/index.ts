@@ -284,6 +284,13 @@ const storedMode = (m: string): AccessMode => (m === 'shared' ? 'read' : (m as A
 /** `dueAt` is the one derived end of the lease's time (`leaseDueAt` of the contracts), filled when a view is built. */
 const withDue = (v: LeaseView): LeaseView => ({ ...v, dueAt: leaseDueAt(v) });
 
+type Leftover = NonNullable<LeaseView['leftover']> & { definition?: ResourceDef };
+
+function publicLeftover(row: Rec): LeaseView['leftover'] {
+  const left = row.leftover as Leftover | null;
+  return left ? { pids: left.pids, at: left.at } : null;
+}
+
 const leaseView = (r: Rec): LeaseView => withDue({
   id: r.id as string,
   requestKey: r.requestKey as string,
@@ -323,7 +330,7 @@ const leaseView = (r: Rec): LeaseView => withDue({
   approvalRef: (r.approvalRef as string | null) ?? null,
   note: (r.note as string | null) ?? '',
   notices: (r.notices as LeaseView['notices'] | null) ?? [],
-  leftover: (r.leftover as LeaseView['leftover']) ?? null,
+  leftover: publicLeftover(r),
   reclaim: r.reclaim as LeaseView['reclaim'],
   dueAt: null,
   liveness: null,
@@ -416,6 +423,11 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   };
 
   const defOf = (r: Rec): ResourceDef => r.def as ResourceDef;
+  // Until the first edit, the current definition is also the definition at release.
+  const leftoverDef = (lease: Rec, defs: Map<string, Rec>): Rec | undefined => {
+    const saved = (lease.leftover as Leftover | null)?.definition;
+    return saved ? { id: saved.id, plugin: saved.plugin, def: saved } : defs.get(lease.resourceId as string);
+  };
 
   /**
    * The start limit of a granted lease, as one rule: the stored `startBy` when the grant had one, else `grantedAt` + the limit the resource and the module default give now
@@ -649,8 +661,12 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     const defsOf = (rows: Rec[]): Rec[] => [...new Set(rows.map((l) => l.resourceId as string))].map((id) => byId.get(id)).filter((d): d is Rec => d !== undefined);
     const wanted = defsOf([...waiting, ...held0, ...leftover0]);
     const waitedFor = new Set(defsOf(waiting).map((d) => d.id as string));
-    const asked = withGates(wanted, allDefs);
-    for (const def of asked) await probe.ask(resourceCheck(def));
+    const asked = new Map(withGates(wanted, allDefs).map((d) => [resourceKey(d), d]));
+    for (const lease of leftover0) {
+      const def = leftoverDef(lease, byId);
+      if (def) asked.set(resourceKey(def), def);
+    }
+    for (const def of asked.values()) await probe.ask(resourceCheck(def));
     // One turn of the event loop: a check that needs nothing from outside this process (a local machine) has its result now, without a wait.
     await new Promise((r) => setImmediate(r));
     const now = clock.now();
@@ -677,11 +693,13 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       // looked for in the observation of its resource; an unreadable observation keeps it counting.
       const leftovers = await tx.find('leases', { where: { leftoverOpen: true } });
       for (const o of leftovers) {
-        const def = defRows.get(o.resourceId as string);
-        const left = o.leftover as { pids: number[]; at: string } | null;
+        const def = leftoverDef(o, defRows);
+        const left = o.leftover as Leftover | null;
         // Only a check that began after the lease ended can say that its processes are gone, and only one that reached the machine.
         const s = def ? seen(def, { maxAgeMs: PROBE_AGE.endMs, sinceMs: Date.parse(left?.at ?? '') || 0 }) : null;
         if (!s || s.state !== 'ok' || !s.obs || livenessFromObservation(s.obs).process === 'unreadable') continue;
+        // An answer from before its plugin went away is not used: the signal says that the place stays taken.
+        if (!opts.plugins.get(def!.plugin as string)) continue;
         const mine = (left?.pids ?? []).filter((p) => (s.obs?.pids ?? []).some((q) => q === p));
         if (mine.length > 0) continue;
         await tx.update('leases', o.id as string, { leftoverOpen: false });
@@ -1247,8 +1265,17 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
             exclusiveWith: d.exclusiveWith,
             def: d,
           };
-          if (await tx.get('resource_defs', d.id)) await tx.update('resource_defs', d.id, row);
-          else await tx.insert('resource_defs', { id: d.id, ...row, observedAt: null, present: null, available: null, busyReason: null });
+          const old = await tx.get('resource_defs', d.id);
+          if (old) {
+            // Preserve the question for every open leftover, including ones created before this field existed.
+            if (resourceKey(old) !== resourceKey({ ...row, id: d.id })) {
+              for (const lease of await tx.find('leases', { where: { resourceId: d.id, leftoverOpen: true } })) {
+                const left = lease.leftover as Leftover | null;
+                if (left && !left.definition) await tx.update('leases', lease.id as string, { leftover: { ...left, definition: defOf(old) } });
+              }
+            }
+            await tx.update('resource_defs', d.id, row);
+          } else await tx.insert('resource_defs', { id: d.id, ...row, observedAt: null, present: null, available: null, busyReason: null });
           if (d.enabled) active++;
         }
         let inactive = defs.length - active;
@@ -2072,6 +2099,14 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       const unread = probe.without(UNREAD_WARN_MS);
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
+      const defs = new Map((await storage.transaction((tx) => tx.find('resource_defs', {}))).map((d) => [d.id as string, d]));
+      // Such a leftover cannot close by itself, so the signal says what is missing.
+      const leftoverText = (l: Rec): string => {
+        const def = leftoverDef(l, defs);
+        const since = (l.leftover as Leftover | null)?.at ?? 'an unknown time';
+        const missing = def ? (opts.plugins.get(def.plugin as string) ? '' : `; its plugin "${def.plugin as string}" is not loaded, so the place stays taken until that plugin is back`) : '; the resource is not defined, so the place stays taken until it is defined again';
+        return `${l.resourceId as string} since ${since}${missing}`;
+      };
       const pendingChecks = (await storage.pendingChecks?.()) ?? [];
       const ignored = (await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }))).filter((l) => ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null));
       // Only a resource that is `warn` now: after warn -> off or on the old notice says nothing about what the sweep does.
@@ -2101,7 +2136,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           name: 'resources.lease_leftover',
           level: leftovers.length === 0 ? ('ok' as const) : ('warn' as const),
           value: leftovers.length,
-          reason: leftovers.length === 0 ? 'no process is left after a release' : `${leftovers.length} released lease(s) left a process running`,
+          reason: leftovers.length === 0 ? 'no process is left after a release' : `${leftovers.length} released lease(s) left a process running: ${leftovers.map(leftoverText).join(', ')}`,
         },
         {
           name: 'resources.check_unread',

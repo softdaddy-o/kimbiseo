@@ -475,6 +475,71 @@ describe('what ends a lease or clears something', () => {
     expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(1);
   });
 
+  it('a changed process filter cannot clear an open leftover, even after a second edit', async () => {
+    let missing = false;
+    let alive = true;
+    let unreadable = false;
+    const b = await make({ options: { plugins: {
+      get: (kind) => kind === 'fake' && missing ? undefined : {
+        kind,
+        observe: async (d) => {
+          if (d.match?.['name'] !== 'original') return { present: false };
+          if (unreadable) throw new Error('no reading');
+          return alive ? { present: true, pids: [7] } : { present: false };
+        },
+      },
+    } } });
+    const edit = (name: string) => sync(b, def('editor', { plugin: name === 'original' ? 'fake' : 'replacement', match: { name } }));
+    await edit('original');
+    const l = await held(b);
+    await round(b);
+    await b.c.release({ commandId: cid(), leaseId: l.id, reason: 'done', caller: { sessionId: 'session-h' }, contractProtection: 'free' });
+    await edit('changed');
+    b.clock.advance(PROBE_PAUSE.normalMs);
+    await round(b);
+    const waiting = await external(b, 'next', 'editor');
+    expect(waiting.state).toBe('requested');
+    expect((await get(b, l.id)).leftover).toEqual({ pids: [7], at: expect.any(String) });
+    await edit('again');
+    unreadable = true;
+    b.clock.advance(PROBE_PAUSE.normalMs);
+    await round(b);
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(1);
+    expect((await get(b, waiting.id)).state).toBe('requested');
+    unreadable = false;
+    alive = false;
+    missing = true;
+    b.clock.advance(PROBE_PAUSE.silentMaxMs);
+    await round(b);
+    expect((await get(b, waiting.id)).state).toBe('requested');
+    expect((await signal(b, 'resources.lease_leftover'))?.reason).toMatch(/editor since \d{4}-.*plugin "fake" is not loaded/);
+    missing = false;
+    b.clock.advance(PROBE_PAUSE.silentMaxMs);
+    await round(b);
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(0);
+    expect((await get(b, waiting.id)).state).toBe('granted');
+  });
+
+  it('a plugin that never lists processes keeps no leftover once it reached the machine', async () => {
+    const b = await make({ availability: false });
+    await sync(b, def('editor'));
+    b.world.obs.set('editor', { present: true, pids: [7] });
+    const l = await held(b);
+    await round(b);
+    b.world.failing.add('editor');
+    b.clock.advance(PROBE_AGE.endMs + 1);
+    await b.c.release({ commandId: cid(), leaseId: l.id, reason: 'done', caller: { sessionId: 'session-h' }, contractProtection: 'free' });
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(1);
+    b.world.failing.clear();
+    b.world.obs.set('editor', { present: true });
+    b.clock.advance(PROBE_PAUSE.silentMaxMs);
+    await round(b);
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(0);
+  });
+
   it('a check from before the release does not clear a leftover, the next one does', async () => {
     const b = await make({ availability: false });
     await sync(b, def('editor'));
