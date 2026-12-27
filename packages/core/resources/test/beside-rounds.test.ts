@@ -50,6 +50,18 @@ const later = (b: Booted, id: string) => {
     give(o);
   };
 };
+/** Holds the next answer of a plugin back until `give`. */
+const gateNextObserve = (plugin: { observe: () => Promise<ResourceObservation> }) => {
+  const now = plugin.observe;
+  let give!: () => void;
+  const wait = new Promise<void>((r) => (give = r));
+  plugin.observe = async () => {
+    plugin.observe = now;
+    await wait;
+    return now();
+  };
+  return { give };
+};
 const pid = (n: number, bornAt: string) => ({ pid: n, bornAt });
 const quiet = { idle: (b: Booted, n: number): ResourceObservation => ({ present: true, pids: [n], activity: [{ pid: n, bornAt: b.at(0), lastAt: b.at(0) }] }) };
 
@@ -520,6 +532,54 @@ describe('what ends a lease or clears something', () => {
     await round(b);
     expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(0);
     expect((await get(b, waiting.id)).state).toBe('granted');
+  });
+
+  it('a good answer from before its plugin went away does not close a leftover', async () => {
+    let missing = false;
+    let alive = true;
+    const plugin = { kind: 'fake', observe: async () => (alive ? { present: true, pids: [7] } : { present: false }) };
+    const b = await make({ availability: false, options: { plugins: { get: () => (missing ? undefined : plugin) } } });
+    await sync(b, def('editor'));
+    const l = await held(b);
+    await round(b);
+    await b.c.release({ commandId: cid(), leaseId: l.id, reason: 'done', caller: { sessionId: 'session-h' }, contractProtection: 'free' });
+    alive = false;
+    b.clock.advance(PROBE_PAUSE.normalMs);
+    // This round only asks. The answer "gone" comes after its decisions, and then the plugin goes away.
+    const answer = gateNextObserve(plugin);
+    await b.c.sweep({});
+    answer.give();
+    await settle();
+    missing = true;
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(1);
+    missing = false;
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(0);
+  });
+
+  it('a definition that is removed and comes back changed does not clear a leftover', async () => {
+    let alive = true;
+    const b = await make({ availability: false, options: { plugins: { get: () => ({
+      kind: 'fake',
+      observe: async (d) => (d.match?.['name'] === 'original' && alive ? { present: true, pids: [7] } : { present: false }),
+    }) } } });
+    await sync(b, def('editor', { match: { name: 'original' } }));
+    const l = await held(b);
+    await round(b);
+    await b.c.release({ commandId: cid(), leaseId: l.id, reason: 'done', caller: { sessionId: 'session-h' }, contractProtection: 'free' });
+    await sync(b, def('other', { match: { name: 'other' } }));
+    await sync(b, def('editor', { match: { name: 'changed' } }), def('other', { match: { name: 'other' } }));
+    for (let i = 0; i < 2; i++) {
+      b.clock.advance(PROBE_PAUSE.normalMs);
+      await round(b);
+    }
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(1);
+    alive = false;
+    b.clock.advance(PROBE_PAUSE.normalMs);
+    await round(b);
+    await round(b);
+    expect((await signal(b, 'resources.lease_leftover'))?.value).toBe(0);
   });
 
   it('a plugin that never lists processes keeps no leftover once it reached the machine', async () => {
