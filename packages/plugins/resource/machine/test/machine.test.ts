@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ResourceDefSchema, nullLogger } from '@kimbiseo/contracts';
 import type { ResourceDef } from '@kimbiseo/contracts';
-import { IDLE_SCRIPT, createMachinePlugin, manifest } from '@kimbiseo/resource-machine';
+import { IDLE_SCRIPT, createDiskReader, createMachinePlugin, manifest } from '@kimbiseo/resource-machine';
 import type { MachineReaders } from '@kimbiseo/resource-machine';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 
@@ -25,6 +25,21 @@ describe('resource-machine (grant-decisions.md 9.1)', () => {
     expect(p.kind).toBe('machine');
     expect(p.bind).toBeUndefined();
     expect(p.stop).toBeUndefined();
+  });
+
+  it('MA-i: a disk that does not answer in time counts as not read, is asked by one call at a time, and is read again once it answers', async () => {
+    const answers: Array<(s: { bavail: number; bsize: number }) => void> = [];
+    const free = createDiskReader(() => new Promise((r) => answers.push(r)), 20);
+    expect(await free('N:/')).toBeNull();
+    expect(await Promise.all([free('N:/'), free('N:/')])).toEqual([null, null]);
+    expect(answers).toHaveLength(1);
+    answers[0]!({ bavail: 3, bsize: 1024 ** 3 });
+    await new Promise((r) => setImmediate(r));
+    const again = free('N:/');
+    await new Promise((r) => setImmediate(r));
+    answers[1]!({ bavail: 2, bsize: 1024 ** 3 });
+    expect(await again).toBe(2);
+    expect(await createDiskReader(async () => { throw new Error('no such drive'); })('X:/')).toBeNull();
   });
 
   it('MA-a: a local machine with no presence is present and available, and reports free memory and disk', async () => {

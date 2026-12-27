@@ -70,6 +70,8 @@ export * from './grant.js';
 export * from './decisions.js';
 export * from './request-family.js';
 import { supersedes } from './request-family.js';
+import { createProbe, PROBE_AGE } from './probe.js';
+import type { Check, ProbeNeed } from './probe.js';
 export * from './review-note.js';
 export * from './machines.js';
 
@@ -262,9 +264,17 @@ export interface ResourcesOptions {
   yieldIgnoredMin?: number;
   /** Seconds between evaluations, for the `nextEvaluationAt` of a reply. */
   roundSec?: number;
-  /** Milliseconds a resource plugin may take to answer `observe` (G7). A later answer is dropped and the observation counts as failed. */
+  /** Milliseconds a resource plugin may take to answer `observe` (G7). A later answer is dropped and the observation counts as failed. Default 15 s, and 60 s beside the rounds. */
   observeTimeoutMs?: number;
+  /**
+   * Given: the plugins are read beside the rounds (grant-decisions.md 9.4). A round starts the checks that are due, never waits for one, and decides from the last results by
+   * their age. `onResult` is called when a check ended that a decision was waiting for, so that a new round can use it. Absent: every read is made and awaited where it is needed.
+   */
+  besideRounds?: { onResult: () => void };
 }
+
+/** Time without a good check of a resource after which the health signal names it. */
+const UNREAD_WARN_MS = 10 * 60_000;
 
 const MODES: ReadonlySet<string> = new Set(['read', 'write', 'exclusive']);
 
@@ -353,7 +363,7 @@ function stepDirective(from: DirectiveState | null, event: DirectiveEvent) {
 
 /** The first lock cause that holds a request for a reason other than the mode and count rules (typed, G4). */
 interface LockCause {
-  cause: 'busy' | 'directive-open' | 'exclusive-with' | 'user-lease';
+  cause: 'busy' | 'directive-open' | 'exclusive-with' | 'user-lease' | 'not-checked';
   with?: string;
 }
 
@@ -390,7 +400,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const inactiveMin = opts.inactiveMin ?? 30;
   const yieldIgnoredMin = opts.yieldIgnoredMin ?? YIELD_IGNORED_MINUTES;
   const roundSec = opts.roundSec ?? 60;
-  const observeTimeoutMs = opts.observeTimeoutMs ?? 15_000;
+  const observeTimeoutMs = opts.observeTimeoutMs ?? (opts.besideRounds ? 60_000 : 15_000);
 
   await storage.define(resourcesSchema);
   // `ensureSchema` validates an enum check that was added NOT VALID once the migration has rewritten the old rows.
@@ -421,22 +431,72 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
   const withStartBy = async (tx: Tx, rows: Rec[]): Promise<Rec[]> => Promise.all(rows.map(async (l) => ({ ...l, startBy: await startByOfLease(tx, l) })));
 
-  /** Observes a resource outside any transaction. A failed observation is not an answer: the caller decides what to do without it. */
-  async function observe(r: Rec): Promise<{ obs: ResourceObservation | null; failure: string | null }> {
-    const plugin = opts.plugins.get(r.plugin as string);
-    if (!plugin) return { obs: null, failure: `no resource plugin of kind ${String(r.plugin)}` };
-    // G7: a read of the outside world has a time limit; a plugin that does not answer is a failed observation (unknown, R5).
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const limit = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`observation timed out after ${observeTimeoutMs} ms`)), observeTimeoutMs);
-      });
-      return { obs: await Promise.race([plugin.observe(defOf(r)), limit]), failure: null };
-    } catch (e) {
-      return { obs: null, failure: (e as Error).message };
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+  /** A decision found no result it may use: the end of the next check is told to the host. */
+  let awaited = false;
+  /** Failed checks that no sweep has reported yet. */
+  let failedChecks = 0;
+  const probe = createProbe({
+    nowMs: () => clock.now().getTime(),
+    timeoutMs: observeTimeoutMs,
+    inline: opts.besideRounds === undefined,
+    onFailed: (name, failure) => {
+      failedChecks++;
+      return traceObserveFailure(name, failure);
+    },
+    onResult: () => {
+      if (!awaited) return;
+      awaited = false;
+      opts.besideRounds?.onResult();
+    },
+  });
+
+  // One rule for every decision: the check is asked for before the transaction (G7), and its result is read inside the transaction that acts on it, for the rows as they are
+  // there. The question is a part of the key, so a definition, a grant or a process record that changed meanwhile finds no result. The age is judged once, when the transaction reads; a transaction waits for nothing outside the database.
+  const resourceKey = (def: Rec): string => `resource:${def.id as string}:${JSON.stringify(def.def)}`;
+  const resourceCheck = (def: Rec): Check<ResourceObservation> => ({
+    key: resourceKey(def),
+    name: def.id as string,
+    run: async () => {
+      const plugin = opts.plugins.get(def.plugin as string);
+      if (!plugin) throw new Error(`no resource plugin of kind ${String(def.plugin)}`);
+      return plugin.observe(defOf(def));
+    },
+    isSilent: (o) => o.busyReason === 'unreachable',
+  });
+
+  /** What one rule may use of the last check of a resource. `obs` is the last answer, also when it is too old for the rule (`state: 'old'`); a failed check has none. */
+  interface Seen {
+    state: 'ok' | 'failed' | 'old';
+    obs: ResourceObservation | null;
+    startedAtMs: number | null;
+  }
+  function seen(def: Rec, need: ProbeNeed): Seen {
+    const a = probe.read<ResourceObservation>(resourceKey(def), need);
+    if (a.state === 'old') awaited = true;
+    return { state: a.state, obs: a.state === 'ok' ? a.value : a.state === 'old' ? a.last : null, startedAtMs: a.startedAtMs };
+  }
+  /** Asks for a check of a resource by its id. Never inside a transaction. */
+  async function askFor(resourceId: string): Promise<void> {
+    const def = await storage.transaction((tx) => tx.get('resource_defs', resourceId));
+    if (def) await probe.ask(resourceCheck(def));
+  }
+
+  /** The start of the newest process in a lease's record: a check from before it cannot have seen that process. A start that cannot be read is later than every check. */
+  const newestBirthMs = (l: Rec): number => ((l.processes as Array<{ bornAt?: string }> | null) ?? []).reduce((m, p) => Math.max(m, Date.parse(p.bornAt ?? '') || Number.POSITIVE_INFINITY), 0);
+  /** A rule that ends something needs a check that is young and began after the grant (and after the lease's processes started). */
+  const endNeed = (l: Rec): ProbeNeed => ({ maxAgeMs: PROBE_AGE.endMs, sinceMs: Math.max(Date.parse((l.grantedAt as string | null) ?? '') || 0, newestBirthMs(l)) });
+
+  /**
+   * The processes of a lease's own record that are still there when it ends (R11, R12, D6); other leases of the resource make their own. Read in the transaction that ends
+   * the lease. Without a check that may be used for this record, all of them count as still there: the next good check clears those that are gone.
+   */
+  async function leftPids(tx: Tx, l: Rec): Promise<number[]> {
+    const own = ((l.processes as Array<{ pid: number }> | null) ?? []).map((p) => p.pid);
+    const def = await tx.get('resource_defs', l.resourceId as string);
+    if (!def || own.length === 0) return [];
+    const s = seen(def, endNeed(l));
+    if (s.state !== 'ok' || livenessFromObservation(s.obs).process === 'unreadable') return own;
+    return (s.obs?.pids ?? []).filter((p) => own.some((q) => q === p));
   }
 
   async function traceObserveFailure(resourceId: string, failure: string): Promise<void> {
@@ -509,51 +569,67 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   // ---- grant ------------------------------------------------------------------------------------
 
   /** One evaluation round over every waiting request. Safe to repeat. */
-  function grantPass(_only?: string[]): Promise<{ granted: number; observeFailures: number }> {
+  function grantPass(_only?: string[]): Promise<{ granted: number }> {
     return serial(() => grantPassInner());
   }
 
   interface ResourceReading {
     obs: ResourceObservation | null;
-    failure: string | null;
+    /** `obs` is too old for a decision: only its "not available" still counts, and that is in `busy`. The rest is for display. */
+    old: boolean;
+    startedAtMs: number | null;
     presenceUnknown: boolean;
     busy: boolean;
+    /** There is no answer yet, or the last one is too old for what it says (its own or that of a gate). */
+    notChecked: boolean;
   }
 
-  /** Reads one resource and the gates that name it, outside any transaction (G7). A read that cannot be read is `unknown`, never `busy` or `available` (R5). */
-  async function readResource(def: Rec, allDefs: Rec[], gateCache: Map<string, { obs: ResourceObservation | null; failure: string | null }>): Promise<{ reading: ResourceReading; failures: number }> {
+  const gatesOf = (def: Rec, allDefs: Rec[]): Rec[] => (defOf(def).gatedBy ?? []).map((g) => allDefs.find((d) => d.id === g && d.active === true)).filter((d): d is Rec => d !== undefined);
+  // The user's presence is read by the resources that other resources name in `gatedBy`. A failure to read presence holds the
+  // lease (R5: a read that decides a grant and cannot be read never grants). A failure to observe any other resource is advisory.
+  const isGate = (id: string, allDefs: Rec[]): boolean => allDefs.some((d) => d.active === true && ((d.def as ResourceDef).gatedBy ?? []).some((g) => g === id));
+  /**
+   * How young the last check must be for a grant. An answer that holds a fact a grant rests on ages. One without any (an application: only its presence) holds nothing back at any
+   * age, but there must have been one, because only the answer shows which kind it is. A failure does not age either: it says that nothing can be read, until a later check
+   * ends, and a slow check fails long after its start; for a resource that is no gate it is advisory (R5). The same rule holds for a gate.
+   */
+  const grantNeed = (def: Rec): ProbeNeed => {
+    const young = { maxAgeMs: PROBE_AGE.grantMs };
+    const any = { maxAgeMs: Number.POSITIVE_INFINITY };
+    const last = probe.read<ResourceObservation>(resourceKey(def), any);
+    if (last.state !== 'ok') return any;
+    const o = last.value;
+    return [o.available, o.windowOpen, o.prepare, o.workspace, o.free].some((x) => x !== undefined) ? young : any;
+  };
+  /** No usable answer yet, for a resource or gate that a request needs. An old "not available" is one: it goes on holding. */
+  const unanswered = (def: Rec): boolean => {
+    const a = probe.read<ResourceObservation>(resourceKey(def), grantNeed(def));
+    return a.state === 'old' && a.last?.available !== false;
+  };
+  /** The given resources with the gates they name, each once. */
+  const withGates = (own: Rec[], allDefs: Rec[]): Rec[] => [...new Map([...own, ...own.flatMap((d) => gatesOf(d, allDefs))].map((d) => [d.id as string, d])).values()];
+
+  /** Judges the last check of one resource and of the gates that name it (R5). An old "not available" still holds; an old "available" does not grant. */
+  async function readResource(tx: Tx, def: Rec, allDefs: Rec[]): Promise<ResourceReading> {
     const resourceId = def.id as string;
-    const own = await observe(def);
-    if (own.failure) await traceObserveFailure(resourceId, own.failure);
-    let failures = own.failure ? 1 : 0;
-    // The user's presence is read by the resources that other resources name in `gatedBy`. A failure to read presence holds the
-    // lease (R5: a read that decides a grant and cannot be read never grants). A failure to observe any other resource is advisory.
-    const isGate = allDefs.some((d) => d.active === true && ((d.def as ResourceDef).gatedBy ?? []).some((g) => g === resourceId));
-    let presenceUnknown = isGate && own.failure !== null;
+    const gate = isGate(resourceId, allDefs);
+    const own = seen(def, grantNeed(def));
     let busy = own.obs?.available === false;
+    let notChecked = own.state === 'old' && !busy;
+    let presenceUnknown = gate && own.state === 'failed';
     for (const gateId of defOf(def).gatedBy ?? []) {
-      const gate = allDefs.find((d) => d.id === gateId && d.active === true);
-      if (!gate) {
-        presenceUnknown = true;
-        await outbox.recordAlone({ component: 'resources', kind: 'failure', name: 'resources.observe.failed', actor: 'resources', reason: 'gate-missing', inputs: { resourceId, gateId }, outcome: 'blocked', error: { class: 'config', message: `gatedBy names ${gateId}, which is not a registered resource` } });
-        continue;
-      }
-      let g = gateCache.get(gateId);
+      const g = allDefs.find((d) => d.id === gateId && d.active === true);
       if (!g) {
-        g = await observe(gate);
-        gateCache.set(gateId, g);
-        if (g.failure) {
-          failures++;
-          await traceObserveFailure(gateId, g.failure);
-        }
-      }
-      if (g.failure) {
         presenceUnknown = true;
+        await outbox.record(tx, { component: 'resources', kind: 'failure', name: 'resources.observe.failed', actor: 'resources', reason: 'gate-missing', inputs: { resourceId, gateId }, outcome: 'blocked', error: { class: 'config', message: `gatedBy names ${gateId}, which is not a registered resource` } });
         continue;
       }
-      if (g.obs?.available === false) busy = true;
+      const s = seen(g, grantNeed(g));
+      if (s.obs?.available === false) busy = true;
+      else if (s.state === 'old') notChecked = true;
+      else if (s.state === 'failed') presenceUnknown = true;
     }
-    return { reading: { obs: own.obs, failure: own.failure, presenceUnknown, busy }, failures };
+    return { obs: own.obs, old: own.state === 'old', startedAtMs: own.startedAtMs, presenceUnknown, busy, notChecked };
   }
 
   /**
@@ -562,36 +638,51 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
    * followers that overlap them, so a request for an ancestor path is not pushed back by a stream of requests for its descendants.
    * `alsoHeld` (a sweep) also refreshes the observation of resources that are only held, so what `resources` shows stays current.
    */
-  async function grantPassInner(alsoHeld = false): Promise<{ granted: number; observeFailures: number }> {
+  async function grantPassInner(alsoHeld = false): Promise<{ granted: number }> {
     const { waiting, held0, leftover0, allDefs } = await storage.transaction(async (tx) => ({
       waiting: await tx.find('leases', { where: { state: 'requested' } }),
       held0: alsoHeld ? await tx.find('leases', { where: { state: 'granted' } }) : [],
       leftover0: await tx.find('leases', { where: { leftoverOpen: true } }),
       allDefs: await tx.find('resource_defs', {}),
     }));
-    const wanted = [...new Set([...waiting, ...held0, ...leftover0].map((l) => l.resourceId as string))];
-    const readings = new Map<string, ResourceReading>();
-    const gateCache = new Map<string, { obs: ResourceObservation | null; failure: string | null }>();
-    let observeFailures = 0;
-    for (const id of wanted) {
-      const def = allDefs.find((d) => d.id === id);
-      if (!def) continue;
-      const r = await readResource(def, allDefs, gateCache);
-      readings.set(id, r.reading);
-      observeFailures += r.failures;
-    }
+    const byId = new Map(allDefs.map((d) => [d.id as string, d]));
+    const defsOf = (rows: Rec[]): Rec[] => [...new Set(rows.map((l) => l.resourceId as string))].map((id) => byId.get(id)).filter((d): d is Rec => d !== undefined);
+    const wanted = defsOf([...waiting, ...held0, ...leftover0]);
+    const waitedFor = new Set(defsOf(waiting).map((d) => d.id as string));
+    const asked = withGates(wanted, allDefs);
+    for (const def of asked) await probe.ask(resourceCheck(def));
+    // One turn of the event loop: a check that needs nothing from outside this process (a local machine) has its result now, without a wait.
+    await new Promise((r) => setImmediate(r));
     const now = clock.now();
 
     const granted = await storage.transaction(async (tx) => {
-      for (const [id, r] of readings) if (r.obs) await tx.update('resource_defs', id, { observedAt: iso(now), present: r.obs.present, available: r.obs.available ?? null, busyReason: r.obs.busyReason ?? null });
+      // The definitions as they are now: a resource or a gate that changed since the checks were asked for finds no result.
+      const defRows = new Map((await tx.find('resource_defs', {})).map((d) => [d.id as string, d]));
+      const readings = new Map<string, ResourceReading>();
+      for (const { id } of wanted) {
+        const def = defRows.get(id as string);
+        if (!def) continue;
+        // A resource that is only held is read for display: nothing waits for it.
+        const before = awaited;
+        const r = await readResource(tx, def, [...defRows.values()]);
+        if (!waitedFor.has(id as string)) awaited = before;
+        readings.set(id as string, r);
+        if (!r.obs || r.startedAtMs === null) continue;
+        // The time shown is the start of the check, whatever its age.
+        const row: Rec = { observedAt: iso(new Date(r.startedAtMs)), present: r.obs.present, available: r.obs.available ?? null, busyReason: r.obs.busyReason ?? null };
+        if (Object.keys(row).some((k) => def[k] !== row[k])) await tx.update('resource_defs', id as string, row);
+      }
 
       // A process that outlived its lease keeps counting an instance until it is observed gone (R12). The lease's own pids are
       // looked for in the observation of its resource; an unreadable observation keeps it counting.
       const leftovers = await tx.find('leases', { where: { leftoverOpen: true } });
       for (const o of leftovers) {
-        const r = readings.get(o.resourceId as string);
-        if (!r?.obs) continue;
-        const mine = ((o.leftover as { pids: number[] } | null)?.pids ?? []).filter((p) => (r.obs?.pids ?? []).some((q) => q === p));
+        const def = defRows.get(o.resourceId as string);
+        const left = o.leftover as { pids: number[]; at: string } | null;
+        // Only a check that began after the lease ended can say that its processes are gone, and only one that reached the machine.
+        const s = def ? seen(def, { maxAgeMs: PROBE_AGE.endMs, sinceMs: Date.parse(left?.at ?? '') || 0 }) : null;
+        if (!s || s.state !== 'ok' || !s.obs || livenessFromObservation(s.obs).process === 'unreadable') continue;
+        const mine = (left?.pids ?? []).filter((p) => (s.obs?.pids ?? []).some((q) => q === p));
         if (mine.length > 0) continue;
         await tx.update('leases', o.id as string, { leftoverOpen: false });
         await recordLease(tx, 'resources.lease.leftover', o, { reason: 'ended', outcome: 'ended' });
@@ -603,7 +694,6 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       const requested = (await tx.find('leases', { where: { state: 'requested' } })).map((l) => ({ id: l.id as string, priority: (l.priority as number | null) ?? 0, requestedAt: l.requestedAt as string, row: l }));
       if (requested.length === 0) return 0;
       const queue = queueOrder(requested);
-      const defRows = new Map((await tx.find('resource_defs', {})).map((d) => [d.id as string, d]));
       const machineOf = new Map([...defRows].map(([id, d]) => [id, (d.machine as string | null) ?? null]));
       const userMachines = new Set(grantedRows.filter((g) => g.leaseKind === 'user').map((g) => machineOf.get(g.resourceId as string) ?? null).filter((m): m is string => m !== null));
       const openDirectives = new Set((await tx.find('directives', { where: { state: { in: [...DIRECTIVE_OPEN] } } })).map((d) => d.resourceId as string));
@@ -618,7 +708,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         const rd = readings.get(resourceId);
         if (!fresh || fresh.active !== true || !rd) return null;
         const rdef = defOf(fresh);
-        const obs = rd.obs;
+        const obs = rd.old ? null : rd.obs;
         const mode = storedMode(l.mode as string);
         const kind = ((l.leaseKind as string | null) ?? 'normal') as LeaseKind;
         const linked = new Set<string>(((fresh.exclusiveWith as string[]) ?? []).filter(Boolean));
@@ -640,7 +730,9 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         let workspace: 'ok' | 'behind' | 'unknown' = 'ok';
         let lag: number | null = null;
         const ws = obs?.workspace;
-        if (reference) {
+        if (rd.old) {
+          // Nothing is known yet: the request waits for the check, not for the workspace.
+        } else if (reference) {
           if (!ws || ws.revision === null) workspace = 'unknown';
           else if (reference.type === 'head') workspace = ws.head === null ? 'unknown' : ws.revision < ws.head ? 'behind' : 'ok';
           else workspace = ws.revision < reference.revision ? 'behind' : 'ok';
@@ -650,7 +742,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         const need = (l.need as { memGiB: number; diskGiB: number } | null) ?? { memGiB: 0, diskGiB: 0 };
         const minimum = rdef.minimum;
         const free = obs?.free ?? { memGiB: null, diskGiB: null };
-        const admission: AdmissionDecision = minimum ? admit({ readOnly, need, free, minimum }) : { ok: true };
+        const admission: AdmissionDecision = minimum && !rd.old ? admit({ readOnly, need, free, minimum }) : { ok: true };
         const scopes = approvals.filter((a) => a.requestKey === l.requestKey).map((a) => a.scope as 'irreversible' | 'touchesOrphan');
         const exempt = kind === 'user' || kind === 'fasttrack';
         // R2: a follower is held back only on the paths the head wants, and a read does not contend with a write (G3, R3-b).
@@ -665,6 +757,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           admission,
           reservedByHead,
         });
+        // Everything that is known passes. A missing check is the reason only now, so it never hides a real one.
+        if (ev.grant && rd.notChecked) return { grant: false, reason: 'resource-lock', detail: { cause: 'not-checked' } };
         if (ev.grant) return { grant: true, lag };
         let detail: HoldDetail | null = ev.detail ?? null;
         if (!detail && (ev.reason === 'capacity-disk' || ev.reason === 'capacity-memory') && minimum) {
@@ -675,6 +769,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         return { grant: false, reason: ev.reason, detail };
       };
 
+      const waitsForCheck = (d: HoldDetail | null): boolean => d !== null && 'cause' in d && d.cause === 'not-checked';
       let count = 0;
       /** The held requests ahead of the one being decided (R2): their paths, mode, reason and how long they have been held. */
       const heads: Array<{ path: string; mode: AccessMode; reason: HoldReason; heldMinutes: number }> = [];
@@ -690,7 +785,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         const blocking = verdicts
           .map((x) => x.v as Verdict)
           .filter((v): v is Extract<Verdict, { grant: false }> => !v.grant)
-          .sort((a, b) => HOLD_PRIORITY.indexOf(a.reason) - HOLD_PRIORITY.indexOf(b.reason))[0];
+          // A missing check comes last of all: it must not hide what is known to stop another resource of the request.
+          .sort((a, b) => Number(waitsForCheck(a.detail)) - Number(waitsForCheck(b.detail)) || HOLD_PRIORITY.indexOf(a.reason) - HOLD_PRIORITY.indexOf(b.reason))[0];
 
         if (blocking) {
           // The whole request holds, and every lease of it shows the reason of the one that stops it.
@@ -728,46 +824,45 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       }
       return count;
     });
-    return { granted, observeFailures };
+    return { granted };
   }
 
   // ---- reclaim, deny, release -------------------------------------------------------------------
 
   type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active' | 'would-end';
 
-  /** The plugin's reading of one lease (G7: each read has its own failure handling). The same reading serves the reclaim and the warning before it. */
-  async function readReclaimLiveness(pre: Rec, def: Rec | null | undefined): Promise<LivenessReading> {
-    // The facts come from the plugin's own `liveness`, or from its `observe` (livenessFromObservation). The evidence is the activity of the processes in this lease's own
-    // record (D6): the activity of the resource as a whole, which other leases make, says nothing about this one, so without a record no activity counts.
-    const own = (pre.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
-    let reading: LivenessReading = { process: 'present', useReadable: false, lastUseAt: null, signals: [] };
-    if (def) {
-      const plugin = opts.plugins.get(def.plugin as string);
-      if (plugin?.liveness) {
-        try {
-          // G7: a read of the outside world has a time limit; a plugin that does not answer is unreadable (unknown).
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            reading = await Promise.race([
-              plugin.liveness(defOf(def), { processes: own, since: pre.grantedAt as string }),
-              new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`liveness timed out after ${observeTimeoutMs} ms`)), observeTimeoutMs);
-              }),
-            ]);
-          } finally {
-            if (timer) clearTimeout(timer);
-          }
-        } catch (e) {
-          reading = { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
-          await traceObserveFailure(pre.resourceId as string, (e as Error).message);
-        }
-      } else {
-        const { obs, failure } = await observe(def);
-        if (failure) await traceObserveFailure(pre.resourceId as string, failure);
-        reading = livenessFromObservation(failure || !obs ? null : obs, own, pre.grantedAt as string);
-      }
+  const UNREADABLE: LivenessReading = { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
+  const ownProcesses = (l: Rec) => (l.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
+  /** The plugin's own `liveness` of one lease as a check; null when the plugin has none and its `observe` is read. */
+  function livenessCheck(l: Rec, def: Rec): Check<LivenessReading> | null {
+    const plugin = opts.plugins.get(def.plugin as string);
+    const read = plugin?.liveness?.bind(plugin);
+    if (!read) return null;
+    return { key: `lease:${l.id as string}:${l.grantedAt as string}:${JSON.stringify(ownProcesses(l))}:${resourceKey(def)}`, name: def.id as string, run: () => read(defOf(def), { processes: ownProcesses(l), since: l.grantedAt as string }), isSilent: (r) => r.process === 'unreadable', isUnread: (r) => r.process === 'unreadable' };
+  }
+
+  /** Asks for the check that a reclaim, or the warning before it, rests on. Without a `liveness` of the plugin that is the check of the resource (livenessFromObservation). */
+  async function askLiveness(l: Rec, def: Rec | null | undefined): Promise<void> {
+    if (!def) return;
+    const own = livenessCheck(l, def);
+    await (own ? probe.ask(own) : probe.ask(resourceCheck(def)));
+  }
+
+  /**
+   * The reading of one lease and the start of the check it comes from; without a usable one, unreadable. The evidence is the activity of the processes in this lease's own record
+   * (D6): the activity of the resource as a whole, which other leases make, says nothing about this one, so without a record no activity counts.
+   */
+  function readLiveness(l: Rec, def: Rec | null | undefined, sinceMark?: number): { reading: LivenessReading; atMs: number | null } {
+    if (!def) return { reading: { process: 'present', useReadable: false, lastUseAt: null, signals: [] }, atMs: null };
+    const need: ProbeNeed = { ...endNeed(l), ...(sinceMark !== undefined ? { sinceMark } : {}) };
+    const check = livenessCheck(l, def);
+    if (check) {
+      const a = probe.read<LivenessReading>(check.key, need);
+      if (a.state === 'old') awaited = true;
+      return { reading: a.state === 'ok' ? a.value : UNREADABLE, atMs: a.startedAtMs };
     }
-    return reading;
+    const s = seen(def, need);
+    return { reading: s.state === 'ok' ? livenessFromObservation(s.obs, ownProcesses(l), l.grantedAt as string) : UNREADABLE, atMs: s.startedAtMs };
   }
 
   /**
@@ -799,23 +894,25 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
 
   /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
-  async function tryReclaim(leaseId: string, now: Date, bySweep = false): Promise<ReclaimWhy> {
+  async function tryReclaim(leaseId: string, now: Date, o: { bySweep?: boolean; sinceMark?: number } = {}): Promise<ReclaimWhy> {
     const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
     if (!pre) return 'unknown-lease';
     if (pre.state !== 'granted') return 'not-granted';
     if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
     // A person or the owner cannot heartbeat: silence says nothing about them (lease-reclaim.md 1).
     if (/^(person:|owner$)/.test(String(pre.holder))) return 'exempt';
-    const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
-    const reading = await readReclaimLiveness(pre, def);
+    await askLiveness(pre, await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string)));
     return storage.transaction(async (tx) => {
       const l = await leaseById(tx, leaseId);
       if (!l) return 'unknown-lease';
       if (l.state !== 'granted') return 'not-granted';
-      const d = await decideReclaimAt(tx, l, def, reading, now.getTime());
+      const def = await tx.get('resource_defs', l.resourceId as string);
+      const { reading, atMs } = readLiveness(l, def, o.sinceMark);
+      // The lease is judged at the start of the check: a use between that moment and now is not in the reading, so the time since then must not count as silence.
+      const d = await decideReclaimAt(tx, l, def, reading, Math.min(now.getTime(), atMs ?? Number.POSITIVE_INFINITY));
       if (d.action === 'none') return d.why;
       // `warn` governs only what the sweep does by itself (lease-reclaim.md 7.2): it says once what `on` would end. An explicit reclaim is a person's decision and ends the lease.
-      if (bySweep && reclaimModeOf(def ? defOf(def) : null) === 'warn') {
+      if (o.bySweep && reclaimModeOf(def ? defOf(def) : null) === 'warn') {
         const notices = (l.notices as Array<{ kind: string; at: string; ignoredAt: string | null }> | null) ?? [];
         if (notices.some((n) => n.kind === 'would-end')) return 'active';
         await tx.update('leases', leaseId, { notices: [...notices, { kind: 'would-end', at: iso(now), ignoredAt: null }] });
@@ -842,6 +939,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     return serial(async () => {
       const now = nowIso ? new Date(nowIso) : clock.now();
       const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0, holderGone: 0, wouldEnd: 0 };
+      if (!opts.besideRounds) failedChecks = 0;
 
       // 0. A request that has waited for an approval for `approvalWaitMin` minutes is denied (R7).
       await storage.transaction(async (tx) => {
@@ -914,7 +1012,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       for (const l of candidates) {
         if (l.etaMin === null || l.etaMin === undefined) continue;
         if (now.getTime() <= Date.parse(l.grantedAt as string) + (l.etaMin as number) * 60_000) continue;
-        const why = await tryReclaim(l.id as string, now, true);
+        const why = await tryReclaim(l.id as string, now, { bySweep: true });
         if (why === 'reclaimed') report.reclaimed++;
         else if (why === 'would-end') report.wouldEnd++;
         else if (why === 'unknown') report.reclaimUnknown++;
@@ -938,13 +1036,14 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       for (const c of warnCandidates) {
         const pre = await storage.transaction((tx) => tx.get('leases', c.id));
         if (!pre || pre.state !== 'granted') continue;
-        const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
-        const reading = await readReclaimLiveness(pre, def);
+        await askLiveness(pre, await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string)));
         await storage.transaction(async (tx) => {
           const l = await tx.get('leases', c.id);
           if (!l || l.state !== 'granted') return;
           const notices = (l.notices as Array<{ kind: string; at: string; ignoredAt: string | null }> | null) ?? [];
           if (notices.some((n) => n.kind === 'inactive')) return;
+          const def = await tx.get('resource_defs', l.resourceId as string);
+          const { reading } = readLiveness(l, def);
           const d = await decideReclaimAt(tx, l, def, reading, c.at + 1); // R11 reclaims strictly after the boundary (`<=` is still active/not overdue)
           if (d.action !== 'reclaim') return;
           await tx.update('leases', c.id, { notices: [...notices, { kind: 'inactive', at: iso(now), ignoredAt: null }] });
@@ -984,43 +1083,39 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         }
       });
 
+      /** Only a confirmed absence (M6), seen by a check that began after the directive, closes it; an unreadable or unreachable resource keeps it open. */
+      const seenGone = async (tx: Tx, directive: Rec): Promise<'gone' | 'there' | 'not-checked'> => {
+        const def = await tx.get('resource_defs', directive.resourceId as string);
+        if (!def) return 'there';
+        const s = seen(def, { maxAgeMs: PROBE_AGE.endMs, sinceMs: Date.parse(directive.requestedAt as string) || 0 });
+        if (s.state === 'old') return 'not-checked';
+        return s.state === 'ok' && confirmedAbsent(s.obs) ? 'gone' : 'there';
+      };
+
       // 2. A resource that an outside holder still has up after the lease ended gets a release directive.
       //    The system only asks; it never ends the process (core 4.6).
       for (const e of expiredExternal) {
-        const def = await storage.transaction((tx) => tx.get('resource_defs', e.resourceId));
-        if (!def) continue;
-        const { obs, failure } = await observe(def);
-        if (failure) {
-          report.observeFailures++;
-          await traceObserveFailure(e.resourceId, failure);
-        }
-        // Only a confirmed absence (M6) closes the directive; an unreadable or unreachable resource keeps it open.
-        if (!confirmedAbsent(obs)) continue;
+        await askFor(e.resourceId);
         await storage.transaction(async (tx) => {
           const own = (await tx.find('directives', { where: { leaseId: e.leaseId, state: 'requested' }, limit: 1 }))[0];
-          if (own) await moveDirective(tx, own, 'observed-gone', now);
+          if (own && (await seenGone(tx, own)) === 'gone') await moveDirective(tx, own, 'observed-gone', now);
         });
       }
 
       // 3. Follow up open directives.
       const open = await storage.transaction((tx) => tx.find('directives', { where: { state: { in: [...DIRECTIVE_OPEN] } } }));
       for (const d of open) {
-        const def = await storage.transaction((tx) => tx.get('resource_defs', d.resourceId as string));
-        let gone = false;
-        if (def) {
-          const { obs, failure } = await observe(def);
-          if (failure) {
-            report.observeFailures++;
-            await traceObserveFailure(d.resourceId as string, failure);
-          } else if (confirmedAbsent(obs)) gone = true;
-        }
+        await askFor(d.resourceId as string);
         await storage.transaction(async (tx) => {
           const row = await tx.get('directives', d.id as string);
           if (!row || row.state !== d.state) return;
-          if (gone && directiveNext(row.state as DirectiveState, 'observed-gone')) {
+          const what = await seenGone(tx, row);
+          // An overdue directive waits for the check that is on its way, for as long as a check may take, before a person is asked.
+          const overdueMs = now.getTime() - Date.parse(row.ackBy as string);
+          if (what === 'gone' && directiveNext(row.state as DirectiveState, 'observed-gone')) {
             await moveDirective(tx, row, 'observed-gone', now);
             report.directivesDone++;
-          } else if (row.state === 'requested' && now.getTime() > Date.parse(row.ackBy as string)) {
+          } else if (row.state === 'requested' && overdueMs > (what === 'not-checked' ? PROBE_AGE.endMs : 0)) {
             const expired = await moveDirective(tx, row, 'ack-timeout', now);
             await moveDirective(tx, expired, 'escalate', now);
             report.directivesEscalated++;
@@ -1031,9 +1126,37 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       // 4. Grant what the cleanup freed.
       const g = await grantPassInner(true);
       report.granted = g.granted;
-      report.observeFailures += g.observeFailures;
+      // Beside the rounds: the failures since the last sweep. Inline: those of this sweep.
+      report.observeFailures = failedChecks;
+      failedChecks = 0;
       return report;
     });
+  }
+
+  /** How long a command waits for a check of its own. */
+  const COMMAND_WAIT_MS = 15_000;
+  const REQUEST_WAIT_MS = 5_000;
+
+  /** Beside the rounds only: reads the machines and gates that decide these requests, when their last check is too old. */
+  async function checkForGrant(leaseIds: string[]): Promise<void> {
+    if (!opts.besideRounds) return;
+    const defs = await storage.transaction(async (tx) => {
+      const allDefs = await tx.find('resource_defs', {});
+      const rows = await Promise.all(leaseIds.map((id) => leaseById(tx, id)));
+      return withGates(allDefs.filter((d) => rows.some((l) => l?.resourceId === d.id)), allDefs).filter((d) => probe.read(resourceKey(d), grantNeed(d)).state === 'old');
+    });
+    await Promise.all(defs.map((d) => probe.fresh(resourceCheck(d), REQUEST_WAIT_MS)));
+  }
+
+  async function checkForReclaim(leaseId: string): Promise<void> {
+    if (!opts.besideRounds) return;
+    const { l, def } = await storage.transaction(async (tx) => {
+      const row = await leaseById(tx, leaseId);
+      return { l: row, def: row ? await tx.get('resource_defs', row.resourceId as string) : null };
+    });
+    if (l?.state !== 'granted' || !def) return;
+    const own = livenessCheck(l, def);
+    await (own ? probe.fresh(own, COMMAND_WAIT_MS) : probe.fresh(resourceCheck(def), COMMAND_WAIT_MS));
   }
 
   const once = async <T>(commandId: string, fn: (tx: Tx) => Promise<T>): Promise<T> =>
@@ -1450,7 +1573,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         }
         return { leaseIds, rejected, errors: [], refusal: null, requestKey: req.requestKey };
       });
-      if (result.leaseIds.length > 0 && !reentrant) await grantPass();
+      if (result.leaseIds.length > 0 && !reentrant) {
+        // A person or a session waits for its answer, so the check is made now, before the serial slot is taken. A run is started by a round, which never waits: it asks again.
+        if (req.holder.kind !== 'run') await checkForGrant(result.leaseIds);
+        await grantPass();
+      }
       const reply = result.leaseIds.length > 0 && !reentrant ? await replyFor(result.requestKey) : null;
       return { leases: await views(result.leaseIds), rejected: result.rejected, errors: result.errors, refusal: result.refusal, reply };
     },
@@ -1484,17 +1611,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     async release({ commandId, leaseId, reason, caller, outcome, contractProtection }) {
       // What still runs on the resource is read before the transaction (G7) and recorded as a leftover (R12).
       const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
-      let pids: number[] = [];
-      if (pre && pre.state === 'granted') {
-        const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
-        if (def) {
-          const { obs, failure } = await observe(def);
-          if (failure) await traceObserveFailure(pre.resourceId as string, failure);
-          // Only the processes in this lease's own record count (R11, R12, D6); other leases of the resource make their own.
-          const own = ((pre.processes as Array<{ pid: number }> | null) ?? []).map((p) => p.pid);
-          pids = (obs?.pids ?? []).filter((p) => own.some((q) => q === p));
-        }
-      }
+      if (pre?.state === 'granted') await askFor(pre.resourceId as string);
       const out = await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);
         if (!l) return { id: null as string | null, refusal: null as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, next: null as ReleaseNext | null, already: false };
@@ -1521,7 +1638,8 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         const step = stepLease(l.state as LeaseState, event);
         const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
         if (l.state === 'granted') patch.outcome = outcome ?? 'ok';
-        if (l.state === 'granted' && pids.length > 0) {
+        const pids = l.state === 'granted' ? await leftPids(tx, l) : [];
+        if (pids.length > 0) {
           patch.leftover = { pids, at: iso(clock.now()) };
           patch.leftoverOpen = true;
         }
@@ -1543,16 +1661,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       if (by !== 'user' && !/^coordinator:\S+$/.test(by)) return { ok: false, reason: 'not-owner' as const, released: [] };
       const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
       // What still runs on a granted resource is read before the transaction (G7), as `release` does, and recorded as a leftover.
-      const pids = new Map<string, number[]>();
-      for (const l of pre) {
-        if (l.state !== 'granted') continue;
-        const def = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
-        if (!def) continue;
-        const { obs, failure } = await observe(def);
-        if (failure) await traceObserveFailure(l.resourceId as string, failure);
-        const own = ((l.processes as Array<{ pid: number }> | null) ?? []).map((q) => q.pid);
-        pids.set(l.id as string, (obs?.pids ?? []).filter((q) => own.some((o) => o === q)));
-      }
+      for (const id of new Set(pre.filter((l) => l.state === 'granted').map((l) => l.resourceId as string))) await askFor(id);
       const out = await once(commandId, async (tx) => {
         const released: Array<{ leaseId: string; resourceId: string; from: 'requested' | 'granted' }> = [];
         for (const l of (await tx.find('leases', { where: { requestKey } })).filter((x) => x.state === 'granted' || x.state === 'requested')) {
@@ -1560,7 +1669,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           const step = stepLease(from, 'owner-release');
           const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
           if (from === 'granted') patch.outcome = 'aborted';
-          const left = pids.get(l.id as string) ?? [];
+          const left = from === 'granted' ? await leftPids(tx, l) : [];
           if (left.length > 0) {
             patch.leftover = { pids: left, at: iso(clock.now()) };
             patch.leftoverOpen = true;
@@ -1580,16 +1689,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     async releaseBundle({ commandId, requestKey, reason, outcome }) {
       // The same pre-read as `release` (G7): what still runs on a granted resource of this key is recorded as a leftover. Only the processes in each lease's own record count.
       const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
-      const pids = new Map<string, number[]>();
-      for (const l of pre) {
-        if (l.state !== 'granted') continue;
-        const def = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
-        if (!def) continue;
-        const { obs, failure } = await observe(def);
-        if (failure) await traceObserveFailure(l.resourceId as string, failure);
-        const own = ((l.processes as Array<{ pid: number }> | null) ?? []).map((q) => q.pid);
-        pids.set(l.id as string, (obs?.pids ?? []).filter((q) => own.some((o) => o === q)));
-      }
+      for (const id of new Set(pre.filter((l) => l.state === 'granted').map((l) => l.resourceId as string))) await askFor(id);
       const out = await once(commandId, async (tx) => {
         const open = (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested');
         // One holder that is not a run refuses the whole call before anything is changed: the bundle is never half-ended.
@@ -1603,7 +1703,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           const step = stepLease(from, from === 'granted' ? 'return' : 'withdraw');
           const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
           if (from === 'granted') patch.outcome = outcome ?? 'ok';
-          const left = pids.get(l.id as string) ?? [];
+          const left = from === 'granted' ? await leftPids(tx, l) : [];
           if (left.length > 0) {
             patch.leftover = { pids: left, at: iso(clock.now()) };
             patch.leftoverOpen = true;
@@ -1697,10 +1797,13 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     },
 
     async reclaim({ commandId, leaseId }) {
+      // The check starts after the command and is waited for here, outside the serial slot, so no round waits with it.
+      const sinceMark = probe.mark();
+      await checkForReclaim(leaseId);
       const why = await serial(async () => {
         const prev = await storage.transaction((tx) => tx.get('commands', commandId));
         if (prev) return (prev.result as { why: ReclaimWhy }).why;
-        const w = await tryReclaim(leaseId, clock.now());
+        const w = await tryReclaim(leaseId, clock.now(), { sinceMark });
         await storage.transaction((tx) => tx.insert('commands', { id: commandId, result: { why: w }, at: iso(clock.now()) }));
         return w;
       });
@@ -1939,6 +2042,17 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return machineIdle(facts, now.getTime());
     },
 
+    async uncheckedFor({ resourceIds }) {
+      if (!opts.besideRounds) return { waitingFor: [] };
+      const allDefs = await storage.transaction((tx) => tx.find('resource_defs', {}));
+      const needed = withGates(allDefs.filter((d) => resourceIds.some((id) => id === d.id)), allDefs);
+      for (const d of needed) await probe.ask(resourceCheck(d));
+      await new Promise((r) => setImmediate(r));
+      const waitingFor = needed.filter((d) => unanswered(d));
+      if (waitingFor.length > 0) awaited = true;
+      return { waitingFor: waitingFor.map((d) => d.id as string) };
+    },
+
     async healthSignals({ now: nowIso }) {
       const now = nowIso ? new Date(nowIso) : clock.now();
       const graceMs = overrunGraceSec * 1000;
@@ -1955,6 +2069,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         return from !== null && now.getTime() >= from && now.getTime() < Date.parse(l.startBy as string);
       });
       const oldest = ages.length ? Math.max(...ages) : 0;
+      const unread = probe.without(UNREAD_WARN_MS);
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
       const pendingChecks = (await storage.pendingChecks?.()) ?? [];
@@ -1987,6 +2102,12 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           level: leftovers.length === 0 ? ('ok' as const) : ('warn' as const),
           value: leftovers.length,
           reason: leftovers.length === 0 ? 'no process is left after a release' : `${leftovers.length} released lease(s) left a process running`,
+        },
+        {
+          name: 'resources.check_unread',
+          level: unread.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: unread.length,
+          reason: unread.length === 0 ? 'every resource that is in use or waited for can be checked' : `no good check for ${UNREAD_WARN_MS / 60_000} minutes, so nothing of it is ended or cleared: ${unread.join(', ')}`,
         },
         {
           name: 'resources.enum_check_pending',

@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { readWithin, shareNext } from '@kimbiseo/contracts';
 
 // The last tool call an editor received, derived from the editor's own log (docs/architecture/editor-call-log.md). The engine writes one line per call; this file
 // only reads it. Nothing is stored beyond an in-memory read position, and the value is re-derived from the file.
@@ -106,10 +107,19 @@ export const fileLogSource: LogSource = async (path, from) => {
 
 export type LogRead = { ok: true; openAtMs: number | null; canary: boolean; lastCallAtMs: number | null; badCall: boolean } | { ok: false; reason: 'missing' | 'unreadable' };
 
-/** Keeps the read position per file in memory; a file that became smaller (a new editor start) is read again from the start. */
-export function createLogReader(source: LogSource = fileLogSource) {
+/**
+ * Keeps the read position per file in memory; a file that became smaller (a new editor start) is read again from the start. One read per file at a time, and a file that does not
+ * answer in time (a share that hangs) counts as unreadable.
+ */
+export function createLogReader(source: LogSource = fileLogSource, timeoutMs = 5_000) {
   const states = new Map<string, LogState & { identity: string }>();
-  return async function read(path: string): Promise<LogRead> {
+  const byPath = new Map<string, () => Promise<LogRead>>();
+  return async function readInTime(path: string): Promise<LogRead> {
+    let one = byPath.get(path);
+    if (!one) byPath.set(path, (one = shareNext(readWithin(() => read(path), timeoutMs))));
+    return one().catch((): LogRead => ({ ok: false, reason: 'unreadable' }));
+  };
+  async function read(path: string): Promise<LogRead> {
     try {
       let st = states.get(path) ?? { ...emptyLogState(), identity: '' };
       let r = await source(path, st.offset);
@@ -124,5 +134,5 @@ export function createLogReader(source: LogSource = fileLogSource) {
     } catch (e) {
       return { ok: false, reason: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
     }
-  };
+  }
 }

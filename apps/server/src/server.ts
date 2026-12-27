@@ -177,6 +177,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
           acceptNew: () => accepting && !preListen,
+          onResourceChecked: () => wake(),
           ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
           ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
         });
@@ -315,6 +316,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
+  /** Between the end of a round and the timer of the next one. */
+  let planning = false;
   let inRound: Promise<void> | null = null;
   let rerun = false;
   let lastStart = 0;
@@ -379,20 +382,23 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     await runRound();
     if (stopping) return;
     let busy = false;
+    planning = true;
     try {
       const s = await host.dispatcher.status({});
       busy = s.activeRuns + s.running > 0 || (accepting && s.ready > 0);
     } catch {
       busy = false;
     }
+    planning = false;
     const next = rerun ? minGap : busy ? Math.max(minGap, host.config.pollIntervalMs) : idleMs;
     rerun = false;
     schedule(next);
   }
 
   const wake = (): void => {
-    if (stopping) return;
-    if (inRound) {
+    if (stopping || preListen) return;
+    // Also while the loop is still reading how busy the server is: it sets the next timer after that and would replace this one.
+    if (inRound || planning) {
       rerun = true;
       return;
     }

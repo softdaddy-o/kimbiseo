@@ -1,5 +1,5 @@
 import { nullLogger, resourcesContract, systemClock } from '@kimbiseo/contracts';
-import type { ContractClient, Principal, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
+import type { ContractClient, LivenessReading, LivenessSubject, Principal, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createDatabaseStorage, createMemoryStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createResources } from '@kimbiseo/resources';
 import type { ResourcesOptions } from '@kimbiseo/resources';
@@ -13,6 +13,12 @@ export interface FakeWorld {
   failing: Set<string>;
   /** Resource ids whose observation never answers. */
   hang?: Set<string>;
+  /** What an observation of a resource waits for before it answers. */
+  slow?: Map<string, () => Promise<void>>;
+  /** Every `observe` call, by resource id. */
+  observed?: string[];
+  /** With the boot option `liveness` the plugin has a `liveness` of its own; asked with the pids of the lease's record. */
+  liveness?: (pids: number[]) => Promise<LivenessReading>;
   stopCalls: string[];
   bindCalls: string[];
 }
@@ -33,17 +39,20 @@ export interface Booted {
 
 let counter = 0;
 
-export async function boot(o: { db?: boolean; dataDir?: string; ns?: string; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
+export async function boot(o: { db?: boolean; dataDir?: string; ns?: string; stop?: boolean; bind?: boolean; availability?: boolean; liveness?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
   const storage = o.db ? await createDatabaseStorage({ id: 's', options: o.dataDir ? { dataDir: o.dataDir } : {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
   const clock = fixedClock(START, 0);
   const world: FakeWorld = { obs: new Map(), failing: new Set(), stopCalls: [], bindCalls: [] };
   const plugin: ResourcePlugin = {
     kind: 'fake',
     async observe(d) {
+      world.observed?.push(d.id);
       if (world.failing.has(d.id)) throw new Error(`cannot observe ${d.id}`);
       if (world.hang?.has(d.id)) await new Promise(() => undefined);
-      return world.obs.get(d.id) ?? { present: true };
+      await world.slow?.get(d.id)?.();
+      return world.obs.get(d.id) ?? { present: true, ...(o.availability ? { available: true } : {}) };
     },
+    ...(o.liveness ? { liveness: async (_d: ResourceDef, l: LivenessSubject) => world.liveness!(l.processes.map((p) => p.pid)) } : {}),
     ...(o.bind
       ? {
           async bind(d, lease) {

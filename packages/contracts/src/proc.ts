@@ -192,6 +192,72 @@ export function runProgram(file: string, args: string[], o: RunOptions = {}): Pr
   });
 }
 
+/**
+ * One reading at a time for many callers. A caller that comes while a reading is on its way does not get that one, which began before the question: it shares the next one
+ * with everybody else who waits. So no result is older than its question, and any number of callers costs at most two readings in a row.
+ */
+export function shareNext<T>(read: () => Promise<T>): () => Promise<T> {
+  let running: Promise<T> | null = null;
+  let next: Promise<T> | null = null;
+  const begin = (): Promise<T> => {
+    const p = Promise.resolve().then(read);
+    running = p;
+    const over = (): void => {
+      if (running === p) running = null;
+    };
+    p.then(over, over);
+    return p;
+  };
+  return () => {
+    // The shared next reading keeps its turn until it begins, also in the moment after the running one has ended.
+    if (next) return next;
+    if (!running) return begin();
+    next = running.then(
+      () => undefined,
+      () => undefined,
+    ).then(() => {
+      next = null;
+      return begin();
+    });
+    return next;
+  };
+}
+
+/**
+ * `read` with a time limit, for calls that cannot be stopped (the file system). A call that ran over its limit goes on; until it ends every further reading fails at once, so a
+ * file that hangs costs one call and one waiting handler, however often it is asked for.
+ */
+export function readWithin<T>(read: () => Promise<T>, ms: number): () => Promise<T> {
+  let hanging = false;
+  return () =>
+    new Promise<T>((resolve, reject) => {
+      if (hanging) {
+        reject(new Error('an earlier reading has still not ended'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        hanging = true;
+        reject(new Error(`no answer after ${ms} ms`));
+      }, ms);
+      const over = (): void => {
+        hanging = false;
+        clearTimeout(timer);
+      };
+      Promise.resolve()
+        .then(read)
+        .then(
+          (v) => {
+            over();
+            resolve(v);
+          },
+          (e: unknown) => {
+            over();
+            reject(e instanceof Error ? e : new Error(String(e)));
+          },
+        );
+    });
+}
+
 /** Synchronous variant for the few places that cannot wait (file permissions while writing a file). */
 export function runProgramSync(file: string, args: string[]): RunResult {
   const r = spawnSync(file, args, { windowsHide: true, shell: false, encoding: 'utf8' });

@@ -25,7 +25,7 @@ export type HoldReason = z.infer<typeof HoldReason>;
 export const HoldDetail = z.union([
   z.object({ unknown: z.literal(true) }).strict(),
   z.object({ freeGiB: z.number(), minimumGiB: z.number() }).strict(),
-  z.object({ cause: z.enum(['busy', 'directive-open', 'exclusive-with', 'user-lease']), with: z.string().optional() }).strict(),
+  z.object({ cause: z.enum(['busy', 'directive-open', 'exclusive-with', 'user-lease', 'not-checked']), with: z.string().optional() }).strict(),
 ]);
 export type HoldDetail = z.infer<typeof HoldDetail>;
 
@@ -293,7 +293,7 @@ export type ReleaseNext = z.infer<typeof ReleaseNext>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.12.0',
+  version: '2.13.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -506,6 +506,11 @@ export const resourcesContract = defineContract({
       req: z.object({ now: z.string().optional() }).default({}),
       res: z.array(z.object({ machine: z.string(), idleHours: z.number().nullable(), heldBy: z.object({ holder: z.string(), resourceId: z.string() }).nullable(), lastUseAt: z.string().nullable() })),
     },
+    /**
+     * Asked before a run is made: names the resources whose last check is too old to decide a grant on, and starts their checks. It never waits. A request made now would only
+     * be held for that, and the run undone. Empty: a request can be decided now.
+     */
+    uncheckedFor: { req: z.object({ resourceIds: z.array(z.string()) }), res: z.object({ waitingFor: z.array(z.string()) }) },
     /** Health signals this module owns (core 4.9): `resources.lease_overrun`. */
     healthSignals: { req: z.object({ now: z.string().optional() }).default({}), res: z.array(HealthSignal) },
     ...traceOutboxOps.queries,

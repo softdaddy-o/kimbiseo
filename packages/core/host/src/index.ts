@@ -120,6 +120,11 @@ export interface HostOptions {
   /** Length of a window of round measurements, and the length over which a round counts as slow (core 4.4). Test hooks; the defaults are 5 minutes and 5 seconds. */
   roundWindowMs?: number;
   slowRoundMs?: number;
+  /**
+   * Given by a server, whose rounds must never wait for the outside world (#2308): the resources are checked beside the rounds, and this is called when a check ended that a
+   * decision was waiting for. A host without it (one command without a server) makes and awaits its checks where it needs them.
+   */
+  onResourceChecked?: () => void;
 }
 
 export interface Host {
@@ -247,7 +252,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
     // R8 default for machine resources (occupancy-v2.md 4): `KIM_GRANT_START_WITHIN_MIN` is the minutes a grant on a resource with a dotted id may stay unused; absent or not a whole number: no default.
     const startWithinDefaultMin = /^[1-9][0-9]*$/.test(env.KIM_GRANT_START_WITHIN_MIN ?? '') ? Number(env.KIM_GRANT_START_WITHIN_MIN) : undefined;
-    const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase(), ...(startWithinDefaultMin !== undefined ? { startWithinDefaultMin } : {}) });
+    const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase(), ...(startWithinDefaultMin !== undefined ? { startWithinDefaultMin } : {}), ...(opts.onResourceChecked ? { besideRounds: { onResult: opts.onResourceChecked } } : {}) });
     const credentialStore = opts.readOnly ? null : openCredentialStore(home);
     // The local machine is reached through `link-local`, whose work folder is the runs folder. Without that plugin no run can start here.
     const localLink = await registry.links.open('link-local', { workRoot: runDir });

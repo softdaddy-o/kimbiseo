@@ -34,6 +34,22 @@ describe('resource-editor (grant-decisions.md 9.2)', () => {
     expect(p.stop).toBeUndefined();
   });
 
+  it('ME-h: resources and leases that ask together share one process list; a list that failed fails only for those who shared it', async () => {
+    let lists = 0;
+    const p = createEditorPlugin(async () => {
+      await new Promise((r) => setImmediate(r));
+      if (++lists === 2) throw new Error('no list');
+      return [ed(11)];
+    });
+    const d = def({ name: 'Editor.exe' });
+    const first = p.observe(d);
+    const shared = [p.observe(d), p.observe(d), p.observe(d)];
+    expect((await first).present).toBe(true);
+    expect((await Promise.allSettled(shared)).map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(lists).toBe(2);
+    expect((await p.observe(d)).present).toBe(true);
+  });
+
   it('ME-a: a running editor is present with its pid, its start time and an activity entry', async () => {
     const { plugin } = rig([ed(11), { ...ed(12), name: 'other.exe', commandLine: 'other.exe' }]);
     const o = await plugin.observe(def({ name: 'editor.EXE' }));
@@ -253,6 +269,20 @@ describe('editor tool-call log (editor-call-log.md)', () => {
     expect(none).toMatchObject({ process: 'present', useReadable: true, lastUseAt: null, signals: [{ readable: true, at: null }] });
     const old = await plugin(file(head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 7_200_000)).source).liveness!(withLog('e.log'), subject());
     expect(old).toMatchObject({ useReadable: true, lastUseAt: null, signals: [{ readable: true, at: iso(T0 - 7_200_000) }] });
+  });
+
+  it('a log that does not answer in time is unreadable, is read by one call at a time, and is read again once it answers', async () => {
+    const { source } = file(head(BORN) + canaryLine(BORN + 5000));
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (go = r));
+    let calls = 0;
+    const read = createLogReader(async (path, from) => { calls++; await gate; return source(path, from); }, 20);
+    expect(await Promise.all([read('e.log'), read('e.log'), read('e.log')])).toEqual(Array(3).fill({ ok: false, reason: 'unreadable' }));
+    expect(await read('e.log')).toEqual({ ok: false, reason: 'unreadable' });
+    expect(calls).toBe(1);
+    go();
+    await new Promise((r) => setImmediate(r));
+    expect(await read('e.log')).toMatchObject({ ok: true, canary: true });
   });
 
   it('reads only the new bytes on the next read, keeps an incomplete line for later, and starts over when the file became smaller', async () => {

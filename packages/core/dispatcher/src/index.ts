@@ -4,7 +4,7 @@ import type { Ability } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
-import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
+import type { LeaseView, Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { ACTIVE_RUN_STATUSES, DEFAULT_OWNERS, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
@@ -500,14 +500,29 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     await returnLeaseAfterCancel(run.id, out.run, 'returned');
   }
 
+  /** The machines of a start set that have no recent check (WL0b); asking starts their checks. No answer: none, the request itself decides (fail open). */
+  async function uncheckedOf(ids: string[]): Promise<string[]> {
+    if (!opts.resources || ids.length === 0) return [];
+    try {
+      return (await opts.resources.uncheckedFor({ resourceIds: ids })).waitingFor;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Nobody else has what is missing: the last check of it ran out before the request, so the undone run gets no busy pause. */
+  const heldByCheckOnly = (leases: LeaseView[]): boolean =>
+    leases.length > 0 && leases.every((l) => l.state === 'granted' || (l.holdDetail !== null && l.holdDetail !== undefined && 'cause' in l.holdDetail && l.holdDetail.cause === 'not-checked'));
+
   /**
    * WL1: one `resources.request` for the whole start set, all `exclusive`, keyed by the run (`ws:<runId>`, so asking again after a crash is the same request).
    * `granted`: every lease is held. `busy`: a lease waits (the caller undoes the run, WL2). `unknown`: no answer or a refusal; the caller starts without a lease (D1) and a request
    * that may have been stored is given back first.
    */
-  async function requestWorkspaceBundle(runId: string, holderKey: string, taskId: string | null, ids: string[], ttlSec: number): Promise<{ leased: 'granted' | 'busy' | 'unknown'; why: string }> {
+  async function requestWorkspaceBundle(runId: string, holderKey: string, taskId: string | null, ids: string[], ttlSec: number): Promise<{ leased: 'granted' | 'busy' | 'unknown'; why: string; notChecked: boolean }> {
     let leased: 'granted' | 'busy' | 'unknown' = 'unknown';
     let why = 'no-answer';
+    let notChecked = false;
     try {
       const rr = await opts.resources!.request({
         commandId: `ws:${runId}`,
@@ -518,18 +533,21 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       });
       if (rr.refusal || rr.errors.length > 0 || rr.rejected.length > 0) why = rr.refusal ?? rr.rejected[0]?.reason ?? 'invalid-request';
       else if (rr.leases.length > 0 && rr.leases.every((l) => l.state === 'granted')) leased = 'granted';
-      else if (rr.leases.length > 0) leased = 'busy';
+      else if (rr.leases.length > 0) {
+        leased = 'busy';
+        notChecked = heldByCheckOnly(rr.leases);
+      }
     } catch (e) {
       why = e instanceof Error ? e.message.slice(0, 120) : 'request-failed';
       // The request may have been stored before the call failed: it is given back, so a lease the run does not know about never waits in the queue (a run that starts without a lease holds none).
       await releaseWorkspaceLease(runId, 'returned');
     }
-    return { leased, why };
+    return { leased, why, notChecked };
   }
 
   /**
    * A `reserved` run found after a crash. Without this check `sessions.start` would run it with no lease at all when the crash came between a busy answer and the undo (N3), or
-   * for a task that became `external` meanwhile (N4). Returns whether the run may start; when not, it is undone here.
+   * for a task that became `external` meanwhile (N4). Returns whether the run may start; when not, it is undone here, or stays reserved while a machine it needs is being checked.
    * `held` or no request: start. `open`: WL2 (the bundle is withdrawn). `ended`: the run is cancelled. A status that cannot be read: start and say so (D1).
    */
   async function mayResumeReserved(run: RunView): Promise<boolean> {
@@ -543,9 +561,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
     if (!atomicBundle() || !opts.resources) return true;
     let state: 'open' | 'held' | 'ended' | null = null;
+    let notChecked = false;
     try {
       const st = await opts.resources.requestStatus({ requestKey: `ws:${run.id}` });
       state = st.refusal === 'unknown-request' ? null : st.state;
+      notChecked = heldByCheckOnly(st.leases);
     } catch (e) {
       await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: run.taskId, runId: run.id, reason: 'workspace-lease-unknown', inputs: { why: e instanceof Error ? e.message.slice(0, 120) : 'status-failed' }, outcome: 'started-without-lease' });
       return true;
@@ -559,25 +579,28 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const bad = options && startCheck() !== 'off' && opts.resources ? await unregisteredStartIds(run.taskId ?? '', { options }) : [];
       const ids = startResourceSet(options).filter((id) => !bad.includes(id));
       if (ids.length === 0) return true;
+      // A server that has just started has no check yet: the run stays reserved and the round after the check carries it on.
+      if ((await uncheckedOf(ids)).length > 0) return false;
       const timeoutSec = opts.profiles[run.profile]?.timeoutSec ?? 0;
-      const { leased, why } = await requestWorkspaceBundle(run.id, run.runKey, run.taskId, ids, timeoutSec + 600);
+      const { leased, why, notChecked: unread } = await requestWorkspaceBundle(run.id, run.runKey, run.taskId, ids, timeoutSec + 600);
       if (leased === 'granted') return true;
       if (leased === 'unknown') {
         await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: run.taskId, runId: run.id, reason: 'workspace-lease-unknown', inputs: { resource: ids[0] ?? '', why }, outcome: 'started-without-lease' });
         return true;
       }
       state = 'open';
+      notChecked = unread;
     }
     // `open`: another holder has part of the bundle (WL2). `ended`: nothing of it is held. Either way the run must not start.
     if (state === 'open') {
-      if (task) {
+      if (task && !notChecked) {
         const e = !run.machine && opts.placement ? resolveWorkspace(opts.placement.machines, opts.placement.machineId, run.workspace?.project ?? null) : null;
         noteWorkspaceBusy(task, e && e.kind === 'mapped' ? workspaceResource(e.entry) : null);
       }
       await releaseWorkspaceLease(run.id, 'withdrawn');
     }
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
-    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended', cause: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
+    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state !== 'open' ? 'workspace-lease-ended' : notChecked ? 'resource-check' : 'workspace-busy', cause: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
     return false;
   }
 
@@ -915,6 +938,18 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           continue;
         }
       }
+      // The one set that is checked (WL0b) and asked for (WL1).
+      const startIds = atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : wsResource ? [wsResource] : [];
+      // WL0b: a machine whose last check is too old is checked beside the rounds. The run is not made before the answer is there: its request would only be held, the run undone and the task kept back for the busy pause.
+      if (wsResource && opts.resources) {
+        const waitingFor = await uncheckedOf(startIds);
+        if (waitingFor.length > 0) {
+          countSkip('resource-check');
+          stalled = `waiting for the check of ${waitingFor.join(', ')}`;
+          passOver(task.id, 'resource-check', stalled);
+          continue;
+        }
+      }
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
       let lastBudgetReason = 'budget';
       let providerFull = 0;
@@ -1038,16 +1073,16 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
       // WL1: the lease of the workspace, asked for when the run exists (the request id is the run's, so a later try is a new request).
       if (wsResource && opts.resources) {
-        const { leased, why } = await requestWorkspaceBundle(run.id, runKey, task.id, (atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : [wsResource]), profile.timeoutSec + 600);
+        const { leased, why, notChecked } = await requestWorkspaceBundle(run.id, runKey, task.id, startIds, profile.timeoutSec + 600);
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
-          noteWorkspaceBusy(task, wsResource);
+          if (!notChecked) noteWorkspaceBusy(task, wsResource);
           if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-          const busyCancel = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy', cause: 'workspace-busy' });
+          const busyCancel = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: notChecked ? 'resource-check' : 'workspace-busy', cause: 'workspace-busy' });
           await returnLeaseAfterCancel(run.id, busyCancel.run, 'withdrawn');
-          countSkip('workspace-busy');
-          stalled = `workspace ${wsResource} was taken while the run was starting`;
-          passOver(task.id, 'workspace-busy', stalled);
+          countSkip(notChecked ? 'resource-check' : 'workspace-busy');
+          stalled = notChecked ? `the check of what workspace ${wsResource} needs ran out while the run was starting` : `workspace ${wsResource} was taken while the run was starting`;
+          passOver(task.id, notChecked ? 'resource-check' : 'workspace-busy', stalled);
           continue;
         }
         if (leased === 'unknown') await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: task.id, runId: run.id, reason: 'workspace-lease-unknown', inputs: { resource: wsResource, why }, outcome: 'started-without-lease' });

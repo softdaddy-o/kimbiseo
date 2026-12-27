@@ -311,6 +311,18 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => fromResources('resources.lease_leftover', i),
   },
   {
+    id: 'resources.check_unread',
+    module: 'resources',
+    unit: 'resources',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.check_unread', i),
+  },
+  {
     id: 'resources.enum_check_pending',
     module: 'resources',
     unit: 'rows',

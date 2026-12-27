@@ -3,7 +3,7 @@ import { statfs } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { connect } from 'node:net';
 import { z } from 'zod';
-import { runProgram } from '@kimbiseo/contracts';
+import { readWithin, runProgram, shareNext } from '@kimbiseo/contracts';
 import type { ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 
 // Machine resource plugin (grant-decisions.md section 9.1). It only reads: reachability, free memory and disk,
@@ -107,11 +107,30 @@ export const IDLE_SCRIPT = [
 /** Idle time of the interactive user. Windows only; elsewhere it is not readable, which the plugin reports as unknown (R5). */
 function windowsIdleMin(): Promise<number> {
   if (process.platform !== 'win32') return Promise.reject(new Error('user idle time is readable on Windows only'));
-  return runProgram('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', IDLE_SCRIPT], { timeoutMs: 20_000 }).then((r) => {
+  return runProgram('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', IDLE_SCRIPT], { timeoutMs: 12_000 }).then((r) => {
     const ms = Number(r.stdout.trim());
     if (r.code !== 0 || !Number.isFinite(ms) || ms < 0) throw new Error(`user idle time could not be read${r.stderr ? `: ${r.stderr.trim().slice(0, 300)}` : ''}`);
     return ms / 60_000;
   });
+}
+
+/**
+ * Free disk space, null when it cannot be read. A network drive may hang: a disk without an answer in time counts as not read, and because a hanging call holds one of the few
+ * file-system threads of the process, a disk has one call at a time.
+ */
+export function createDiskReader(read: (path: string) => Promise<{ bavail: number; bsize: number }> = (path) => statfs(path), timeoutMs = 5_000): MachineReaders['freeDiskGiB'] {
+  const byPath = new Map<string, () => Promise<{ bavail: number; bsize: number }>>();
+  return async (path) => {
+    let one = byPath.get(path);
+    if (!one) byPath.set(path, (one = shareNext(readWithin(() => read(path), timeoutMs))));
+    try {
+      const s = await one();
+      const v = (Number(s.bavail) * Number(s.bsize)) / GIB;
+      return Number.isFinite(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 export const defaultReaders: MachineReaders = {
@@ -120,15 +139,7 @@ export const defaultReaders: MachineReaders = {
     const v = freemem() / GIB;
     return Number.isFinite(v) ? v : null;
   },
-  freeDiskGiB: async (path) => {
-    try {
-      const s = await statfs(path);
-      const v = (Number(s.bavail) * Number(s.bsize)) / GIB;
-      return Number.isFinite(v) ? v : null;
-    } catch {
-      return null;
-    }
-  },
+  freeDiskGiB: createDiskReader(),
   idleMin: windowsIdleMin,
 };
 
@@ -141,13 +152,11 @@ export async function observeMachine(def: ResourceDef, readers: MachineReaders):
     return { present: false, available: false, busyReason: 'unreachable', free: { memGiB: null, diskGiB: null } };
   }
   const local = m.reach.kind === 'local';
-  const [memGiB, diskGiB] = await Promise.all([local ? readers.freeMemGiB().catch(() => null) : null, local && m.disk !== undefined ? readers.freeDiskGiB(m.disk).catch(() => null) : null]);
+  // All at once: an answer that takes longer than half of the 30 s it counts would leave gaps in which the machine has no usable answer (9.4).
+  // A failed idle reading throws: the module holds a gated request as presence-unknown (R5); it is never read as available.
+  const [memGiB, diskGiB, idle] = await Promise.all([local ? readers.freeMemGiB().catch(() => null) : null, local && m.disk !== undefined ? readers.freeDiskGiB(m.disk).catch(() => null) : null, m.presence ? readers.idleMin() : null]);
   const free = { memGiB, diskGiB };
-  if (m.presence) {
-    // A failure here throws: the module holds a gated request as presence-unknown (R5); it is never read as available.
-    const idle = await readers.idleMin();
-    if (idle < m.presence.idleMin) return { present: true, available: false, busyReason: 'user-active', free };
-  }
+  if (m.presence && idle !== null && idle < m.presence.idleMin) return { present: true, available: false, busyReason: 'user-active', free };
   return { present: true, available: true, free };
 }
 

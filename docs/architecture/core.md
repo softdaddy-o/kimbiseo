@@ -627,6 +627,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `resources.lease_overrun` | resources | number of leases past their end (granted and not swept, or expired with the reclaim not confirmed), as `resources.healthSignals` counts them | ≥ 1 | the module's `critical` (oldest past ten graces) | lease ids | M7 |
 | `resources.lease_unstarted` | resources | number of grants about to be revoked as `not-started` (past the warning, before the start limit) | ≥ 1 | — | resource ids | M7 |
 | `resources.lease_leftover` | resources | number of released leases that left a process running | ≥ 1 | — | resource ids | M7 |
+| `resources.check_unread` | resources | number of resources in use or waited for that had no good check for 10 minutes (grant-decisions.md 9.4); an unreachable machine is a good check, its answer is known | ≥ 1 | — | resource ids | M7 |
 | `resources.enum_check_pending` | resources | number of rows holding a value outside the list of an enum check that is not validated yet | ≥ 1 | — | collection and field | M7 |
 | `resources.yield_ignored` | resources | number of granted leases that did not release after a `yield` notice | ≥ 1 | — | lease ids | M7 |
 | `resources.would_end` | resources | number of granted leases of `reclaimMode: warn` resources that R11 would have ended (informational: no reachable threshold) | none | none | lease ids | M7 |

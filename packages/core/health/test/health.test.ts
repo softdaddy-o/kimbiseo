@@ -8,7 +8,7 @@ const base = (over: Partial<HealthInputs> = {}): HealthInputs => ({ now: NOW, ..
 const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evaluate({ inputs, rules })).find((s) => s.id === id)!;
 
 describe('the signals the resources module owns', () => {
-  const ids = ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'];
+  const ids = ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.check_unread', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'];
   const rs = (over: Record<string, { level: 'ok' | 'warn' | 'critical'; value: number }> = {}) =>
     ids.map((name) => ({ name, reason: 'fine', ...(over[name] ?? { level: 'ok' as const, value: 0 }) }));
 
@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'dispatcher.judgment_refused', 'ledger.milestone_idle', 'ledger.inbox_age', 'ledger.held_back_questions', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'dispatcher.unplaced', 'dispatcher.judgment_refused', 'ledger.milestone_idle', 'ledger.inbox_age', 'ledger.held_back_questions', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.check_unread', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'server.media_config', 'media.used_pct', 'media.store', 'media.drift', 'media.lost', 'server.web_strings_missing', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -218,7 +218,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       media: { usedBytes: 0, capBytes: 100, outsideBytes: 0, storeDownSince: null, lost: [] },
       machineIdle: [],
       changeAuthorship: { mode: 'warn', wouldRefuse: 0, registrations: 1 },
-      resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),
+      resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.check_unread', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),
       backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true },
       finishedRuns: [{ runId: 'a', failed: true }],
       // even if a cache said they were unknown for a day

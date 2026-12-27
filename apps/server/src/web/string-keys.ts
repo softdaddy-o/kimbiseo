@@ -7,6 +7,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   '(empty)',
   '(no project)',
   'A judgment run decides again at {t}.',
+  'A machine it needs is being checked; the next round decides.',
   'A note is added to the task.',
   'A run has a question for you.',
   'A session without a credential cannot answer.',

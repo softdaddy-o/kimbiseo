@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { z } from 'zod';
-import { POWERSHELL_UTF8 } from '@kimbiseo/contracts';
+import { POWERSHELL_UTF8, shareNext } from '@kimbiseo/contracts';
 import type { ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 
 export const manifest: ResourcePluginObject['manifest'] = {
@@ -74,7 +74,8 @@ export function matches(p: ProcessInfo, m: ProcessMatch): boolean {
 }
 
 /** The plugin. It only says whether a matching process exists. It never starts, stops or signals anything. */
-export function createProcessPlugin(list: Lister = listProcesses): ResourcePlugin {
+export function createProcessPlugin(lister: Lister = listProcesses): ResourcePlugin {
+  const list = shareNext(lister);
   return {
     kind: 'process',
     async observe(def: ResourceDef): Promise<ResourceObservation> {

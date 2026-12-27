@@ -285,6 +285,7 @@ export const PASS_OVER: Record<string, string> = {
   'machine-full': 'The machine is at its limit of live runs.',
   'workspace-busy': 'The workspace is in use by another holder (grant).',
   'workspace-queued': 'An earlier task for the same workspace asked first and is waiting for it.',
+  'resource-check': 'A machine it needs is being checked; the next round decides.',
   'workspace-config': 'The workspace names a resource that no resource file defines (machines file).',
   'no-profile': 'No worker profile exists for the tier of the task.',
   'no-provider-with-required-capabilities': 'No provider offers what the profile needs.',

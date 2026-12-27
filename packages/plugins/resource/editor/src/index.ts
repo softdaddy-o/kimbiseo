@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { POWERSHELL_UTF8, START_TOLERANCE_MS, runProgram } from '@kimbiseo/contracts';
+import { POWERSHELL_UTF8, START_TOLERANCE_MS, runProgram, shareNext } from '@kimbiseo/contracts';
 import type { LivenessReading, LivenessSubject, ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 import { createLogReader, fileLogSource } from './calllog.js';
 import type { LogSource } from './calllog.js';
@@ -75,16 +75,17 @@ export async function listEditorProcesses(now: () => number = Date.now): Promise
       return { pid: r.ProcessId, name: r.Name ?? '', commandLine: r.CommandLine ?? '', bornAtMs: Number.isFinite(born) ? born : null, cpuMs: typeof r.Cpu === 'number' && Number.isFinite(r.Cpu) ? r.Cpu : null };
     });
   }
-  const out = await run('ps', ['-eo', 'pid=,etime=,time=,args=']);
   // `comm` is read apart (it is the last column, so spaces in it are safe): on macOS it is the full program path.
+  // Both at once, so that a list takes no longer than one call may. Without `comm` the program is the first word of `args`.
+  // The list ends when both have ended, also when the first one fails, so that the next list never runs beside a rest of this one.
+  const [main, comm] = await Promise.allSettled([run('ps', ['-eo', 'pid=,etime=,time=,args=']), run('ps', ['-eo', 'pid=,comm='])]);
+  if (main.status === 'rejected') throw main.reason;
+  const out = main.value;
+  const names = comm.status === 'fulfilled' ? comm.value : '';
   const comms = new Map<number, string>();
-  try {
-    for (const line of (await run('ps', ['-eo', 'pid=,comm='])).split('\n')) {
-      const c = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (c) comms.set(Number(c[1]), (c[2] ?? '').trim());
-    }
-  } catch {
-    // Without `comm` the program is the first word of `args`.
+  for (const line of names.split('\n')) {
+    const c = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (c) comms.set(Number(c[1]), (c[2] ?? '').trim());
   }
   const at = now();
   const rows: EditorProcess[] = [];
@@ -136,7 +137,9 @@ interface Series {
  * The plugin. `list` and `now` can be replaced by tests. The CPU series (last reading per process) lives in memory only:
  * after a restart the first observation of a process counts as activity at that time (it delays a reclaim, never causes one).
  */
-export function createEditorPlugin(list: Lister = () => listEditorProcesses(), now: () => number = Date.now, logSource: LogSource = fileLogSource): ResourcePlugin {
+export function createEditorPlugin(lister: Lister = () => listEditorProcesses(), now: () => number = Date.now, logSource: LogSource = fileLogSource): ResourcePlugin {
+  // All resources of this plugin look at the same process list, so they share one listing.
+  const list = shareNext(lister);
   const readLog = createLogReader(logSource);
   const series = new Map<string, Map<number, Series>>();
   return {
