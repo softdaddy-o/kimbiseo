@@ -11,6 +11,7 @@ export * from './profile.js';
 export * from './vcs-conflicts.js';
 export * from './abilities.js';
 export * from './report-slots.js';
+export * from './same-answer.js';
 export * from './workspace.js';
 export * from './machine-link.js';
 export * from './schema-check.js';

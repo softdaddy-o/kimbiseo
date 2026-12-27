@@ -277,6 +277,25 @@ describe('kim chat conversation loop', () => {
     await c.done;
   });
 
+  it('the same words are the same answer, also when another window stored them with blanks around', async () => {
+    const { state, backend } = stub();
+    const c = run(backend);
+    await c.until('started', () => c.lines.some((l) => /^kim chat:/.test(l)));
+    state.asks.push({ ...ask('ask-1'), options: [] });
+    await c.until('question', () => c.lines.some((l) => /^question \[1\]/.test(l)));
+    c.type('/answer 1 yes, please');
+    await c.until('first', () => c.lines.some((l) => /^answered:/.test(l)));
+    state.asks[0]!.answer = { text: ' yes, please ' };
+    c.type('/answer 1 yes, please');
+    await c.until('second', () => c.lines.filter((l) => /^(already )?answered:/.test(l)).length === 2);
+    c.type('/answer 1 no');
+    await c.until('third', () => c.lines.filter((l) => /^(already )?answered:/.test(l)).length === 3);
+    expect(c.lines.filter((l) => /^(already )?answered:/.test(l)).map((l) => l.startsWith('answered:'))).toEqual([true, true, false]);
+    expect(state.transitions).toHaveLength(1);
+    c.end();
+    await c.done;
+  });
+
   it('shows a new reply and a new open question without a restart, and an answer typed there is one V14 answer', async () => {
     const { state, backend } = stub();
     const c = run(backend);

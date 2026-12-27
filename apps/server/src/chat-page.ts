@@ -1,5 +1,5 @@
 import { ACTION_KINDS, ACTION_OF_ASK } from '@kimbiseo/contracts';
-import { reportSlots } from '@kimbiseo/contracts';
+import { reportSlots, sameAnswer } from '@kimbiseo/contracts';
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
@@ -26,6 +26,7 @@ const ASK_ACTIONS = JSON.stringify(ACTION_OF_ASK);
 /** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
 export const CHAT_SCRIPT = `
 ${reportSlots.toString()}
+${sameAnswer.toString()}
 (function (root) {
   'use strict';
   var STR = root.KIM_STRINGS || {};
@@ -167,7 +168,7 @@ ${reportSlots.toString()}
       var r = await call('transition', { commandId: 'chat-answer:' + ask.id, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
       if (!r.ok) return 'the answer was refused: ' + r.reason;
       var stored = (await call('asks', { taskId: ask.taskId, limit: 1000 })).filter(function (x) { return x.id === ask.id; })[0];
-      if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
+      if (stored && stored.status === 'answered' && !sameAnswer(stored.answer, a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
       var since = ask.brief ? await call('writtenSince', { askId: ask.id, seenAt: ask.brief.at }).catch(function () { return []; }) : [];
       return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state + (since.length > 0 ? '\\n' + T('Your answer was taken. This was written after the question you answered:') + since.map(function (s) { return '\\n' + ref(s.taskId) + ' ' + s.text; }).join('') : '');
     }

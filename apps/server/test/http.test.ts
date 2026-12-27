@@ -150,7 +150,7 @@ describe('the chat page of the http entrance (CH3)', () => {
   type Core = {
     call(op: string, req: unknown): Promise<any>;
     send(text: string, taskId: string | null, commandId?: string): Promise<any>;
-    answer(ask: unknown, typed: string): Promise<string>;
+    answer(ask: unknown, typed: string, reason?: string): Promise<string>;
     load(): Promise<any>;
   };
 
@@ -272,6 +272,18 @@ describe('the chat page of the http entrance (CH3)', () => {
       expect(await core.answer(a, '1')).toMatch(/^answered: task /);
       expect((await core.call('asks', { taskId: a.taskId }))[0]).toMatchObject({ options: a.options, status: 'answered', answer: { choice: '1' }, answeredBy: 'user' });
     }
+  }, 150_000);
+
+  it('an option with words is told as answered, although the database gives the fields back in another order', async () => {
+    const { core } = await pageWithQuestions([['go', 'stop']]);
+    const ask = (await core.load()).questions[0] as { id: string; taskId: string };
+    expect(await core.answer(ask, 'go', 'and tell me when it is done')).toMatch(/^answered: task /);
+    expect((await core.call('asks', { taskId: ask.taskId }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'go', text: 'and tell me when it is done' }, answeredBy: 'user' });
+    // the same answer again is no other answer; other words or another option are told as not recorded
+    expect(await core.answer(ask, 'go', ' and tell me when it is done ')).toMatch(/^answered: task /);
+    expect(await core.answer(ask, 'go', 'at once')).toMatch(/^already answered: .* this answer was not recorded$/);
+    expect(await core.answer(ask, 'go')).toMatch(/^already answered: /);
+    expect(await core.answer(ask, 'stop', 'and tell me when it is done')).toMatch(/^already answered: /);
   }, 150_000);
 });
 

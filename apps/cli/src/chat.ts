@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, readySentence, recordedWords, sleep } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, readySentence, recordedWords, sameAnswer, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -207,7 +207,7 @@ async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<strin
   if (!r.ok) return `the answer was refused: ${r.reason}`;
   // The command id is the question, so an answer sent twice (or from another session) gives back the first one: say which answer stands.
   const stored = (await b.ledger.asks({ taskId: ask.taskId, limit: 1000 })).find((x) => x.id === ask.id);
-  if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return `already answered: ${JSON.stringify(stored.answer)} stands; this answer was not recorded`;
+  if (stored && stored.status === 'answered' && !sameAnswer(stored.answer, a.answer)) return `already answered: ${JSON.stringify(stored.answer)} stands; this answer was not recorded`;
   return `answered: task ${formatTaskId(r.taskId)} is now ${r.state}${await sinceLines(b, ask)}`;
 }
 
