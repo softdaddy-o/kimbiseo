@@ -11,8 +11,8 @@ import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
 const scratch: string[] = [];
-const fresh = () => {
-  const h = makeHome();
+const fresh = (o: Parameters<typeof makeHome>[0] = {}) => {
+  const h = makeHome(o);
   homes.push(h);
   return h;
 };
@@ -62,7 +62,7 @@ const pluginsJson = (home: TestHome) => JSON.parse(readFileSync(join(home.home, 
 
 describe('kim plugin list', () => {
   it('plugin list says of a provider, and of no other, that a judgment run with it can read files outside its folder', async () => {
-    const home = fresh();
+    const home = fresh({ shippedProviders: ['claude', 'codex', 'gemini'] });
     const r = await kim(home, ['plugin', 'list']);
     expect(r.code, r.stderr).toBe(0);
     const lines = r.stdout.split(/\r?\n/);

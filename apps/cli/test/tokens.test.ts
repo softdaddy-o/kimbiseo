@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome, runToEnd } from './helpers.js';
@@ -14,12 +14,8 @@ afterEach(() => {
   for (const h of homes.splice(0)) h.cleanup();
 });
 
-/** The fake provider of makeHome has the plugin id `fake-llm`; one account with one window serves it. The real providers (claude, codex, gemini) are switched off so that a refused run cannot fall back to it. */
+/** The fake provider of makeHome has the plugin id `fake-llm`; one account with one window serves it. A test home loads no shipped provider, so a refused run has nothing to fall back to. */
 function withAccount(home: TestHome, extra: Record<string, unknown> = {}): void {
-  const pluginsFile = join(home.home, 'config', 'plugins.json');
-  const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
-  for (const id of ['claude', 'codex', 'gemini']) plugins.plugins.push({ id, enabled: false });
-  writeFileSync(pluginsFile, JSON.stringify(plugins));
   const dir = join(home.home, 'config', 'accounts');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'main.json'), JSON.stringify({ schemaVersion: 1, accounts: [{ id: 'main', provider: 'fake-llm', windows: { '5h': { capacityTokens: 100000 } }, ...extra }] }));

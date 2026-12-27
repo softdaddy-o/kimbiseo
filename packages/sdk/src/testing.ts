@@ -8,6 +8,7 @@ import { createTestRegistry } from './test-registry.js';
 export * from './index.js';
 export { client } from '@kimbiseo/contracts';
 export { loadFakeProvider } from './fake-provider.js';
+export { providersOff } from './providers-off.js';
 export type { FakeProviderOptions } from './fake-provider.js';
 
 /**

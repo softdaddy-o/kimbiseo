@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fakeProviderCliPath } from '@kimbiseo/sdk/testing';
+import { fakeProviderCliPath, providersOff } from '@kimbiseo/sdk/testing';
 
 const fakeCli = fakeProviderCliPath;
 
@@ -12,9 +12,11 @@ export interface HomeOptions {
   prefixArgs?: string[];
   /** false: leave the database to be created by the first command (the case tests that first open). */
   seed?: boolean;
+  /** Shipped providers the case needs loaded, by id. Every other one is off: a loaded one can start the real program. */
+  shippedProviders?: string[];
 }
 
-/** The configuration files of a test home: the fake provider, the pglite storage, one profile and short timers. */
+/** The configuration files of a test home: the fake provider and no shipped one, the pglite storage, one profile and short timers. */
 export function writeHomeFiles(home: string, o: HomeOptions = {}): void {
   const config = join(home, 'config');
   mkdirSync(config, { recursive: true });
@@ -24,6 +26,7 @@ export function writeHomeFiles(home: string, o: HomeOptions = {}): void {
       plugins: [
         { id: 'fake-llm', slot: 'provider', package: '@kimbiseo/provider-claude', options: { executable: o.executable ?? process.execPath, prefixArgs: o.prefixArgs ?? [fakeCli] } },
         { id: 'main-db', slot: 'storage', package: '@kimbiseo/storage-pglite' },
+        ...providersOff().filter((p) => !o.shippedProviders?.includes(p.id)),
       ],
     }),
   );
