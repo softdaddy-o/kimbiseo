@@ -240,6 +240,25 @@ describe('the chat page in a DOM', () => {
     expect(await typeAndPress('direction', null, 'neither of them', 'Send my own answer')).toEqual([{ text: 'neither of them' }]);
   });
 
+  it('a pressed button sends its own option, also when the option is a number; a number typed as own words stays words', async () => {
+    const pressOf = async (options: string[], button: string, words = '') => {
+      const fake = fresh();
+      fake.asks = [{ ...ask('a1', 't1', 'direction'), options }];
+      const dom = boot(fake);
+      await signIn(dom);
+      const d = dom.window.document;
+      const area = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+      area.value = words;
+      area.dispatchEvent(new dom.window.Event('input'));
+      ([...d.querySelectorAll('#questions button')] as HTMLButtonElement[]).find((b) => b.textContent === button)!.click();
+      await tick();
+      return fake.calls.filter((c) => c.op === 'transition').map((c) => c.req.evidence.answer);
+    };
+    for (const options of [['A', '1'], ['2', '1'], ['stop', 'continue']]) for (const o of options) expect(await pressOf(options, o)).toEqual([{ choice: o }]);
+    expect(await pressOf(['A', '1'], '1', 'as said')).toEqual([{ choice: '1', text: 'as said' }]);
+    expect(await pressOf(['A', '1'], 'Send my own answer', '1')).toEqual([{ text: '1' }]);
+  });
+
   it('a question without options sends the words with Reply, and an empty field sends nothing', async () => {
     const press = async (words: string) => {
       const fake = fresh();

@@ -145,6 +145,10 @@ describe('the chat page', () => {
     expect(core.answerFor(ask, ' my\nown ', undefined, true)).toEqual({ ok: true, answer: { text: ' my\nown ' } });
     expect(core.answerFor(ask, '  ', undefined, true)).toMatchObject({ ok: false });
     expect(core.answerFor(ask, 'approve')).toEqual({ ok: true, answer: { choice: 'approve' } });
+    // a button gives the option itself: it is never read as a number in the list, nor as another option in other capital letters
+    const of = (options: string[]) => ({ ...ask, kind: 'direction', decision: null, options });
+    for (const options of [['A', '1'], ['2', '1'], ['a', 'A'], ['A', '1 '], ['A', ' ']]) for (const o of options) expect(core.answerFor(of(options), o)).toEqual({ ok: true, answer: { choice: o } });
+    expect(core.answerFor(of(['A', 'B']), '1')).toMatchObject({ ok: false });
   });
 
   it('without the sessions major the page still works and shows no result summary', async () => {

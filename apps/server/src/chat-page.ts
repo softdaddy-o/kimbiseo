@@ -140,20 +140,21 @@ ${reportSlots.toString()}
       return { ok: true, entry: 'inbox', id: r.id };
     }
 
-    /** The answer a pressed option or typed words stand for (as in the command line). */
+    /**
+     * The answer of a pressed button (typed is the option itself) or of the owner's own words (own). The page has buttons for the options, so an option is only ever
+     * taken as it is: never as a number in the list, and never as another option that differs in capital letters. Numbers are for the command line, where they are typed.
+     */
     function answerFor(ask, typed, reason, own) {
       var text = String(typed).trim();
-      if (text === '') return { ok: false, reason: 'an answer is empty' };
+      var pressed = !own && (ask.options.indexOf(typed) >= 0 || (isReview(ask) && typed === 'continue'));
+      if (text === '' && !pressed) return { ok: false, reason: 'an answer is empty' };
       // The owner's own words are the answer as typed; they are never read as an option.
       if (own) return { ok: true, answer: { text: String(typed) } };
       if (ask.options.length === 0) return { ok: true, answer: { text: text } };
-      var n = /^\\d+$/.test(text) ? Number(text) : 0;
-      var choice = n >= 1 && n <= ask.options.length ? ask.options[n - 1] : ask.options.filter(function (o) { return o.toLowerCase() === text.toLowerCase(); })[0];
-      if (choice === undefined && isReview(ask) && text.toLowerCase() === 'continue') choice = 'continue';
-      if (choice === undefined) return { ok: false, reason: 'pick one of the options' };
-      if (choice === 'continue' && String(reason === undefined ? '' : reason).trim() === '') return { ok: false, reason: 'say what to do next: continue needs your words' };
+      if (!pressed) return { ok: false, reason: 'pick one of the options' };
+      if (isReview(ask) && typed === 'continue' && String(reason === undefined ? '' : reason).trim() === '') return { ok: false, reason: 'say what to do next: continue needs your words' };
       var why = reason === undefined ? '' : String(reason).trim();
-      return { ok: true, answer: why !== '' ? { choice: choice, text: why } : { choice: choice } };
+      return { ok: true, answer: why !== '' ? { choice: typed, text: why } : { choice: typed } };
     }
 
     /** One V14 answer. The command id is the question (the same as the command line), so a second press or the same answer from the terminal writes nothing. */

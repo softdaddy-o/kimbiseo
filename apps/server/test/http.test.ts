@@ -234,6 +234,45 @@ describe('the chat page of the http entrance (CH3)', () => {
     // a wrong token is refused by the same API
     await expect(make('wrong-token-wrong-token-wrong-token').load()).rejects.toThrow();
   }, 150_000);
+
+  /** A server over a home with one open question for each list of options, and the script of its page. */
+  async function pageWithQuestions(lists: string[][]): Promise<{ core: Core; root: any }> {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    const host = await createHost({ home: home.home, env: home.env });
+    try {
+      for (const [i, options] of lists.entries()) {
+        const made = await host.ledger.create({ commandId: `seed-${i}`, title: `question ${i}`, body: { prompt: 'x' }, lane: 'fast', actor: 'user', ack: 'auto' });
+        if (!made.ok) throw new Error('seed refused');
+        const started = await host.ledger.transition({ commandId: `start-${i}`, taskId: made.id, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: `run-${i}` } });
+        if (!started.ok) throw new Error(`seed start refused: ${started.reason}`);
+        const t = await host.ledger.get({ id: made.id });
+        const asked = await host.ledger.transition({ commandId: `ask-${i}`, taskId: made.id, event: 'run-end:ask', rev: t!.rev, actor: 'dispatcher', evidence: { runId: `run-${i}`, ask: { kind: 'direction', subject: `s${i}`, question: `Which way ${i}?`, options } } });
+        if (!asked.ok) throw new Error(`seed ask refused: ${asked.reason}`);
+      }
+    } finally {
+      await host.close();
+    }
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const base = `http://127.0.0.1:${port}`;
+    const html = await (await fetch(`${base}/`)).text();
+    const major = Number(/KIM_LEDGER_MAJOR = (\d+);/.exec(html)![1]);
+    const root: any = {};
+    for (const m of html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)) runInNewContext(m[1]!, { window: root }, { timeout: 5000 });
+    return { core: root.KimChat.makeCore({ fetch: (p: string, i: RequestInit) => fetch(`${base}${p}`, i), token: TOKEN, major, now: Date.now, random: Math.random }), root };
+  }
+
+  it('the ledger stores the option of the pressed button, also when the option is a number', async () => {
+    const { core } = await pageWithQuestions([['A', '1'], ['2', '1']]);
+    const asks = (await core.load()).questions as Array<{ id: string; taskId: string; options: string[] }>;
+    expect(asks).toHaveLength(2);
+    for (const a of asks) {
+      expect(await core.answer(a, '1')).toMatch(/^answered: task /);
+      expect((await core.call('asks', { taskId: a.taskId }))[0]).toMatchObject({ options: a.options, status: 'answered', answer: { choice: '1' }, answeredBy: 'user' });
+    }
+  }, 150_000);
 });
 
 describe('caller identity at the entrances', () => {
