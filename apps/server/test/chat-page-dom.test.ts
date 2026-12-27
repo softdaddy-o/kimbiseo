@@ -211,6 +211,35 @@ describe('the chat page in a DOM', () => {
     expect(t[0]!.req).toMatchObject({ taskId: 't1', event: 'answer', rev: 3, evidence: { askId: 'a1', answer: { choice: 'approve' } } });
   });
 
+  // What is typed on a card goes with whichever button is pressed: no button of a question drops the owner's words (2301).
+  const typeAndPress = async (kind: string, open: string | null, words: string, button: string) => {
+    const fake = fresh();
+    fake.asks = [ask('a1', 't1', kind)];
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    const buttons = () => [...d.querySelectorAll('#questions button')] as HTMLButtonElement[];
+    if (open !== null) buttons().find((b) => b.textContent === open)!.click();
+    const area = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+    area.value = words;
+    area.dispatchEvent(new dom.window.Event('input'));
+    buttons().find((b) => b.textContent === button)!.click();
+    await tick();
+    return fake.calls.filter((c) => c.op === 'transition').map((c) => c.req.evidence.answer);
+  };
+  it('feedback typed on a result goes with each of its three buttons', async () => {
+    expect(await typeAndPress('result_review', 'Give feedback', 'the title is wrong', 'Finish as is')).toEqual([{ choice: 'approve', text: 'the title is wrong' }]);
+    expect(await typeAndPress('result_review', 'Give feedback', 'the title is wrong', 'Accept and continue')).toEqual([{ choice: 'continue', text: 'the title is wrong' }]);
+    expect(await typeAndPress('result_review', 'Give feedback', 'the title is wrong', 'Send feedback')).toEqual([{ choice: 'changes', text: 'the title is wrong' }]);
+  });
+  it('own words typed on a question go with the option that is pressed; blanks alone are no words', async () => {
+    const options = ask('a1', 't1', 'direction').options;
+    expect(options.length).toBeGreaterThan(1);
+    for (const o of options) expect(await typeAndPress('direction', null, 'but only until Friday', o)).toEqual([{ choice: o, text: 'but only until Friday' }]);
+    expect(await typeAndPress('direction', null, ' \n ', options[0]!)).toEqual([{ choice: options[0] }]);
+    expect(await typeAndPress('direction', null, 'neither of them', 'Send my own answer')).toEqual([{ text: 'neither of them' }]);
+  });
+
   it('drops a slow answer for an item the user already left', async () => {
     const fake = fresh();
     let release!: () => void;

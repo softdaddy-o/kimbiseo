@@ -360,7 +360,10 @@ ${reportSlots.toString()}
       }
       var actions = el('div', 'actions');
       var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
-      var press = function (typed, reason, own) {
+      var words = null; // the text field of the card, when it has one beside its buttons
+      /** Presses an option. What is typed on the card goes with it, whichever button it is. */
+      var press = function (option) { send(option, words === null ? undefined : words.value, false); };
+      var send = function (typed, reason, own) {
         lock();
         core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m.split('\\n')[0])); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
@@ -368,17 +371,17 @@ ${reportSlots.toString()}
         var ok = el('button', 'primary', labelOf('approve', T('Finish as is'))); ok.type = 'button';
         ok.addEventListener('click', function () { press('approve'); });
         var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the feedback'));
+        var why = words = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the feedback'));
         var ch = el('button', '', dr.open ? T('Send feedback') : labelOf('changes', T('Give feedback'))); ch.type = 'button';
         ch.addEventListener('click', function () {
           if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send feedback'); return; }
-          press('changes', why.value);
+          press('changes');
         });
         var go = el('button', '', labelOf('continue', T('Accept and continue'))); go.type = 'button';
         go.addEventListener('click', function () {
           if (why.hidden) { why.hidden = false; dr.open = true; why.placeholder = T('Say what to do next'); why.focus(); ch.textContent = T('Send feedback'); return; }
           if (String(why.value).trim() === '') { note(T('Say what to do next: Accept and continue needs your words.'), true); return; }
-          press('continue', why.value);
+          press('continue');
         });
         actions.appendChild(ok); actions.appendChild(go); actions.appendChild(ch);
         card.appendChild(actions);
@@ -393,15 +396,15 @@ ${reportSlots.toString()}
         });
         card.appendChild(actions);
         var od = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var own = el('textarea'); own.value = od.text; own.placeholder = T('Write your own answer'); own.setAttribute('aria-label', T('Your own answer'));
+        var own = words = el('textarea'); own.value = od.text; own.placeholder = T('Write your own answer'); own.setAttribute('aria-label', T('Your own answer'));
         var sendOwn = el('button', '', T('Send my own answer')); sendOwn.type = 'button'; sendOwn.disabled = own.value.trim() === '';
         own.addEventListener('input', function () { od.text = own.value; sendOwn.disabled = own.value.trim() === ''; });
-        sendOwn.addEventListener('click', function () { press(own.value, undefined, true); });
+        sendOwn.addEventListener('click', function () { send(own.value, undefined, true); });
         card.appendChild(own); card.appendChild(sendOwn);
       } else {
         var input = el('input'); input.type = 'text'; input.placeholder = T('Answer'); input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
         var go = el('button', 'primary', T('Reply')); go.type = 'button';
-        go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value, undefined, true); });
+        go.addEventListener('click', function () { if (input.value.trim() !== '') send(input.value, undefined, true); });
         actions.appendChild(input); actions.appendChild(go);
         card.appendChild(actions);
       }
