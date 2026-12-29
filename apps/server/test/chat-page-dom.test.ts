@@ -280,7 +280,7 @@ describe('the chat page in a DOM', () => {
     expect(p.area().value).toBe(' my own\nwords ');
     p.fake.asks = [];
     await p.go('#/board');
-    p.button('Delete this', '#answers-open').click();
+    p.button('Delete this', '#answers-open').click(); p.button('Tap again to confirm: Delete this', '#answers-open').click();
     expect(p.left()).toEqual([]);
     p.fake.asks = [p.open as never];
     await p.go('#/board');
@@ -324,7 +324,7 @@ describe('the chat page in a DOM', () => {
     await p.go('#/board');
     expect(p.left()).toEqual(['from Monday']);
     expect(again()).toHaveLength(0);
-    p.button('Delete this', '#answers-open').click();
+    p.button('Delete this', '#answers-open').click(); p.button('Tap again to confirm: Delete this', '#answers-open').click();
     expect(p.d.getElementById('answers-open')!.hidden).toBe(true);
   });
   it('the words of a refused request stay also when the field holds other words by now', async () => {
@@ -341,7 +341,7 @@ describe('the chat page in a DOM', () => {
     expect(p.left()).toEqual(['first']);
     expect(p.d.getElementById('answers-open')!.textContent).toContain('This was not stored.');
     expect(p.area().value).toBe('second');
-    p.button('Delete this', '#answers-open').click();
+    p.button('Delete this', '#answers-open').click(); p.button('Tap again to confirm: Delete this', '#answers-open').click();
     expect(p.left()).toEqual([]);
     expect(p.area().value).toBe('second');
   });
@@ -353,7 +353,7 @@ describe('the chat page in a DOM', () => {
     p.fake.asks = [];
     await p.go('#/board');
     expect(p.left()).toEqual(['A']);
-    p.button('Delete this', '#answers-open').click();
+    p.button('Delete this', '#answers-open').click(); p.button('Tap again to confirm: Delete this', '#answers-open').click();
     expect(p.d.getElementById('answers-open')!.hidden).toBe(true);
   });
   it('blanks alone are no draft: they are not sent and not kept', async () => {
@@ -599,7 +599,9 @@ describe('the chat page in a DOM', () => {
     })((dom.window as any).fetch);
     d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
     await tick(60);
-    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+    expect(d.getElementById('flash')!.textContent).toMatch(/^Title of .*t2 Second task: ./);
+    expect(d.getElementById('flash')!.className + d.querySelector('#flash > div')!.className).toContain('bad');
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Better name');
     expect(fake.calls.filter((c) => c.op === 'setTitle').map((c) => [c.req.taskId, c.req.title])).toEqual([['t2', 'Better name']]);
     expect(fake.calls.find((c) => c.op === 'setTitle')!.req.commandId).toMatch(/^web:/);
     // Escape closes the form without a call
@@ -675,7 +677,7 @@ describe('the chat page in a DOM', () => {
     await tick(60);
     expect(d.getElementById('item-title-form')).toBe(form); // not redrawn
     expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Typed');
-    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+    expect(d.getElementById('flash')!.textContent).toMatch(/^Title of .*t1 First task: ./);
   });
 
   it('a rename form left open ends when another task is shown, so coming back shows the task again', async () => {
@@ -791,7 +793,8 @@ describe('the chat page in a DOM', () => {
     const sent = fake.calls.filter((c) => c.op === 'addInbox');
     expect(sent).toHaveLength(1);
     expect(sent[0]!.req).toMatchObject({ text: 'hello', channel: 'cli', by: 'user' });
-    expect(d.getElementById('note')!.textContent).toBe('Sent');
+    expect(d.getElementById('note')!.textContent).toBe('Stored: hello');
+    expect((d.getElementById('text') as HTMLTextAreaElement).value).toBe('');
   });
 
   describe('attached reports', () => {
@@ -1061,6 +1064,7 @@ describe('the todo page in a DOM', () => {
     expect(left().sort()).toEqual([' soon ', 'person:a']);
     // one is deleted by the reader, the other comes back into its field with the item and is stored
     [...d.querySelectorAll('#answers-open button')].map((b) => b as HTMLElement)[left().indexOf('person:a')]!.click();
+    [...d.querySelectorAll('#answers-open button')].map((b) => b as HTMLElement)[left().indexOf('person:a')]!.click();
     await tick(20);
     expect(left()).toEqual([' soon ']);
     fake.todoItems = [item('ask:q1', words)];
@@ -1134,7 +1138,7 @@ describe('the todo page in a DOM', () => {
     };
     expect(await run({ ok: false, reason: 'not-open', stands: { status: 'answered', answer: { choice: 'B', text: 'from Friday' }, by: 'user' } })).toBe('First task: ' + NOT_STORED + 'B: from Friday');
     expect(await run({ ok: false, reason: 'not-open', stands: { status: 'cancelled', answer: null, by: null } })).toBe('First task: ' + CLOSED + ' No answer is stored.');
-    expect(await run({ ok: false, reason: 'command-id-used' })).toBe('First task: command-id-used');
+    expect(await run({ ok: false, reason: 'command-id-used' })).toBe('First task: This request was used for something else before. Press the button of the field again.');
   });
 
   it('a second dismissal with another reason is told as not stored, with the reason that stands', async () => {

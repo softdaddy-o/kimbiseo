@@ -206,17 +206,19 @@ describe('the chat page of the http entrance (CH3)', () => {
     const core = make(TOKEN);
 
     // the same entry as the command line writes: an inbox row by the user on the cli channel, status new
-    const sent = await core.send('please add a retry', null);
-    expect(sent).toMatchObject({ ok: true, entry: 'inbox' });
+    const entry = (text: string, commandId: string) => core.call('addInbox', { commandId, by: 'user', text, channel: 'cli' }) as Promise<{ ok: boolean; id: string }>; // the body that the page sends (requests.test.ts)
+    const sent = await entry('please add a retry', 'web:first');
+    expect(sent).toMatchObject({ ok: true });
     const viaCli = await core.call('addInbox', { commandId: 'cli-like', by: 'user', text: 'please add a retry', channel: 'cli' });
     const rows = (await core.call('inbox', { statuses: ['new'] })) as Array<{ id: string; by: string; text: string; channel: string; status: string }>;
     const shape = (r: { by: string; text: string; channel: string; status: string }) => ({ by: r.by, text: r.text, channel: r.channel, status: r.status });
     expect(shape(rows.find((r) => r.id === sent.id)!)).toEqual(shape(rows.find((r) => r.id === viaCli.id)!));
-    // the same command id writes nothing more; an over-long text is refused before any write
-    await core.send('once', null, 'web:fixed');
-    await core.send('once', null, 'web:fixed');
+    // the same command id writes nothing more, and the page can ask whether it is stored
+    expect(await core.call('commandStored', { commandId: 'web:fixed' })).toEqual({ stored: false });
+    await entry('once', 'web:fixed');
+    await entry('once', 'web:fixed');
+    expect(await core.call('commandStored', { commandId: 'web:fixed' })).toEqual({ stored: true });
     expect(((await core.call('inbox', { statuses: ['new'] })) as Array<{ text: string }>).filter((r) => r.text === 'once')).toHaveLength(1);
-    expect(await core.send('x'.repeat(4001), null)).toMatchObject({ ok: false });
 
     // the task with the open question was seeded before the server started: shown, one press answers, a second press writes nothing
     const state = await core.load();

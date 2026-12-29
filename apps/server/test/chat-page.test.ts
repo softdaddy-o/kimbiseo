@@ -79,32 +79,6 @@ describe('the chat page', () => {
     explicit.window.close();
   });
 
-  it('a send that failed on the network is repeated with the same command id, and a new text or a success starts a new one', async () => {
-    const ctx: Record<string, unknown> = {};
-    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
-    const seen: string[] = [];
-    let failNext = true;
-    const fetch = async (_p: string, init: { body: string }) => {
-      const req = JSON.parse(init.body) as { commandId: string };
-      seen.push(req.commandId);
-      if (failNext) {
-        failNext = false;
-        throw new Error('network down');
-      }
-      return { ok: true, json: async () => ({ ok: true, res: { id: 'in-1' } }) };
-    };
-    const core = (ctx.KimChat as { makeCore(env: unknown): { send(t: string, task: string | null): Promise<unknown> } }).makeCore({ fetch, token: 't', major: 1, now: Date.now, random: Math.random });
-    await expect(core.send('hello', null)).rejects.toThrow(/network down/);
-    await core.send('hello', null);
-    expect(seen).toHaveLength(2);
-    expect(seen[1]).toBe(seen[0]);
-    await core.send('hello', null); // the earlier one finished: a new entry
-    expect(seen[2]).not.toBe(seen[0]);
-    failNext = true;
-    await expect(core.send('one', null)).rejects.toThrow();
-    await core.send('another', null); // other text: another id
-    expect(seen[4]).not.toBe(seen[3]);
-  });
   it('a result question shows its task, the result summary and the files; its task stands in the review group; a task opens up with runs and thread; changes carries the reason', async () => {
     const ctx: Record<string, unknown> = {};
     runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });

@@ -595,8 +595,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   /** The refusal of a command that is for the owner, a coordinator and the host only: any other connection gets `not-owner`. */
   const ownerOrHostOnly = (ctx: CallContext | undefined): { ok: false; reason: string; state: null; rev: null } | null =>
     ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal)) ? { ok: false, reason: 'not-owner', state: null, rev: null } : null;
-  const remember = async (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => {
-    await tx.insert('commands', { id: commandId, result, at });
+  /** by: the caller, for a command whose maker can ask later whether it is stored (`commandStored`). */
+  const remember = async (tx: Tx, commandId: string, result: unknown, at: string, by: string | null = null): Promise<void> => {
+    await tx.insert('commands', { id: commandId, result, at, by, request: by === null ? null : commandId });
   };
 
   async function logTransition(
@@ -942,7 +943,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), ...(ENGINE_SENT.includes(req.event) ? {} : { facts }) });
         if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
-        await remember(tx, req.commandId, result, stamp(env));
+        await remember(tx, req.commandId, result, stamp(env), req.actor);
         return { kind: 'done', result };
       });
     } catch (e) {
@@ -1831,7 +1832,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const seq = await tx.append('thread', { v: ROW_V, taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
         if (req.by === 'user' && req.kind === 'comment') await reopenForOwner(tx, env, req.taskId, req.text, req.commandId);
         const result = { ok: true as const, seq, by: req.by };
-        await remember(tx, req.commandId, result, at);
+        await remember(tx, req.commandId, result, at, req.by);
         return result;
       });
       return out as never;
@@ -1846,7 +1847,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const at = stamp(env);
         await tx.insert('inbox', { id, at, by: req.by, text: req.text, channel: req.channel, status: 'new', taskId: null, runId: null, reply: null });
         const result = { ok: true as const, id };
-        await remember(tx, req.commandId, result, at);
+        await remember(tx, req.commandId, result, at, req.by);
         return result as never;
       });
     },
@@ -2337,7 +2338,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (caller === 'user' && caller !== stored.by && req.reason !== undefined) await reopenForOwner(tx, mkEnv(tx), row.taskId as string, req.reason, req.commandId);
         if (caller !== stored.by) await tx.append('thread', { v: ROW_V, taskId: row.taskId as string, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.dismissed', decisionId: req.id, by: caller, ...(req.reason !== undefined ? { reason: req.reason } : {}) }), runId: null, ref: null });
         const result = { ok: true as const, id: req.id };
-        await remember(tx, req.commandId, result, at);
+        await remember(tx, req.commandId, result, at, caller);
         return result;
       });
     },
@@ -2731,7 +2732,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const answerOf = (r: Rec): Rec => Object.fromEntries(['ok', 'itemId', 'taskId', 'state', 'outcome', 'choice', 'since'].filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
       /** Keeps the whole answer with the result that the inner step remembered, so that a request sent again gets it unchanged. */
       const keep = async (tx: Tx, commandId: string, inner: object, answer: Rec): Promise<Rec> => {
-        await tx.update('commands', commandId, { result: { ...inner, ...answer } });
+        await tx.update('commands', commandId, { result: { ...inner, ...answer }, by: req.actor, request: req.commandId });
         return answer;
       };
       /** The first answer, when `row` is of this item. A row written before #2308 has no item: it holds the inner result, and the item gives the rest. */
@@ -2812,7 +2813,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           await tx.update('asks', id, { status: 'answered', answeredAt: at, answer, answeredBy: req.actor });
           await tx.append('events', { v: ROW_V, type: 'notice.acked', taskId: String(ask.taskId ?? ask.ownerId), actor: req.actor, payload: { askId: id }, at });
           const result = { ok: true, itemId: req.itemId, taskId: (ask.taskId as string | null) ?? null, state: null, outcome: 'acked' };
-          await remember(tx, commandId, result, at);
+          await remember(tx, commandId, result, at, req.actor);
           return result;
         }
         if (ask.kind === 'notice') return rej('use-ack'); // a notice is closed by an ack only, never by a choice (it must not reach the task's answer transition)
@@ -2931,7 +2932,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         await tx.update('asks', id, { assignee: req.to });
         await tx.append('events', { v: ROW_V, type: 'todo.reassigned', taskId: String(ask.taskId ?? ask.ownerId), actor: req.actor, payload: { askId: id, from: current, to: req.to, why: 'assign' }, at: stamp(env) });
         const result = { ok: true as const, itemId: req.itemId, assignee: req.to };
-        await remember(tx, req.commandId, result, stamp(env));
+        await remember(tx, req.commandId, result, stamp(env), req.actor);
         return result;
       })) as never;
     },
@@ -2986,6 +2987,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // A due question that nothing was done for (no action possible: an irreversible default, an escalation without a chain, a cancel of a task question) or that failed stays open and overdue: say so.
       out.stuck = out.overdue - out.escalated - out.answered - out.cancelled;
       return out;
+    },
+
+    async commandStored({ commandId }, ctx) {
+      const caller = ctx ? principalString(ctx.principal) : 'user';
+      if (!isOwnerActor(caller)) throw new ContractError('ledger.commandStored: only the owner and a coordinator ask for their own commands');
+      return storage.transaction(async (tx) => {
+        const row = (await tx.find('commands', { where: { request: commandId }, limit: 1 }))[0] ?? (await tx.get('commands', commandId));
+        if (!row) return { stored: false };
+        return { stored: row.by === caller && (row.result as { ok?: unknown } | null)?.ok === true ? true : null };
+      });
     },
 
     async todo({ actor: asked, taskId, kinds, limit }, ctx) {

@@ -198,7 +198,11 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     'text-required': 'Write what to do next: Accept and continue needs your words.',
     'not-a-notice': 'This item cannot be acknowledged.',
     'item-not-answerable': 'This item is completed by its own fact, not by an answer.',
-    'no-such-item': 'This item is not there any more.'
+    'no-such-item': 'This item is not there any more.',
+    'no-such-task': 'There is no such task.',
+    'stale': 'The title was changed since you opened it. Nothing was overwritten.',
+    'not-owner': 'Only the owner can do this.',
+    'command-id-used': 'This request was used for something else before. Press the button of the field again.'
   };
   function reasonText(reason) { return REASONS[reason] || String(reason); }
 

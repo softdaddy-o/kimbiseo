@@ -1165,6 +1165,8 @@ export const ledgerContract = defineContract({
         audience: z.literal('owner').optional() }),
       res: z.array(AskView),
     },
+    /** Is the command with this id stored? Only for the caller who made it: `null` means that the ledger does not say (another caller, or a command from before the caller was kept). It gives nothing of the result away (web-requests.md). */
+    commandStored: { req: z.object({ commandId: z.string().min(1).max(200) }), res: z.object({ stored: z.boolean().nullable() }) },
     /** `statuses` reads several statuses at once, oldest first: a judgment reads `['new', 'clarifying']`, so a follow-up entry arrives with the entry it answers. */
     inbox: { req: z.object({ status: InboxView.shape.status.optional(), statuses: z.array(InboxView.shape.status).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
     /** The entries of one author on one channel that were answered (`created`, `routed`, `dropped`), newest `limit`, oldest first, with what became of each and what the assistant said back. Read from the entries themselves, nothing is copied. */

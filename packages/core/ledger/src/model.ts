@@ -273,7 +273,11 @@ export const ledgerSchema: CollectionSchema[] = [
   },
   /** The one home of the attempt counts and the handled mark of judgment entries (id = the key of the entry). An added collection: the schema version does not change, a program that does not know it leaves it alone. */
   { name: 'judgments', fields: { state: { type: 'string', enum: ['open', 'done', 'given-up'] }, attempts: { type: 'int' }, runFailures: { type: 'int' }, updatedAt: { type: 'timestamp' } } },
-  { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' } } },
+  /**
+   * by and request: who made the command and the id they sent (an answer with words is remembered under a longer id), for `commandStored`. Null where it is not known: commands from before
+   * these fields, and commands that only code makes. Added nullable fields: no migration.
+   */
+  { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' }, by: { type: 'string', nullable: true }, request: { type: 'string', nullable: true } }, indexes: [['request']] },
   traceOutboxSchema,
 ];
 

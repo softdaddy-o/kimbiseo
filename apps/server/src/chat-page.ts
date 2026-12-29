@@ -124,26 +124,7 @@ ${REQUESTS_SCRIPT}
       if (!env.sessionsMajor) return [];
       try { return await callMod('sessions', env.sessionsMajor, 'pendingLandings', { taskId: taskId }); } catch (e) { return []; }
     }
-    var pending = null; // the last entry whose send did not finish
     function newCommandId() { return 'web:' + env.now().toString(36) + ':' + env.random().toString(36).slice(2, 8); }
-
-    /** One entry: an inbox row, or a comment on a task when one is chosen. The command id makes a repeat write nothing. */
-    async function send(text, taskId, commandId) {
-      if (text.trim() === '') return { ok: false, reason: 'nothing to send' };
-      if (text.length > MAX_ENTRY_CHARS) return { ok: false, reason: 'the text is ' + text.length + ' characters; at most ' + MAX_ENTRY_CHARS + ' are sent as one entry' };
-      // After a failed attempt (a network error: the entry may or may not have been written) the same text to the same target is sent again with the same
-      // command id, so the ledger writes it once. A new text, another target or a success starts a new id.
-      var id = commandId || (pending && pending.text === text && pending.taskId === (taskId || null) ? pending.id : newCommandId());
-      pending = commandId ? null : { text: text, taskId: taskId || null, id: id };
-      if (taskId) {
-        var t = await call('addThread', { commandId: id, taskId: taskId, by: AUTHOR, kind: 'comment', text: text, runId: null, ref: null });
-        pending = null;
-        return t.ok ? { ok: true, entry: 'thread', taskId: taskId, seq: t.seq } : { ok: false, reason: t.reason };
-      }
-      var r = await call('addInbox', { commandId: id, by: AUTHOR, text: text, channel: CHANNEL });
-      pending = null;
-      return { ok: true, entry: 'inbox', id: r.id };
-    }
 
     /**
      * The answer of a pressed button (typed is the option itself) or of the owner's own words (own). The page has buttons for the options, so an option is only ever
@@ -245,9 +226,7 @@ ${REQUESTS_SCRIPT}
     /** One attached report with its text (the server checks the stored file and says whether it still matches its hash). */
     function reportDoc(taskId, artifactId) { return mod('server', 'reportDocument', { taskId: taskId, artifactId: artifactId }); }
     function takeChanged() { var c = changed; changed = false; return c; }
-    /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
-    function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, mediaAddress: mediaAddress, send: send, rename: rename, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, mediaAddress: mediaAddress, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -487,30 +466,39 @@ ${BOARD_VIEW_SCRIPT}
 ${PAGES_VIEW_SCRIPT}
 ${REQUESTS_VIEW_SCRIPT}
 ${TODO_VIEW_SCRIPT}
-  /** The task being renamed (its id), so a refresh keeps the form open; null when no title is being edited. */
+  /** The task whose title form was opened (its id); a form that has words is open too. */
   var titleEdit = null;
-  /** What was typed in the rename form, kept across a redraw. */
-  var titleDraft = null;
-  /** The rename form of the task page: the same command as kim task title. */
-  function titleForm(t) {
+  function titleItem(t) { return Object.assign(entryItem('title', t.id, T('Title of {task}', { task: ref(t.id) + ' ' + t.title })), { base: t.title }); }
+  function titleOpen(t) { return titleEdit === t.id || answers.draft(titleItem(t), 'text') !== null; }
+  /** The title form of the task page: the same command as kim task title. It is drawn once and stays; now() gives the task as it was read last. */
+  function titleForm(now) {
+    var item = function () { return titleItem(now()); };
+    /** The title that the words were begun on. */
+    var base = function () { var d = answers.draft(item(), 'text'); return d && d.item.base ? d.item.base : now().title; };
     var form = el('form', 'item-titleform'); form.id = 'item-title-form';
-    var input = el('input', 'kw-select'); input.id = 'item-title-input'; input.type = 'text'; input.value = titleDraft !== null ? titleDraft : t.title; input.maxLength = 200; input.setAttribute('aria-label', T('Task title')); input.setAttribute('autocomplete', 'off');
+    var input = el('input', 'kw-select'); input.id = 'item-title-input'; input.type = 'text'; input.setAttribute('aria-label', T('Task title')); input.setAttribute('autocomplete', 'off');
     var save = UI.button({ variant: 'primary', label: T('Save') }); save.type = 'submit';
-    var cancel = UI.button({ variant: 'ghost', label: T('Cancel'), onClick: function () { titleEdit = null; titleDraft = null; refresh(); } });
-    var note = el('span', 'note', ''); note.setAttribute('role', 'status');
-    input.addEventListener('input', function () { titleDraft = input.value; });
-    form.appendChild(input); form.appendChild(save); form.appendChild(cancel); form.appendChild(note);
+    var give = function () { answers.type(item(), 'text', ''); titleEdit = null; input.blur(); refresh(); };
+    var cancel = UI.button({ variant: 'ghost', label: T('Cancel'), onClick: give });
+    var line = el('span', 'note', ''); line.setAttribute('role', 'status');
+    form.appendChild(input); form.appendChild(save); form.appendChild(cancel); form.appendChild(line);
+    answerField(input, item, 'text', function () { return now().title; });
+    answerButton(cancel, item);
+    answerButton(save, item);
+    var sync = save.kwSync;
+    save.kwSync = function () { sync(); var d = answers.draft(item(), 'text'); var other = d && d.item.base !== now().title; line.textContent = other ? T('The title is now: {title}', { title: now().title }) : ''; };
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var title = input.value.trim();
-      if (title === '' || title.length > 200) { note.textContent = T('The title must be 1 to 200 characters.'); note.className = 'note bad'; return; }
-      save.disabled = true;
-      core.rename(t.id, title).then(function (r) {
-        if (r.ok) { input.blur(); titleEdit = null; titleDraft = null; return refresh(); }
-        note.textContent = T('Refused: {r}', { r: r.reason }); note.className = 'note bad'; save.disabled = false;
-      }, function (err) { note.textContent = err.message; note.className = 'note bad'; save.disabled = false; });
+      if (!core || save.disabled) return;
+      input.kwRead();
+      var it = item(); var title = input.value.trim();
+      answerTap();
+      if (title === '' || title.length > 200) { note(it.title + ': ' + T('The title must be 1 to 200 characters.'), true); return; }
+      if (title === now().title) { give(); return; }
+      var from = base(); titleEdit = null;
+      answers.press(it, 'setTitle', { taskId: it.taskId, actor: AUTHOR, title: title, expect: from }, 'text', true, title);
     });
-    input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.blur(); titleEdit = null; titleDraft = null; refresh(); } });
+    input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !input.disabled) give(); });
     return form;
   }
   var BODY_PARTS = [['description', ''], ['purpose', 'Purpose'], ['successDefinition', 'Definition of success'], ['detail', 'Detail'], ['prompt', ''], ['userWords', 'Original words']];
@@ -534,9 +522,11 @@ ${TODO_VIEW_SCRIPT}
   function localLabels(text) {
     return text.replace(/^(Purpose|Success|Origin|Request): /gm, function (m, k) { return T(k + ':') + ' '; }).replace('not stated by the requester', function (m) { return T(m); });
   }
+  var itemTask = null; // the task of the page as it was read last
   function renderItem(box, d, asks) {
     // an open rename form stays in place (its focus, typed text, pending call and refusal); everything around it is drawn again
-    var kept = d.task && titleEdit === d.task.id ? $('item-head') : null;
+    itemTask = d.task;
+    var kept = d.task && titleOpen(d.task) ? $('item-head') : null;
     if (kept && kept.parentNode === box && kept.querySelector('#item-title-form')) {
       while (kept.previousSibling) box.removeChild(kept.previousSibling);
       while (kept.nextSibling) box.removeChild(kept.nextSibling);
@@ -547,17 +537,17 @@ ${TODO_VIEW_SCRIPT}
     var review = asks.some(isReview);
     if (!kept) {
       var head = el('div', 'item-head'); head.id = 'item-head';
-      if (titleEdit === t.id) head.appendChild(titleForm(t));
+      if (titleOpen(t)) head.appendChild(titleForm(function () { return itemTask && itemTask.id === t.id ? itemTask : t; }));
       else {
         head.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
-        head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; titleDraft = null; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
+        head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
       }
       box.appendChild(head);
     }
     var wakeLine = wakeText(t, true);
     if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), titleEdit === t.id ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), titleOpen(t) ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
     var descs = bodyTexts(t.body, t.title);
     box.appendChild(el('h3', '', T('Description')));
     var shownDesc = el('div', '');
@@ -789,10 +779,9 @@ ${TODO_VIEW_SCRIPT}
     if (r.name === 'item' && shownItem !== r.id) {
       clearMedia();
       shownItem = r.id;
-      titleEdit = null; titleDraft = null; // another task is shown: a rename form left open on the last one ends
+      titleEdit = null; itemTask = null; // another task is shown: an unchanged title form of the last one ends; words are kept with their task (requests.ts)
       $('item').textContent = '';
-      $('comment-text').value = '';
-      $('comment-note').textContent = '';
+      drawAnswers(); // the comment field is for this task now
     }
     var pending = core.load();
     var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod, r.arg).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
@@ -870,7 +859,7 @@ ${TODO_VIEW_SCRIPT}
     if (refreshNow) { clearTimeout(timer); refresh().then(loop, loop); } else if (was >= 5) loop();
   }
   ['pointerdown', 'keydown', 'hashchange'].forEach(function (n) { window.addEventListener(n, function () { wake(false); }); });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) wake(true); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { fromOutside(answers.sync); wake(true); } });
 
   function signIn(token) {
     forgetOnUnauthorized = arguments.length > 1 && arguments[1] === true;
@@ -900,28 +889,26 @@ ${TODO_VIEW_SCRIPT}
     var token = $('token').value.trim();
     if (token === '') return;
     $('token').value = '';
-    if ($('remember').checked) store.set('kim.token', token);
+    if ($('remember').checked) store.set('kim.token', token); else store.del('kim.token');
+    answers.move(); // the kept words go where the token goes
+    $('remember-note').textContent = '';
     signIn(token, true);
   });
+  $('remember').addEventListener('change', function () { $('remember-note').textContent = !$('remember').checked && answers.any() ? T('This browser keeps words that you did not send. After this sign-in they stay in this tab only and are gone when it is closed.') : ''; });
   $('forget').addEventListener('click', function () { signOut(T('Signed out; the token is forgotten on this device.'), true); });
 
-  /** One sentence: a new request (chat) or a comment on the task that is open (item). */
-  function wireSend(formId, textId, sendId, noteId, taskOf) {
-    $(formId).addEventListener('submit', function (e) {
-      e.preventDefault();
-      var box = $(textId);
-      var text = box.value;
-      var n = $(noteId);
-      if (!core || text.trim() === '') return;
-      $(sendId).disabled = true;
-      core.send(text, taskOf()).then(function (r) {
-        if (r.ok) { box.value = ''; n.textContent = r.entry === 'inbox' ? T('Sent') : T('Comment added'); n.className = 'note'; } else { n.textContent = r.reason; n.className = 'note bad'; }
-      }, function (err) { n.textContent = err.message; n.className = 'note bad'; }).then(function () { $(sendId).disabled = false; return refresh(); });
-    });
-    $(textId).addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $(formId).requestSubmit(); });
+  /** The task whose page is open: its number until its title is read. */
+  function commentItem() {
+    var r = route(); if (r.name !== 'item') return null;
+    var t = itemTask && String(itemTask.id) === String(r.id) ? itemTask : null;
+    return entryItem('comment', r.id, T('Comment on {task}', { task: ref(r.id) + (t ? ' ' + t.title : '') }));
   }
-  wireSend('send-form', 'text', 'send', 'note', function () { return null; });
-  wireSend('comment-form', 'comment-text', 'comment-send', 'comment-note', function () { var r = route(); return r.name === 'item' ? r.id : null; });
+  wireEntry('send-form', 'text', 'send', 'note', function () { return entryItem('request', null, T('New request')); }, function (it, text) {
+    var bad = tooLong(text, MAX_ENTRY_CHARS); return bad ? { bad: bad } : { op: 'addInbox', body: { by: AUTHOR, text: text, channel: CHANNEL } };
+  });
+  wireEntry('comment-form', 'comment-text', 'comment-send', 'comment-note', commentItem, function (it, text) {
+    var bad = tooLong(text, MAX_ENTRY_CHARS); return bad ? { bad: bad } : { op: 'addThread', body: { taskId: it.taskId, by: AUTHOR, kind: 'comment', text: text, runId: null, ref: null } };
+  });
 
   var saved = store.get('kim.token');
   if (saved) signIn(saved, false);
@@ -937,6 +924,7 @@ const BODY = `
     <form id="login-form" autocomplete="off">
       <input id="token" type="password" placeholder="Access token" aria-label="Access token" autocomplete="off">
       <label class="row"><input id="remember" type="checkbox" checked> <span>Remember on this device</span></label>
+      <p id="remember-note" class="note bad" role="status"></p>
       <button class="primary" type="submit">Connect</button>
     </form>
     <p id="login-note" class="note bad" role="alert"></p>
@@ -960,7 +948,7 @@ const BODY = `
       <div id="item-media"></div>
       <form id="comment-form">
         <h3>Comment on this task</h3>
-        <textarea id="comment-text" aria-label="Comment" placeholder="Say something about this task" maxlength="4000"></textarea>
+        <textarea id="comment-text" aria-label="Comment" placeholder="Say something about this task"></textarea>
         <div class="row"><button id="comment-send" class="primary" type="submit">Add comment</button></div>
         <p id="comment-note" class="note" role="status"></p>
       </form>
@@ -971,7 +959,7 @@ const BODY = `
       <h2>Chat</h2>
       <ul id="log"></ul>
       <form id="send-form">
-        <textarea id="text" aria-label="New request" placeholder="What do you want done?" maxlength="4000"></textarea>
+        <textarea id="text" aria-label="New request" placeholder="What do you want done?"></textarea>
         <div class="row"><button id="send" class="primary" type="submit">Send</button></div>
         <p id="note" class="note" role="status"></p>
       </form>
