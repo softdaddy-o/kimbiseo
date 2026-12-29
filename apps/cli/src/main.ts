@@ -1302,7 +1302,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--json', 'print one JSON document')
     .description('decide an open decision with an option or in your own words (the owner only); the same path as kim todo answer decision:<id> and the web button')
     .action(async (id: string, option: string | undefined, o: { acceptRecommended?: boolean; text?: string; note?: string; json?: boolean }) => {
-      if ([option !== undefined, o.acceptRecommended === true, o.text !== undefined].filter(Boolean).length !== 1) {
+      if ([option !== undefined, o.acceptRecommended === true, o.text !== undefined].filter(Boolean).length !== 1 || (o.text !== undefined && o.note !== undefined)) {
         io.err(decisionRefusedText('answer-shape'));
         process.exitCode = 2;
         return;
@@ -1310,8 +1310,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await b.ledger.decideDecision({ commandId: newCommandId('dcd'), id, by: 'user', ...(option !== undefined ? { choice: option.toUpperCase() } : o.text !== undefined ? { answer: o.text } : { acceptRecommended: true }), ...(o.note !== undefined ? { note: o.note } : {}) } as never);
-          emit(io, o.json, r, () => (r.ok ? io.out(`decided ${id}`) : io.err(decisionRefusedText(r.reason))));
+          // The one answer path (`answerTodo`), which also says what stands on a closed decision. An empty argument goes as a blank, so that the ledger judges the caller first, then the answer.
+          const given = (s: string): string => (s === '' ? ' ' : s);
+          const answer = option !== undefined ? { choice: given(option.toUpperCase()) } : o.text !== undefined ? { text: given(o.text) } : { acceptRecommended: true };
+          const r = await b.ledger.answerTodo({ commandId: newCommandId('dcd'), itemId: `decision:${id}`, actor: 'user', ...answer, ...(o.note !== undefined ? { text: given(o.note) } : {}) });
+          emit(io, o.json, r, () => (r.ok ? io.out(`decided ${id}`) : io.err(`${decisionRefusedText(r.reason)}${standsLine(r.stands)}`)));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },

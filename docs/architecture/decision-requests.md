@@ -6,7 +6,7 @@ Status: design, no code. Written against main `4aeed2e`.
 
 - Goal: when a session needs the owner to choose between options, it files one decision request: the context, the question, 2 to 6 options each with pros and cons, and its recommendation. The owner opens one link, reads, and chooses with one click or one command. The session does not ask in conversation and gives the owner only the link.
 - Change: one new artifact kind, `decision`, owned by the task the decision is about (the pattern of `request`, write-requests.md). Its `meta` is a closed schema (`DecisionMeta`); its state moves only through four rows (D1 to D4). An open decision is shown as an action item of the existing kind `decide` by `todoOf`.
-- Surfaces: `kim decision file|show|list|decide|withdraw`; `kim todo answer decision:<id> <option>` and the web click call the same ledger operation, `decideDecision`. The web only shows the request and calls that path.
+- Surfaces: `kim decision file|show|list|decide|withdraw`; `kim decision decide`, `kim todo answer decision:<id> <option>` and the web click call the same ledger operation, `answerTodo`. The web only shows the request and calls that path.
 - Impact: ledger schema (one enum value, one artifact meta schema), four ledger commands and one read, one derived item source in `todoOf`, the CLI group, one web page. No change to the task state machine, the `asks` table or the waits.
 - Risk: a decision is data, not a state transition, so choosing an option does nothing to the task by itself (it writes the choice and one thread line). The follow-up is the session's job; section 7 lists the open points the owner may change.
 
@@ -108,7 +108,7 @@ CLI (`apps/cli/src/main.ts`, view code in `decision-view.ts`):
 - `kim decision list [--state open|decided|withdrawn|all] [--task <id>]`.
 - `kim decision decide <id> <option> [--note <text>]`, `--accept-recommended`, or `--text <text>` (`--text-file <path>`) for an answer in own words. `show` prints those words whole, `list` prints `decided (own words)` and their start.
 - `kim decision withdraw <id>`.
-- `kim todo answer decision:<id> <option>`, or `--text <text>` alone, is the same write as `decide` (`writeDecision`, used by `answerTodo` and `decideDecision`). On a closed decision `answerTodo` also says what stands ([action-items.md](action-items.md) 3.2).
+- `kim todo answer decision:<id> <option>`, or `--text <text>` alone, is the same call as `decide` (`answerTodo`). On a closed decision both say what stands ([action-items.md](action-items.md) 3.2). The ledger command `decideDecision` has no caller in the clients any more; it stays until the next major version of the contract. It writes through the same `writeDecision`.
 
 Web: the existing `#/todo` lists the item; its row links to `#/decision/<id>`, which shows the same fields as `kim decision show` and one button per option (the recommended one marked). Under the options is one text field: sent with its own button it is the answer; when an option is pressed instead, the words go with it as the note. The field keeps its draft over a refresh and a refusal. It is separate from the reason of a dismissal (D3). The buttons call the same answer path as `kim todo answer`; the page has no rule of its own. The link a session gives the owner is the full address of that page.
 

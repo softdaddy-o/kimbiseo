@@ -166,7 +166,7 @@ Failure rows (fail open, as the account rule asks): an observation that cannot r
 - `stands` is `{ status, answer, by }`: the stored answer and who gave it, or `cancelled`. It is there to be shown. Whether a request was stored, only `ok` says.
 - Nothing is written in these cases.
 - A decision (`decision:<id>`) is judged for its caller first: a caller who is not the owner gets `not-owner`, whatever its state is.
-- Every client shows `not-open` with what stands: the pages (`web/requests.ts`), `kim todo answer` and `kim todo ack`. The words that were typed on a page stay.
+- Every client shows `not-open` with what stands: the pages (`web/requests.ts`), `kim todo answer`, `kim todo ack` and `kim decision decide`. The words that were typed on a page stay.
 - Tests: `packages/core/ledger/test/answer-once.test.ts` (it forces the order of the two requests), `answer-once-db.test.ts` (the same on the database), `resend.test.ts`.
 
 ## 4. Moving the existing expressions onto the model
