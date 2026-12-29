@@ -31,14 +31,14 @@ export const ReportDocument = z.object({ schema: z.string(), at: z.string(), par
 export type ReportDocument = z.infer<typeof ReportDocument>;
 
 /** A fixed sentence of a card as its key (`OwnerCardSay`). */
-const Say = z.object({ key: z.string(), vals: z.record(z.string(), z.string()).optional(), before: z.string().optional() });
+const Say = z.object({ key: z.string(), vals: z.record(z.string(), z.union([z.string(), z.object({ at: z.string() }), z.object({ is: z.string() })])).optional() });
 /** The owner cards of the open items of the owner (docs/architecture/owner-card.md 6b): one card per item id, derived on read by the code of the CLI (`readOwnerCards`), so the web draws the rows that `kim todo show` prints and nothing else. */
 export const OwnerCardsDocument = z.object({
   cards: z.record(
     z.string(),
     z.object({
       kind: z.enum(['decide', 'review', 'submit', 'act', 'spec']),
-      rows: z.array(z.object({ key: z.string(), label: z.string(), text: z.string().optional(), fixed: z.literal(true).optional(), list: z.array(z.string()).optional(), parts: z.array(z.object({ head: z.string(), say: Say.optional(), notes: z.array(z.object({ word: z.string(), text: z.string(), say: Say.optional() })) })).optional() })),
+      rows: z.array(z.object({ key: z.string(), label: z.string(), labelWords: Say.optional(), text: z.string().optional(), fixed: z.literal(true).optional(), words: z.union([Say, z.array(Say)]).optional(), list: z.array(z.string()).optional(), parts: z.array(z.object({ head: z.string(), link: z.string().optional(), words: Say.optional(), notes: z.array(z.object({ word: z.string(), text: z.string(), words: Say.optional(), link: z.string().optional() })) })).optional() })),
       answerWith: z.array(z.string()),
       missing: z.array(z.string()),
     }),

@@ -1,6 +1,7 @@
 // The one wording of "what a task is doing" (held-and-waiting.md 5). The board, the CLI and the reports print it and keep no wording of
-// their own. `key` is the English text with `{name}` slots, the key a locale translates like every other board text; `vals` fill the slots
-// (a string, or `{ at: iso }` for a time the reader formats); `text` is the English text filled in. Pure: no clock, no store.
+// their own. `words.key` is the English text with `{name}` slots, the key a locale translates like every other board text; `words.vals` fill the slots
+// (`LabelVal`); `text` is the English text filled in. Every key is written out here, never put together: the test of the page's texts reads
+// them from this file. Pure: no clock, no store.
 import { formatTaskId } from './task-id.js';
 
 type Rec = Record<string, unknown>;
@@ -28,12 +29,16 @@ export interface StateLabelInput {
   reasonMax?: number;
 }
 
-export type LabelVal = string | { at: string };
+/** What fills a slot: text as it is, a time the reader formats, an actor the reader names, or another sentence with its own key. */
+export type LabelVal = string | { at: string } | { who: string } | { say: LabelPart };
+export interface LabelPart {
+  key: string;
+  vals: Record<string, LabelVal>;
+}
 
 export interface StateLabel {
   state: string;
-  key: string;
-  vals: Record<string, LabelVal>;
+  words: LabelPart;
   text: string;
 }
 
@@ -55,10 +60,16 @@ function cut(text: string, max: number | undefined): string {
   return `${text.slice(0, Math.max(0, max - 1))}…`;
 }
 
-type Part = { key: string; vals: Record<string, LabelVal> };
+const NO_VALS: Record<string, LabelVal> = {};
+
+/** The English words for who decides on a held task. */
+function whoText(actor: string): string {
+  if (actor.startsWith('person:')) return actor.slice('person:'.length);
+  return actor.startsWith('session:') ? `session ${actor.slice('session:'.length).slice(0, 8)}` : 'owner';
+}
 
 /** What one wait (or one part of a `composite`) waits for, without the leading "waiting — ". */
-function waitPart(w: LabelWait, blockedBy: readonly string[], fill: (p: Part) => string): Part {
+function waitPart(w: LabelWait, blockedBy: readonly string[]): LabelPart {
   const on = (w.on !== null && typeof w.on === 'object' ? w.on : {}) as Rec;
   switch (w.kind) {
     case 'time':
@@ -71,7 +82,7 @@ function waitPart(w: LabelWait, blockedBy: readonly string[], fill: (p: Part) =>
       return on.mode === 'any' ? { key: 'until {tasks} or {last} is done', vals } : { key: 'until {tasks} and {last} are done', vals };
     }
     case 'lease': {
-      const name = w.label && w.label.trim() ? w.label.trim() : Array.isArray(on.leaseIds) ? (on.leaseIds as unknown[]).map(String).join(', ') : 'a resource';
+      const name: LabelVal = w.label && w.label.trim() ? w.label.trim() : Array.isArray(on.leaseIds) ? (on.leaseIds as unknown[]).map(String).join(', ') : { say: { key: 'a resource', vals: NO_VALS } };
       return { key: 'until {resource} is free', vals: { resource: name } };
     }
     case 'vcs': {
@@ -80,23 +91,22 @@ function waitPart(w: LabelWait, blockedBy: readonly string[], fill: (p: Part) =>
       const first = (Array.isArray(on.conflicts) && on.conflicts.length > 0 && on.conflicts[0] !== null && typeof on.conflicts[0] === 'object' ? on.conflicts[0] : {}) as Rec;
       const resource = (first.resource !== null && typeof first.resource === 'object' ? first.resource : {}) as Rec;
       const holderUnit = ((first.holder as Rec | undefined)?.unit ?? {}) as Rec;
-      const path = resource.type === 'path' && typeof resource.id === 'string' ? resource.id : typeof holderUnit.ref === 'string' ? holderUnit.ref : typeof resource.id === 'string' ? resource.id : w.label || 'a workspace unit';
+      const path: LabelVal = resource.type === 'path' && typeof resource.id === 'string' ? resource.id : typeof holderUnit.ref === 'string' ? holderUnit.ref : typeof resource.id === 'string' ? resource.id : w.label || { say: { key: 'a workspace unit', vals: NO_VALS } };
       const holder = typeof first.holderTask === 'string' ? first.holderTask : undefined;
       return holder !== undefined ? { key: 'until {path} is released ({task})', vals: { path, task: formatTaskId(holder) } } : { key: 'until {path} is released', vals: { path } };
     }
     case 'judgment':
       return { key: 'for a judgment', vals: {} };
     case 'external':
-      return { key: 'for a signal from {source}', vals: { source: typeof on.source === 'string' ? on.source : 'external' } };
+      return { key: 'for a signal from {source}', vals: { source: typeof on.source === 'string' ? on.source : { say: { key: 'external', vals: NO_VALS } } } };
     case 'file': {
       const path = typeof on.path === 'string' ? on.path : '';
       return { key: 'for file {name}', vals: { name: path.split(/[\\/]/).pop() || path } };
     }
     case 'composite': {
-      // The parts are joined in English text: a locale translates the joined form only as one value.
-      const parts = Array.isArray(on.parts) ? (on.parts as LabelWait[]) : [];
-      const what = parts.map((p) => fill(waitPart(p, blockedBy, fill))).join(on.mode === 'any' ? ' or ' : ' and ');
-      return { key: '{what}', vals: { what } };
+      const parts = (Array.isArray(on.parts) ? (on.parts as LabelWait[]) : []).map((p) => waitPart(p, blockedBy));
+      if (parts.length === 0) return { key: 'for several things', vals: NO_VALS };
+      return parts.reduce((a, b) => (on.mode === 'any' ? { key: '{a} or {b}', vals: { a: { say: a }, b: { say: b } } } : { key: '{a} and {b}', vals: { a: { say: a }, b: { say: b } } }));
     }
     default:
       return { key: '{what}', vals: { what: w.label || w.kind } };
@@ -107,23 +117,15 @@ function waitPart(w: LabelWait, blockedBy: readonly string[], fill: (p: Part) =>
 export function stateLabel(input: StateLabelInput): StateLabel {
   const { task, openWait, hold } = input;
   const time = input.time ?? localTime(Date.now());
-  const fill = (p: Part): string => p.key.replace(/\{(\w+)\}/g, (all, name: string) => {
-    const v = p.vals[name];
-    return v === undefined ? all : typeof v === 'string' ? v : time(v.at);
-  });
-  const done = (state: string, p: Part): StateLabel => ({ state, key: p.key, vals: p.vals, text: fill(p) });
+  const show = (v: LabelVal): string => (typeof v === 'string' ? v : 'at' in v ? time(v.at) : 'who' in v ? whoText(v.who) : fill(v.say));
+  const fill = (p: LabelPart): string => p.key.replace(/\{(\w+)\}/g, (all, name: string) => (p.vals[name] === undefined ? all : show(p.vals[name]!)));
+  const done = (state: string, p: LabelPart): StateLabel => ({ state, words: p, text: fill(p) });
   if (task.state === 'held') {
     const h = hold ?? { decider: 'owner', reason: '' };
     const reason = h.reason.trim();
-    const tail = reason ? '{reason}' : '(no reason)';
-    const vals: Record<string, LabelVal> = reason ? { reason: cut(reason, input.reasonMax) } : {};
-    if (h.decider.startsWith('person:')) return done('held', { key: `held — decider: {name} — ${tail}`, vals: { ...vals, name: h.decider.slice('person:'.length) } });
-    if (h.decider.startsWith('session:')) return done('held', { key: `held — decider: session {id} — ${tail}`, vals: { ...vals, id: h.decider.slice('session:'.length).slice(0, 8) } });
-    return done('held', { key: `held — decider: owner — ${tail}`, vals });
+    const who = /^(person|session):/.test(h.decider) ? h.decider : 'owner';
+    return done('held', { key: 'held — decider: {who} — {reason}', vals: { who: { who }, reason: reason ? cut(reason, input.reasonMax) : { say: { key: '(no reason)', vals: NO_VALS } } } });
   }
-  if (task.state === 'waiting' && openWait) {
-    const p = waitPart(openWait, task.blockedBy, fill);
-    return done('waiting', { key: `waiting — ${p.key}`, vals: p.vals });
-  }
+  if (task.state === 'waiting' && openWait) return done('waiting', { key: 'waiting — {what}', vals: { what: { say: waitPart(openWait, task.blockedBy) } } });
   return done(task.state, { key: task.state, vals: {} });
 }

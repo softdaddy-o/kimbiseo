@@ -10,7 +10,6 @@ export const TODO_VIEW_SCRIPT = `
   var todoData = null; // { items, arg } as the last refresh gave them
   var todoDisarm = null; // { at, id } of the one pending timer, or null
   var todoDraw = '';
-  function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = iso; return s; }
 
   /** The page is on screen only on its own route. */
   function todoOnPage() { var r = route(); return r.name === 'page' && r.key === 'todo'; }
@@ -87,13 +86,13 @@ export const TODO_VIEW_SCRIPT = `
   function todoDue(item) {
     if (!item.dueAt) return null;
     var late = Date.parse(item.dueAt) <= Date.now();
-    return el('p', late ? 'bad' : 'meta', (late ? T('Overdue since') : T('Due')) + ' ' + when(item.dueAt) + (item.onDue ? ' (' + item.onDue + (item.defaultOption ? ': ' + item.defaultOption : '') + ')' : ''));
+    return el('p', late ? 'bad' : 'meta', (late ? T('Overdue since') : T('Due')) + ' ' + when(item.dueAt) + (item.onDue ? ' (' + W.word('due', item.onDue) + (item.defaultOption ? ': ' + (TD.itemOf(item).labels[item.defaultOption] || item.defaultOption) : '') + ')' : ''));
   }
   function originText(o) {
     if (o.source === 'ask') return o.question;
-    if (o.source === 'task') return T('Waiting for work ({state})', { state: o.state });
+    if (o.source === 'task') return T('Waiting for work ({state})', { state: W.word('task', o.state) });
     if (o.source === 'decision') return o.question;
-    if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: o.op, target: o.target, by: o.by });
+    if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: W.word('op', o.op), target: o.target, by: W.person(o.by) });
     return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
   }
   /**
@@ -103,17 +102,18 @@ export const TODO_VIEW_SCRIPT = `
   /** A fixed sentence is shown in the language of the page; what the asker wrote is shown as written. */
   function cardSay(text, say) {
     if (!say) return text;
+    if (Array.isArray(say)) return say.map(function (x) { return cardSay('', x); }).join(', ');
     var vals = {};
-    Object.keys(say.vals || {}).forEach(function (k) { vals[k] = T(say.vals[k]); });
-    return (say.before || '') + T(say.key, vals);
+    Object.keys(say.vals || {}).forEach(function (k) { var v = say.vals[k]; vals[k] = typeof v === 'string' ? T(v) : v.at ? W.full(v.at) : v.is; });
+    return T(say.key, vals);
   }
   /** One entry of a list: its name, then each part on a line of its own; a page to read is a link with its name. */
   function cardLine(p) {
-    var li = el('li', '', p.link ? '' : cardSay(p.head, p.say));
+    var li = el('li', '', p.link ? '' : cardSay(p.head, p.words));
     if (p.link) { var open = el('a', '', p.head); open.href = p.link; li.appendChild(open); }
     p.notes.forEach(function (n) {
       var row = el('div', 'kw-card-note', T(n.word) + (n.text === '' ? '' : ': '));
-      if (n.link) { var a = el('a', '', n.text); a.href = n.link; row.appendChild(a); } else if (n.text !== '') row.appendChild(document.createTextNode(cardSay(n.text, n.say)));
+      if (n.link) { var a = el('a', '', n.text); a.href = n.link; row.appendChild(a); } else if (n.text !== '') row.appendChild(document.createTextNode(cardSay(n.text, n.words)));
       li.appendChild(row);
     });
     return li;
@@ -122,9 +122,9 @@ export const TODO_VIEW_SCRIPT = `
     var box = el('div', 'kw-card');
     card.rows.forEach(function (r) {
       var row = el('div', 'kw-card-row' + (r.key === 'missing' ? ' bad' : ''));
-      row.appendChild(el('strong', 'kw-card-label', T(r.label)));
+      row.appendChild(el('strong', 'kw-card-label', r.labelWords ? cardSay('', r.labelWords) : T(r.label)));
       if (r.list) { var ul = el('ul', 'kw-card-list'); (r.parts ? r.parts.map(cardLine) : r.list.map(function (l) { return el('li', '', l); })).forEach(function (l) { ul.appendChild(l); }); row.appendChild(ul); }
-      else row.appendChild(el('span', 'kw-card-text', ' ' + (r.fixed ? T(r.text) : r.text || '')));
+      else row.appendChild(el('span', 'kw-card-text', ' ' + (r.fixed ? T(r.text) : cardSay(r.text || '', r.words))));
       box.appendChild(row);
     });
     if (card.commands.length > 0) box.appendChild(UI.cliLine(T('Answer with:'), card.commands.map(function (l) { return l.indexOf(TD.OWN_WORDS + '  ') === 0 ? T(TD.OWN_WORDS) + l.slice(TD.OWN_WORDS.length) : l; })));
@@ -158,7 +158,7 @@ export const TODO_VIEW_SCRIPT = `
     var v = TD.decisionView(row);
     if (!v) { box.appendChild(el('p', 'meta', T('This decision is not there or cannot be read:') + ' ' + id)); return; }
     box.appendChild(el('h3', '', v.question));
-    box.appendChild(el('p', 'meta', T(v.state) + ' - ' + v.by + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
+    box.appendChild(el('p', 'meta', W.word('decision', v.state) + ' - ' + W.person(v.by) + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
     var dc = item && v.state === 'open' ? todoCard(item) : null;
     if (dc) {
       box.appendChild(drawCard(dc));
@@ -176,7 +176,7 @@ export const TODO_VIEW_SCRIPT = `
     });
     box.appendChild(ul);
     if (v.recommendWhy) box.appendChild(el('p', 'meta', T('Why recommended') + ': ' + v.recommendWhy));
-    if (v.result && v.result.chosen) box.appendChild(el('p', '', T('Decided') + ': ' + v.result.chosen + ' - ' + v.result.by + ' ' + when(v.result.at) + (v.result.note ? ': ' + v.result.note : '')));
+    if (v.result && v.result.chosen) box.appendChild(el('p', '', T('Decided') + ': ' + v.result.chosen + ' - ' + W.person(v.result.by) + ' ' + when(v.result.at) + (v.result.note ? ': ' + v.result.note : '')));
     if (v.result && v.result.answer) { box.appendChild(el('p', '', T('Decided') + ': ' + T('Your own answer') + ' - ' + when(v.result.at))); box.appendChild(el('p', 'kw-own-answer', v.result.answer)); }
     if (v.result && !v.result.chosen && !v.result.answer) box.appendChild(el('p', 'meta', (v.result.dismissed ? T('Dismissed') : T('Withdrawn')) + ' ' + when(v.result.at) + (v.result.reason ? ': ' + v.result.reason : '')));
     if (v.taskId) { var t = el('a', '', ref(v.taskId)); t.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t]])); }
@@ -199,12 +199,12 @@ export const TODO_VIEW_SCRIPT = `
     var o = item.origin;
     var oc = todoCard(item);
     if (oc) box.appendChild(drawCard(oc)); else box.appendChild(el('p', '', originText(o)));
-    var pairs = [[T('Kind'), item.kind], [T('Since'), when(item.since)], [T('For'), item.actors.join(', ')]];
+    var pairs = [[T('Kind'), W.word('act', item.kind)], [T('Since'), when(item.since)], [T('For'), W.people(item.actors)]];
     if (item.reversible === false) pairs.push([T('Answer'), T('cannot be taken back: tap twice')]);
     if (item.taskId) { var t = el('a', '', ref(item.taskId)); t.href = '#/item/' + encodeURIComponent(item.taskId); pairs.push([T('Task'), t]); }
     item.targets.forEach(function (x) {
       if (x.type === 'task' && x.ref === item.taskId) return; // the task is already listed above
-      pairs.push([x.type, x.label || x.ref]); });
+      pairs.push([W.word('target', x.type), x.label || x.ref]); });
     box.appendChild(UI.kv(pairs));
     var d = todoDue(item); if (d) box.appendChild(d);
     box.appendChild(todoButtons(item));
@@ -242,7 +242,7 @@ export const TODO_VIEW_SCRIPT = `
     var page = el('div', 'kw-todo');
     var head = el('div', 'kw-pagehead');
     head.appendChild(el('h2', '', T('To do')));
-    var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated'; head.appendChild(upd);
+    var upd = el('span', 'meta', T('Updated {t}', { t: W.now() })); upd.id = 'page-updated'; head.appendChild(upd);
     page.appendChild(head);
     page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null, actor: todoData.actor })));
     if (!todoData.arg) page.appendChild(todoPicker());

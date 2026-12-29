@@ -231,18 +231,26 @@ export const recommendOf = (ask: { recommend: string | null; brief?: AskBrief | 
   return r === undefined || r === GIVE_VALUES ? ask.recommend : r;
 };
 
-/** Why a question is not put to the owner, for a coordinator. */
-export function heldBackText(s: BriefStanding): string {
+/** What a sentence of a reading can lack (`briefFlaws`), for a page. */
+export const BRIEF_FLAWS: Record<string, string> = {
+  unread: 'nobody has read for it yet', answered: 'it was already answered', 'not-for-owner': 'there is nothing for the owner to decide', unrecorded: 'the words of the owner are not recorded', shown: 'the owner has already seen it', recommend: 'it recommends no option',
+  'machine-word': 'it uses internal words', limits: 'what an option leaves out stands in the wrong place', checks: 'it does not say what the result must show', 'all-met': 'it says that all is met without a page for every point',
+};
+/** Why a question is not put to the owner, for a coordinator: the text, and the same as a key with slots for a page (the `OwnerCardSay` of a card). */
+export function heldBackSentence(s: BriefStanding): { text: string; words: { key: string; vals: Record<string, string | { is: string }> } } {
+  const line = (key: string, vals: Record<string, string> = {}) => ({ text: key.replace(/\{(\w+)\}/g, (_m, n: string) => vals[n] ?? ''), words: { key, vals: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { is: v }])) } });
   const b = s.brief;
-  if (b?.state === 'answered') return `the owner has already answered: #${b.answer.taskId} entry ${b.answer.seq}: "${b.answer.quote}"`;
-  if (b?.state === 'not-for-owner') return `nothing for the owner to decide: ${b.reason}`;
-  if (b?.state === 'unrecorded') return `#${b.entry.taskId} entry ${b.entry.seq} reports words of the owner that may settle it: record them with kim chat --task ${b.entry.taskId} --owner-words "<words>"`;
-  if (s.gaps.includes('owner-commented')) return 'the owner commented since; it is read for again and comes back within two hours';
-  if (s.gaps.includes('options')) return 'there is nothing to choose from (no options, or an item without a proposed value): find the value, or file a decision with options';
-  if (s.gaps.includes('command-check')) return 'the plan holds a command a model wrote: check the command first; answer it, or file a sentence for the owner with kim todo brief';
-  if (b === null) return 'nobody has read for an earlier answer yet';
-  return `its sentence has a flaw (${s.gaps.join(', ')})`;
+  if (b?.state === 'answered') return line('the owner has already answered: #{task} entry {n}: "{quote}"', { task: b.answer.taskId, n: String(b.answer.seq), quote: b.answer.quote });
+  if (b?.state === 'not-for-owner') return line('nothing for the owner to decide: {why}', { why: b.reason });
+  if (b?.state === 'unrecorded') return line('#{task} entry {n} reports words of the owner that may settle it: record them with {command}', { task: b.entry.taskId, n: String(b.entry.seq), command: `kim chat --task ${b.entry.taskId} --owner-words "<words>"` });
+  if (s.gaps.includes('owner-commented')) return line('the owner commented since; it is read for again and comes back within two hours');
+  if (s.gaps.includes('options')) return line('there is nothing to choose from (no options, or an item without a proposed value): find the value, or file a decision with options');
+  if (s.gaps.includes('command-check')) return line('the plan holds a command a model wrote: check the command first; answer it, or file a sentence for the owner with {command}', { command: 'kim todo brief' });
+  if (b === null) return line('nobody has read for an earlier answer yet');
+  const gap = s.gaps[0];
+  return { text: `its sentence has a flaw (${s.gaps.join(', ')})`, words: { key: 'its sentence has a flaw: {flaw}', vals: { flaw: gap !== undefined && BRIEF_FLAWS[gap] ? BRIEF_FLAWS[gap] : { is: gap ?? '' } } } };
 }
+export const heldBackText = (s: BriefStanding): string => heldBackSentence(s).text;
 
 /** What a list shows about the brief of a question. */
 export const BriefStanding = z.object({

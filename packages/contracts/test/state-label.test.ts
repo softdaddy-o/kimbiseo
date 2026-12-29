@@ -9,7 +9,7 @@ const label = (openWait: { kind: string; on: unknown; label?: string }, blockedB
 
 describe('stateLabel', () => {
   it('words each wait kind', () => {
-    expect(label({ kind: 'time', on: { at: '2026-12-12T18:00:00Z' } })).toMatchObject({ key: 'waiting \u2014 until {time}', vals: { time: { at: '2026-12-12T18:00:00Z' } }, text: 'waiting \u2014 until T(2026-12-12T18:00:00Z)' });
+    expect(label({ kind: 'time', on: { at: '2026-12-12T18:00:00Z' } })).toMatchObject({ words: { key: 'waiting \u2014 {what}', vals: { what: { say: { key: 'until {time}', vals: { time: { at: '2026-12-12T18:00:00Z' } } } } } }, text: 'waiting \u2014 until T(2026-12-12T18:00:00Z)' });
     expect(label({ kind: 'task', on: { mode: 'all' } }, ['1966']).text).toBe('waiting \u2014 until #1966 is done');
     expect(label({ kind: 'task', on: { mode: 'all' } }, ['1966', '1851']).text).toBe('waiting \u2014 until #1966 and #1851 are done');
     expect(label({ kind: 'task', on: { mode: 'any' } }, ['1966', '1851']).text).toBe('waiting \u2014 until #1966 or #1851 is done');
@@ -23,12 +23,13 @@ describe('stateLabel', () => {
     expect(label({ kind: 'external', on: { source: 'jira', key: 'k' } }).text).toBe('waiting \u2014 for a signal from jira');
     expect(label({ kind: 'file', on: { path: '/tmp/out/report.json', after: '2026-12-12T00:00:00Z' } }).text).toBe('waiting \u2014 for file report.json');
     const composite = { kind: 'composite', on: { mode: 'any', parts: [{ kind: 'time', on: { at: 'x' } }, { kind: 'task', on: { mode: 'all' } }] } };
+    expect(label({ kind: 'composite', on: { mode: 'all', parts: [{ kind: 'judgment', on: {} }, { kind: 'external', on: {} }, { kind: 'lease', on: {} }] } }).text).toBe('waiting \u2014 for a judgment and for a signal from external and until a resource is free');
     expect(label(composite, ['5']).text).toBe('waiting \u2014 until T(x) or until #5 is done');
   });
 
   it('words a hold by its decider; an old hold without one is the owner\'s; a long reason is cut', () => {
     const held = (hold: { decider: string; reason: string } | null, reasonMax?: number) => stateLabel({ task: { state: 'held', blockedBy: [] }, openWait: null, hold, time, ...(reasonMax ? { reasonMax } : {}) });
-    expect(held({ decider: 'owner', reason: 'not now' })).toMatchObject({ key: 'held \u2014 decider: owner \u2014 {reason}', text: 'held \u2014 decider: owner \u2014 not now' });
+    expect(held({ decider: 'owner', reason: 'not now' })).toMatchObject({ words: { key: 'held \u2014 decider: {who} \u2014 {reason}', vals: { who: { who: 'owner' }, reason: 'not now' } }, text: 'held \u2014 decider: owner \u2014 not now' });
     expect(held({ decider: 'person:mina', reason: 'r' }).text).toBe('held \u2014 decider: mina \u2014 r');
     expect(held({ decider: 'session:0b1c2d3e-4f5a', reason: 'r' }).text).toBe('held \u2014 decider: session 0b1c2d3e \u2014 r');
     expect(held(null).text).toBe('held \u2014 decider: owner \u2014 (no reason)');

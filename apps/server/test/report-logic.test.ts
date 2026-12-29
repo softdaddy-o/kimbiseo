@@ -61,10 +61,10 @@ describe('the report page: the CLI sections of kim report progress', () => {
     expect(JSON.stringify(by.next)).not.toMatch(/in line/);
   });
 
-  it('prints a run as the CLI does: the worker (a session by its id, cut to 24), the machine, since when, OVERDUE', () => {
+  it('prints a run as the CLI does: the worker (as stored: the page names them), the machine, since when, OVERDUE', () => {
     const rows = bySection(plain(R.model(doc2()))).now.parts[0].list.rows;
     expect(rows.map((r: any) => [r.id, r.who, r.lines.map((l: any) => l.en), r.side])).toEqual([
-      ['1965', { kind: 'session', name: 'session:bb0c429e-4a56...' }, ['OVERDUE'], { at: '2026-12-12T10:59:27.719Z' }],
+      ['1965', { kind: 'session', name: 'session:bb0c429e-4a56-4d7e-8249-c331e3c3e8fb' }, ['OVERDUE'], { at: '2026-12-12T10:59:27.719Z' }],
       ['12', { kind: 'kim', name: 'KimBiseo' }, ['on {m}'], { at: '2026-12-12T10:00:00.000Z' }],
     ]);
     const empty = bySection(plain(R.model(doc2({ now: { runs: L([]), empty: 'no-live-run' } })))).now;
@@ -80,7 +80,7 @@ describe('the report page: the CLI sections of kim report progress', () => {
       ['priority {p}', 'not before {t}'],
       ['priority {p}', 'for an external worker: no KimBiseo run starts', 'asked: {who}'],
     ]);
-    expect(rows[4].lines[2].vals.who).toBe('person:owner, llm:codex');
+    expect(rows[4].lines[2].vals.who).toEqual({ who: ['person:owner', 'llm:codex'] });
     expect(rows[1].lines[1].vals.why).toEqual({ en: 'The machine is at its limit of live runs.', vals: {} });
     expect(rows[2].lines[1].vals.why).toBe('a detail');
   });
@@ -88,7 +88,7 @@ describe('the report page: the CLI sections of kim report progress', () => {
   it('prints wakes and waits with the CLI texts', () => {
     const nx = bySection(plain(R.model(doc2()))).next;
     expect(nx.parts[1].list.rows[0].lines.map((l: any) => l.en)).toEqual(['The held task resumes.', 'every {s} s', 'No KimBiseo run starts: the task is for an external worker.']);
-    expect(nx.parts[2].list.rows[0].lines).toEqual([{ en: '{kind} wait: {label}', vals: { kind: 'build', label: 'a build' } }, { en: 'The owner is asked at {t}.', vals: { t: { at: '2026-12-12T13:00:00.000Z' } } }]);
+    expect(nx.parts[2].list.rows[0].lines).toEqual([{ en: '{kind} wait: {label}', vals: { kind: { word: 'wait', of: 'build' }, label: 'a build' } }, { en: 'The owner is asked at {t}.', vals: { t: { at: '2026-12-12T13:00:00.000Z' } } }]);
   });
 
   it('prints a change list as change, description, task and its link (none when the document has none), and an ask without its state or options', () => {
@@ -149,7 +149,7 @@ describe('Projects and All projects', () => {
     expect(pm.total).toBe(6);
     expect(pm.rows[0]).toMatchObject({ id: 'P-1', milestones: { done: 1, total: 3 }, now: { en: '{id} {title} ({status})' }, next: { en: 'none' } });
     expect(parts(pm.rows[0])).toEqual([['running', 'Running', 1], ['candidates', 'Candidates', 4], ['blocked', 'Blocked', 1], ['recent', 'Recent', null]]);
-    expect(pm.rows[0].parts[2].list.rows[0].lines[1]).toEqual({ en: 'waits on the owner ({k})', vals: { k: 'decision' } });
+    expect(pm.rows[0].parts[2].list.rows[0].lines[1]).toEqual({ en: 'waits on the owner ({k})', vals: { k: { kind: 'decision' } } });
     expect(R.projectsOf({})).toBeNull();
   });
 
@@ -206,7 +206,7 @@ describe('the page against the CLI text: Projects and All projects', () => {
   const full = doc2({
     projects: L([
       { id: 'P-1', title: 'One', milestones: { done: 1, total: 3 }, current: ms('P-1/M1', 'First'), next: ms('P-1/M2', 'Second'), running: L([t('7', 'running')]), candidates: L([t('3', 'ready'), t('4', 'backlog')], 4),
-        blocked: L([{ ...t('8', 'waiting'), why: 'owner', askId: 'a', askKind: 'decision' }, { ...t('9', 'held'), why: 'held', heldFrom: 'ready', holdUntil: null, decider: 'owner', reason: 'later', text: 'held — decider: owner — later', status: { key: 'held — decider: owner — {r}', vals: { r: 'later' } } }]) },
+        blocked: L([{ ...t('8', 'waiting'), why: 'owner', askId: 'a', askKind: 'decision' }, { ...t('9', 'held'), why: 'held', heldFrom: 'ready', holdUntil: null, decider: 'owner', reason: 'later', text: 'held — decider: owner — later', words: { key: 'held — decider: {who} — {reason}', vals: { who: { who: 'owner' }, reason: 'later' } } }]) },
       { id: 'P-2', title: 'Two', running: L([]), candidates: L([]), blocked: L([]), recent: L([{ taskId: '11', title: 'Task 11', at: '2026-12-12T09:00:00.000Z', by: 'kim', kind: 'note', text: 'did a thing' }]) },
     ], 5),
     projectProgress: L([
@@ -222,15 +222,15 @@ describe('the page against the CLI text: Projects and All projects', () => {
     expect(lines).toContain(`  and ${pm.total - pm.rows.length} more projects`);
     // a blocked task prints the one wording of its state: the CLI its text, the page its locale key with the same values
     expect(lines.find((l) => l.startsWith('      #9 '))).toContain('held — decider: owner — later');
-    expect(pm.rows[0].parts[2].list.rows[1].lines[1]).toEqual({ en: 'held — decider: owner — {r}', vals: { r: 'later' } });
+    expect(pm.rows[0].parts[2].list.rows[1].lines[1]).toEqual({ en: '{r}', vals: { r: { label: { key: 'held — decider: {who} — {reason}', vals: { who: { who: 'owner' }, reason: 'later' } } } } });
     pm.rows.forEach((p: any) => {
       const i = lines.findIndex((l) => l.startsWith(`  ${p.id} ${p.title}`));
       expect(i, p.id).toBeGreaterThan(0);
       if (p.milestones) expect(lines[i]).toContain(`milestones ${p.milestones.done}/${p.milestones.total}`);
       const block: string[] = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) block.push(lines[j]);
       expect(block.some((l) => l.startsWith('    now: ')), p.id).toBe(p.now !== null);
-      if (p.now) expect(block).toContain(`    now: ${p.now.vals.id} ${p.now.vals.title} (${p.now.vals.status})`);
-      if (p.next) expect(block).toContain(p.next.en === 'none' ? '    next: none' : `    next: ${p.next.vals.id} ${p.next.vals.title} (${p.next.vals.status})`);
+      if (p.now) expect(block).toContain(`    now: ${p.now.vals.id} ${p.now.vals.title} (${p.now.vals.status.of})`);
+      if (p.next) expect(block).toContain(p.next.en === 'none' ? '    next: none' : `    next: ${p.next.vals.id} ${p.next.vals.title} (${p.next.vals.status.of})`);
       p.parts.forEach((x: any) => {
         const label = x.key;
         const k = block.findIndex((l) => new RegExp(`^ {4}${label}( \\(| ?:)`).test(l));

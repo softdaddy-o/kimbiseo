@@ -57,6 +57,8 @@ async function open(hash: string, answers: Record<string, unknown> = ANSWERS, fa
   return { dom, d, calls, posts };
 }
 const ROADMAP_FIND = [{ id: '5', state: 'done', milestone: 'P-1/M1' }, { id: '6', state: 'ready', milestone: 'P-1/M1' }];
+/** Day and clock time where the reader is. */
+const localTime = (iso: string): string => { const t = new Date(iso); const p = (n: number) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`; };
 const text = (d: Document) => d.getElementById('page')!.textContent!;
 
 describe('module pages in a DOM', () => {
@@ -119,7 +121,7 @@ describe('module pages in a DOM', () => {
     await tick();
     expect(d.activeElement).toBe(search);
     expect(search.value).toBe('three');
-    const chip = [...d.querySelectorAll('.kw-chip')].find((b) => b.textContent!.startsWith('retired')) as HTMLButtonElement;
+    const chip = [...d.querySelectorAll('.kw-chip')].find((b) => b.textContent!.startsWith('Retired')) as HTMLButtonElement;
     search.value = '';
     search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     chip.click();
@@ -414,10 +416,11 @@ describe('module pages in a DOM', () => {
     const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const items = [...d.getElementById('rp-machines')!.querySelectorAll('h4, li')].map((x) => x.textContent!);
     // every line the CLI prints for the machines is a line of the page, up to the time (the page shows a clock or an age where the CLI prints the ISO time)
-    const cli = machineLines(P2.machines as any).slice(1).map((l: string) => l.trim().replace(/ (until|since|asked) \d{4}-\S+?(,|$)/, ' $1 TIME$2').replace(/OVERDUE since \S+/, 'OVERDUE since TIME').replace(/, sampled [^)]+\)/, ', sampled TIME)'));
+    const cli = machineLines(P2.machines as any).slice(1).map((l: string) => l.trim().replace(/ (until|since|asked) \d{4}-\S+?(,|$)/, ' $1 TIME$2').replace(/OVERDUE since \S+/, 'OVERDUE since TIME').replace(/, sampled [^)]+\)/, ', sampled TIME)')
+      .replace('(yellow,', '(Warning,').replace(/\btask:(\d)/g, 'Task #$1').replace('session:s-1', 'Session s-1')); // people and states in words
     const page = items.map((l) => l.replace(/ (until|asked) (\d{1,2}\/\d{1,2} )?(\d{1,2}:\d{2}|[^,]+? ago|just now)(,|$)/, ' $1 TIME$4').replace(/, sampled [^)]+\)/, ', sampled TIME)'));
     expect(page).toEqual(cli);
-    expect(page).toContain('disk D: 90 GiB free (yellow, sampled TIME)');
+    expect(page).toContain('disk D: 90 GiB free (Warning, sampled TIME)');
     expect(page).toContain('disk: not measured');
     expect(d.getElementById('rp-machines')!.textContent).toContain('memory: not measured');
     const row = d.getElementById('rp-projects')!.querySelector('a.kw-row, div.kw-row')!;
@@ -458,7 +461,7 @@ describe('module pages in a DOM', () => {
     expect(new Set(calls.filter((c) => /^ledger\.(projects|milestones)$/.test(c)))).toEqual(new Set(['ledger.projects', 'ledger.milestones']));
     const t = text(d);
     expect(t).toContain('P-1 One');
-    expect(t).toContain('2 tasks: 1 ready, 1 done');
+    expect(t).toContain('2 tasks: Ready 1, Done 1');
     const rows = [...d.querySelectorAll('#page tbody tr')].map((r) => r.textContent!);
     expect(rows[0]).toContain('First');
     expect(rows[1]).toContain('Second');
@@ -473,14 +476,14 @@ describe('module pages in a DOM', () => {
     const link = [...row.querySelectorAll('a')].find((a) => a.textContent === 'Report') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('#/doc/5/r1');
     expect(row.textContent).toContain('attached after file update');
-    expect([...row.querySelectorAll('[title]')].map((x) => x.getAttribute('title'))).toEqual(expect.arrayContaining(['2026-12-12T00:00:00.000Z', '2026-12-11T00:00:00.000Z']));
+    expect([...row.querySelectorAll('[title]')].map((x) => x.getAttribute('title'))).toEqual(expect.arrayContaining([localTime('2026-12-12T00:00:00.000Z'), localTime('2026-12-11T00:00:00.000Z')]));
   });
 
   it('roadmap detail: a project with 1000 tasks says the counts are cut', async () => {
     const find = Array.from({ length: 1000 }, (_, i) => ({ id: String(i + 1), state: 'done', milestone: null }));
     const { d } = await open('#/roadmap/P-1', { ...RM, 'ledger.projects': [RM['ledger.projects'][0]], 'ledger.find': find });
     expect(text(d)).toContain('1000 or more tasks');
-    expect(text(d)).toContain('Without a milestone: 1000 tasks: 1000 done');
+    expect(text(d)).toContain('Without a milestone: 1000 tasks: Done 1000');
   });
 
   it('roadmap: an unknown project shows the reason under the page title', async () => {
@@ -536,11 +539,11 @@ describe('module pages in a DOM', () => {
 
   it('dispatcher, health and tokens show their numbers', async () => {
     const a = await open('#/dispatcher');
-    expect(text(a.d)).toContain('pid 42');
+    expect(text(a.d)).toContain('number 42');
     expect(text(a.d)).toContain('Active runs');
     expect(text(a.d)).toContain('12 s');
     const b = await open('#/health');
-    expect(text(b.d)).toContain('yellow');
+    expect(text(b.d)).toContain('Warning');
     expect(text(b.d)).toContain('ledger.x');
     const c = await open('#/tokens');
     expect(text(c.d)).toContain('main');

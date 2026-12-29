@@ -42,7 +42,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   function nowSection(doc) {
     var runs = doc.now ? mapList(doc.now.runs, function (r) {
       var kind = WORKER[r.worker && r.worker.kind] || 'kim';
-      var who = kind === 'kim' ? { kind: 'kim', name: 'KimBiseo' } : { kind: kind, name: oneLine(r.worker.actor || r.worker.id, 24) };
+      var who = kind === 'kim' ? { kind: 'kim', name: 'KimBiseo' } : { kind: kind, name: oneLine(r.worker.actor || r.worker.id, 64) };
       var lines = [];
       if (r.machine) lines.push(m('on {m}', { m: r.machine }));
       if (r.overdue) lines.push(m('OVERDUE'));
@@ -61,7 +61,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         : q.since ? m('passed over since {t}: {why}', { t: at(q.since), why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' })
         : m('passed over: {why}', { why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' });
       var lines = [m('priority {p}', { p: q.priority }), status];
-      if (q.status === 'external' && q.assignees && q.assignees.length) lines.push(m('asked: {who}', { who: q.assignees.join(', ') }));
+      if (q.status === 'external' && q.assignees && q.assignees.length) lines.push(m('asked: {who}', { who: { who: q.assignees } }));
       if (q.noEligibleReviewer) lines.push(m('No one can review this result: add an assignee.'));
       return row(q.taskId, q.title, { lines: lines });
     });
@@ -76,7 +76,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         : w.onExpire === 'recheck_extend' ? m('Rechecked at {t}.', { t: at(w.until) })
         : w.onExpire === 'escalate_user' ? m('The owner is asked at {t}.', { t: at(w.escalateAfter) })
         : m('The task fails at {t}.', { t: at(w.until) });
-      return row(w.taskId, w.title, { lines: [m('{kind} wait: {label}', { kind: w.kind, label: oneLine(w.label, 80) }), then], side: at(w.until) });
+      return row(w.taskId, w.title, { lines: [m('{kind} wait: {label}', { kind: { word: 'wait', of: w.kind }, label: oneLine(w.label, 80) }), then], side: at(w.until) });
     });
     return sec('next', 'Next', [part('queue', 'Ready queue', queue), part('wakes', 'Scheduled wakes', wakes), part('waits', 'Waits', waits)]);
   }
@@ -144,12 +144,12 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     var pr = doc && doc.projects; if (!pr) return null;
     function task(t) { return row(t.id, t.title, { state: t.state, lines: [m('priority {p}', { p: t.priority })] }); }
     function blocked(b) {
-      // the CLI prints the one wording of the state (stateLabel): its text, and for the page its locale key and values
-      var why = b.why === 'owner' ? m('waits on the owner ({k})', { k: b.askKind }) : b.status ? m(b.status.key, b.status.vals) : m('{r}', { r: oneLine(b.text, 120) });
+      // the CLI prints the one wording of the state (stateLabel); the page puts the same label in words from its locale key and values
+      var why = b.why === 'owner' ? m('waits on the owner ({k})', { k: { kind: b.askKind } }) : b.words ? m('{r}', { r: { label: b.words } }) : m('{r}', { r: oneLine(b.text, 120) });
       return row(b.id, b.title, { state: b.state, lines: [m('priority {p}', { p: b.priority }), why] });
     }
-    function recent(e) { return row(e.taskId, oneLine(e.text, 80), { lines: [m('{kind} by {by}', { kind: e.kind, by: e.by })], side: at(e.at) }); }
-    function ms(x) { return x ? m('{id} {title} ({status})', { id: x.id, title: oneLine(x.title, 60), status: x.status }) : m('none'); }
+    function recent(e) { return row(e.taskId, oneLine(e.text, 80), { lines: [m('{kind} by {by}', { kind: { word: 'entry', of: e.kind }, by: { who: [e.by] } })], side: at(e.at) }); }
+    function ms(x) { return x ? m('{id} {title} ({status})', { id: x.id, title: oneLine(x.title, 60), status: { word: 'milestone', of: x.status } }) : m('none'); }
     return { total: totalOf(pr), rows: rowsOf(pr).map(function (p) {
       return { id: p.id, title: p.title, milestones: p.milestones || null, now: p.current !== undefined ? ms(p.current) : null, next: p.current !== undefined ? ms(p.next) : null,
         parts: [part('running', 'Running', mapList(p.running, task)), part('candidates', 'Candidates', mapList(p.candidates, task)), part('blocked', 'Blocked', mapList(p.blocked, blocked)), part('recent', 'Recent', mapList(p.recent, recent))] };

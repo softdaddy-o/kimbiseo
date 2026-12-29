@@ -1,7 +1,7 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DecisionMeta, ownerCardOfDecision, ownerCardOfReview, ownerCardOfSpecGap, renderOwnerCard } from '@kimbiseo/contracts';
-import type { OwnerCard } from '@kimbiseo/contracts';
+import type { OwnerCard, OwnerCardLine, OwnerCardSay } from '@kimbiseo/contracts';
 import { chatPageHtml } from '../src/chat-page.js';
 
 // The page run in a DOM with a fake server: routing, the stale-answer guard, question drafts kept across a refresh, answering and sending.
@@ -125,8 +125,8 @@ describe('the chat page in a DOM', () => {
     const dom = boot(fake);
     await signIn(dom);
     const text = dom.window.document.getElementById('board')!.textContent ?? '';
-    expect(text).toContain('by session 0f8fad5b');
-    expect(text).toContain('by person:Mina');
+    expect(text).toContain('by Session 0f8fad5b');
+    expect(text).toContain('by Mina');
     expect(text).toContain('by KimBiseo');
   });
 
@@ -1195,7 +1195,11 @@ describe('the todo page in a DOM', () => {
   // The loss test of the owner card (owner-card.md 6b): the page draws the rows of the card exactly as the server gave them, and the commands that answer it. The
   // cards are built with the contract functions from the shapes of the real items of 2026-12-22 (the open decision of #2212, the reviews of #2206 and #2180, a specification gap).
   const rowsOf = (d: Document, itemSel: string) => [...d.querySelectorAll(`${itemSel} .kw-card-row`)].map((r) => ({ label: r.querySelector('.kw-card-label')!.textContent, text: r.querySelector('.kw-card-text')?.textContent?.trim() ?? null, list: [...r.querySelectorAll('li')].map(lineOf) }));
-  const expectedRows = (card: OwnerCard) => card.rows.map((r) => ({ label: r.label, text: r.text ?? null, list: r.list ?? [] }));
+  // A fixed sentence is shown through its key: a time where the reader is, a text of the asker as written, a code as its words.
+  const local = (iso: string): string => { const t = new Date(iso); const p = (n: number) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`; };
+  const told = (text: string, say?: OwnerCardSay | OwnerCardSay[]): string => (say === undefined ? text : Array.isArray(say) ? say.map((x) => told('', x)).join(', ') : say.key.replace(/\{(\w+)\}/g, (_m, n: string) => { const v = say.vals![n]!; return typeof v === 'string' ? v : 'at' in v ? local(v.at) : v.is; }));
+  const toldLine = (p: OwnerCardLine): string => [told(p.head, p.words), ...p.notes.map((n) => (n.text === '' ? n.word : `${n.word}: ${told(n.text, n.words)}`))].join(' | ');
+  const expectedRows = (card: OwnerCard) => card.rows.map((r) => ({ label: told(r.label, r.labelWords), text: r.text === undefined ? null : told(r.text, r.words), list: r.parts ? r.parts.map(toldLine) : r.list ?? [] }));
   const optionTexts = [{ id: 'approve', label: 'Finish as is', consequence: 'The task becomes done.' }, { id: 'changes', label: 'Give feedback', consequence: 'The task becomes ready to run.' }, { id: 'continue', label: 'Accept and continue', consequence: 'The task becomes ready to run.' }];
   const reviewAsk = { id: 'rv1', kind: 'result_review', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes', 'continue'], recommend: 'approve', createdAt: '2026-12-21T14:26:08.870Z' };
   const decisionMeta = { v: 1, by: 'coordinator:x', state: 'open', question: 'How should the engine-build download be opened?', context: 'The manager cannot take https and a password.', options: [{ id: 'A', label: 'Funnel for 7 days', pros: ['can start today'], cons: ['depends on one PC'] }, { id: 'B', label: 'Relay agent', pros: ['no relay PC'], cons: ['policy risk'] }], recommend: 'A', recommendWhy: 'the only option that starts today', reversible: true, chosen: null, note: null, decidedBy: null, decidedAt: null, closedAt: null };
@@ -1233,11 +1237,11 @@ describe('the todo page in a DOM', () => {
       for (const line of card.answerWith) expect(block, id).toContain(line.replace(/\s+\[button: .*\]$/, ''));
     }
     // the review without a conclusion heading shows its Missing row first, as the CLI does
-    expect(fixture['ask:rv2']!.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });
-    expect(cards.find((c) => c.querySelector('a.q')!.getAttribute('href')!.includes('rv2'))!.querySelector('.kw-card-row.bad')!.textContent).toContain('conclusion, evidence');
+    expect(fixture['ask:rv2']!.rows[0]).toMatchObject({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });
+    expect(cards.find((c) => c.querySelector('a.q')!.getAttribute('href')!.includes('rv2'))!.querySelector('.kw-card-row.bad')!.textContent).toContain('the conclusion, the evidence');
     // what the CLI printer prints for a card is in the page text, line for line
     const pageText = d.getElementById('page')!.textContent!;
-    for (const card of Object.values(fixture)) for (const r of card.rows) { expect(pageText).toContain(r.label); for (const l of r.list ?? []) for (const part of l.split(' | ')) expect(pageText).toContain(part); if (r.text) expect(pageText).toContain(r.text); }
+    for (const card of Object.values(fixture)) for (const r of expectedRows(card)) { expect(pageText).toContain(r.label); for (const l of r.list) for (const part of l.split(' | ')) expect(pageText).toContain(part); if (r.text) expect(pageText).toContain(r.text); }
     expect(renderOwnerCard(fixture['ask:rv1']!).length).toBeGreaterThan(5);
   });
 
@@ -1258,7 +1262,7 @@ describe('the todo page in a DOM', () => {
     fake.todoItems = cardItems();
     const cards = cardsFixture() as Record<string, any>;
     const parts = [
-      { head: 'hold. Put the task on hold', say: { key: 'Put the task on hold', before: 'hold. ' }, notes: [{ word: 'then', text: 'The task becomes on hold.', say: { key: 'The task becomes {status}.', vals: { status: 'on hold' } } }] },
+      { head: 'hold. Put the task on hold', words: { key: 'Put the task on hold' }, notes: [{ word: 'then', text: 'The task becomes on hold.', words: { key: 'The task becomes {status}.', vals: { status: 'on hold' } } }] },
       { head: 'use the cheaper one', notes: [] },
     ];
     cards['ask:rv1'] = { ...cards['ask:rv1'], rows: [{ key: 'options', label: 'Options', list: ['a', 'b'], parts }] };
@@ -1266,7 +1270,7 @@ describe('the todo page in a DOM', () => {
     const dom = boot(fake, '#/todo', { 'Put the task on hold': 'HOLD-L', then: 'THEN-L', 'The task becomes {status}.': 'BECOMES {status}', 'on hold': 'STATUS-L' });
     await signIn(dom);
     const lines = [...dom.window.document.querySelectorAll('#page .kw-card-list li')].map(lineOf);
-    expect(lines).toContain('hold. HOLD-L | THEN-L: BECOMES STATUS-L');
+    expect(lines).toContain('HOLD-L | THEN-L: BECOMES STATUS-L');
     expect(lines).toContain('use the cheaper one');
   });
 

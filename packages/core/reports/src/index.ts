@@ -10,7 +10,7 @@ export { readOwnerCards } from './cards.js';
 export type { CardReader, RunReader } from './cards.js';
 export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
 export type { AttachReq, AttachResult, ReadResult, ReportFormat } from './attached.js';
-import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
+import type { AskView, ContractClient, HealthReport, LabelPart, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
 /**
  * `kim report progress` and `kim report away` (docs/architecture/reports.md): two read-only reports for the owner.
@@ -70,12 +70,12 @@ export interface MilestoneRef {
 }
 export type BlockedRow = TaskRow &
   ({ why: 'owner'; askId: string; askKind: string } | ({ why: 'wait'; label: string; until: string } & Status) | ({ why: 'held'; heldFrom: string | null; holdUntil: string | null; decider: string; reason: string } & Status));
-/** The one wording of the state (`stateLabel`): `text` in English, `status` the locale key and its values for the web page. */
+/** The one wording of the state (`stateLabel`): `text` in English, `words` the locale key and its values for the web page. */
 interface Status {
   text: string;
-  status: { key: string; vals: Record<string, LabelVal> };
+  words: LabelPart;
 }
-const statusOf = (l: StateLabel): Status => ({ text: l.text, status: { key: l.key, vals: l.vals } });
+const statusOf = (l: StateLabel): Status => ({ text: l.text, words: l.words });
 export interface ProjectProgress {
   id: string;
   title: string;

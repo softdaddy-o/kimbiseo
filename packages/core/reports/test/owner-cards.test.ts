@@ -53,7 +53,7 @@ describe('readOwnerCards on the real items', () => {
     const c = cards.get(decisionItem.id)!;
     expect(c.kind).toBe('decide');
     expect(c.missing).toEqual(['whyNow', 'waitCost', 'effect:A', 'effect:B', 'evidence', 'report', 'images', 'undo']);
-    expect(c.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'whyNow, waitCost, effect:A, effect:B, evidence, report, images, undo' });
+    expect(c.rows[0]).toMatchObject({ key: 'missing', label: 'Missing', text: 'whyNow, waitCost, effect:A, effect:B, evidence, report, images, undo' });
     expect(c.answerWith).toEqual(['A  kim decision decide 01MACQH5P50WYXMN1Z9WRYEG8B A   [button: A. Funnel for 7 days]', 'B  kim decision decide 01MACQH5P50WYXMN1Z9WRYEG8B B   [button: B. Relay agent on the build machine]', 'own words  kim decision decide 01MACQH5P50WYXMN1Z9WRYEG8B --text "..."   [button: Send my own answer]']);
   });
   it('the review of #2206 shows its conclusion and evidence; the review of #2180 shows Missing: conclusion, evidence', async () => {

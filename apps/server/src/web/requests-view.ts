@@ -51,12 +51,10 @@ export const REQUESTS_VIEW_SCRIPT = `
   var HEAD_CHARS = 120;
   /** The beginning of the words, in one line. */
   function head(text) { var t = String(text).split(String.fromCharCode(10)).join(' ').trim(); return t.length > HEAD_CHARS ? t.slice(0, HEAD_CHARS) + '...' : t; }
-  /** A moment as day and clock time here: the box is not drawn again every minute, so no time that runs. */
-  function moment(ms) { var d = new Date(ms); var two = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
   /** What the reader must know about the keeping of these words, or nothing. x: { mark, back, had }: the time of the text that is kept. */
   function keptLine(x) {
-    if (x.back) return T('This is an earlier text, from {time}. What you typed after that could not be kept.', { time: moment(x.had) });
-    if (x.mark === 'older') return T('This browser could not keep your last changes. If you close or reload the page, only the text from {time} is left.', { time: moment(x.had) });
+    if (x.back) return T('This is an earlier text, from {time}. What you typed after that could not be kept.', { time: W.full(x.had) });
+    if (x.mark === 'older') return T('This browser could not keep your last changes. If you close or reload the page, only the text from {time} is left.', { time: W.full(x.had) });
     return x.mark === 'unkept' ? T('This browser cannot keep these words. If you close or reload the page, they are lost.') : '';
   }
   /**
@@ -135,7 +133,7 @@ export const REQUESTS_VIEW_SCRIPT = `
     if (x.state === 'left') return T('You typed this for an item that is not in your list now. It is not known to be stored.');
     if (x.state === 'draft') return T('You typed this and did not send it.');
     if (x.state === 'refused') return T('This was not stored.') + (x.why ? ' ' + x.why : '');
-    return x.asked ? T('No answer came. KimBiseo looked at {time}: this is not stored so far.', { time: moment(x.asked) }) : T('No answer came. It is not known whether this was stored.');
+    return x.asked ? T('No answer came. KimBiseo looked at {time}: this is not stored so far.', { time: W.full(x.asked) }) : T('No answer came. It is not known whether this was stored.');
   }
   /** Requests and words that would be out of sight otherwise. Above every page, and drawn from what the page keeps: no read is needed. */
   function drawAnswerBox() {
@@ -160,7 +158,7 @@ export const REQUESTS_VIEW_SCRIPT = `
         more.appendChild(el('summary', '', head(x.text))); more.appendChild(el('p', 'kw-own-answer', x.text)); card.appendChild(more);
       }
       var says = keptLine(x);
-      card.appendChild(el('p', says === '' ? 'meta' : 'note bad', says !== '' ? says : tabOnly() ? T('This is kept in this tab only.') : T('This browser keeps it until {date}.', { date: moment(x.until).slice(0, 10) })));
+      card.appendChild(el('p', says === '' ? 'meta' : 'note bad', says !== '' ? says : tabOnly() ? T('This is kept in this tab only.') : T('This browser keeps it until {date}.', { date: W.day(x.until) })));
       if (x.state === 'unanswered' || x.state === 'resending') {
         var again = el('button', 'primary', T('Send exactly this again')); again.type = 'button'; again.disabled = x.busy;
         again.addEventListener('click', function () { disarmDelete(); answerTap(); answers.resend(x.id); });

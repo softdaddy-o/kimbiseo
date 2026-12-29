@@ -1573,7 +1573,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const time = localTime(clock.now().getTime());
       return tasks.map((t) => {
         const l = stateLabel({ task: { state: t.state as string, blockedBy: (t.blockedBy as string[] | undefined) ?? [] }, openWait: (openWait.get(t.id as string) as never) ?? null, hold: holdRows.get(t.id as string) ?? null, time, reasonMax: 80 });
-        return { taskId: t.id as string, state: l.state, key: l.key, vals: l.vals, text: l.text };
+        return { taskId: t.id as string, state: l.state, words: l.words, text: l.text };
       }) as never;
     },
 

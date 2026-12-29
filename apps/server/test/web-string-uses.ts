@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 // @ts-expect-error jsdom ships no types here
 import { JSDOM } from 'jsdom';
-import { ACTION_KINDS, ACTION_OF_ASK, OPTION_LABELS, OWN_WORDS, STATUS_PHRASES } from '@kimbiseo/contracts';
+import { ACTION_KINDS, ACTION_OF_ASK, BRIEF_FLAWS, MISSING_WORDS, OPTION_LABELS, OWN_WORDS, SPEC_WHY, STATUS_PHRASES } from '@kimbiseo/contracts';
 import { chatPageHtml } from '../src/chat-page.js';
 
 const source = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -91,19 +91,20 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
     'm.lost ? GONE_TEXT.lost : GONE_TEXT[m.state] || GONE_TEXT.evicted': () => values('GONE_TEXT'),
     'p.en': () => all(source('../src/web/board-logic.ts'), `\\ben:\\s*${QUOTED}`),
     'k.label': () => all(/var HEAD_KEYS = (\[.*\]);/.exec(script)![1]!, `\\['[^']*',\\s*${QUOTED}`),
-    'k': () => all(/var ROADMAP_STATUS = (\[.*\]);/.exec(script)![1]!, QUOTED),
     'msg.en': reportMessages,
     'w.name': () => Object.values(table('HELD_BY') as Record<string, { name: string; fixed?: boolean }>).filter((w) => w.fixed).map((w) => w.name),
     's.title': sectionTitles,
     's.emptyNote': () => all(report, `\\bemptyNote:[^\\n]*?\\?\\s*${QUOTED}`),
     'w.hint': () => all(/var OWN_HINT = \{([\s\S]*?)\};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
     'g.label': () => Object.values(ACTION_KINDS).map((k) => k.label),
-    'v.state': () => ['open', 'decided', 'withdrawn'],
+    'WORDS[set][value]': () => Object.values((/\n  var WORDS = (\{[\s\S]*?\n  \});/.exec(script) ? new Function(`return ${/\n  var WORDS = (\{[\s\S]*?\n  \});/.exec(script)![1]!};`)() : {}) as Record<string, Record<string, string>>).flatMap((set) => Object.values(set)),
+    'a.reason': () => all(/function answerFor\([\s\S]*?\n    \}\n/.exec(script)![0], `reason: ${QUOTED}`),
     'n.word': () => all(contracts('owner-card.ts'), `\\bword:\\s*${QUOTED}`),
     'r.text': () => all(contracts('owner-card.ts'), `\\btext:\\s*${QUOTED}, fixed: true`),
     'TD.OWN_WORDS': () => [OWN_WORDS],
-    'say.key': () => [...all(contracts('attention-text.ts'), `tr\\(${QUOTED}`).filter((k) => k.startsWith('The task ')), ...Object.values(OPTION_LABELS)],
-    'say.vals[k]': () => Object.values(STATUS_PHRASES),
+    'say.key': () => [...all(contracts('attention-text.ts'), `tr\\(${QUOTED}`).filter((k) => k.startsWith('The task ')), ...Object.values(OPTION_LABELS), ...Object.values(MISSING_WORDS), ...Object.values(SPEC_WHY), 'Item {path}',
+      ...['owner-card.ts', 'brief.ts'].flatMap((f) => all(contracts(f), `(?:cardSentence|lineOf|\\bline)\\(${QUOTED}`)), ...all(contracts('owner-card.ts'), `[?:] ${QUOTED}(?=[,)])`).filter((k) => /[ ]/.test(k)), 'its sentence has a flaw: {flaw}'],
+    'v': () => [...Object.values(STATUS_PHRASES), ...Object.values(BRIEF_FLAWS), ...Object.values((/const PLAN_WHY[^=]*= \{([\s\S]*?)\n\};/.exec(contracts('owner-card.ts')) ? record('owner-card.ts', 'PLAN_WHY') : []))],
     'REVIEW_LABELS[id]': () => values('REVIEW_LABELS'),
     'root.KimTodo.reasonText(reason)': reasons,
     't.label': () => ['In review', 'Question open'],

@@ -28,6 +28,8 @@
 
 `ownerCard(item)` returns `{ kind, rows, answerWith, missing }`. `rows` is an ordered list of `{ key, label, text | list }`; the CLI prints each row, the web draws each row. A row of options also carries `parts`, the pieces its `list` lines are joined from, so the web can translate the word before each piece (`then`, `pros`, `cons`); `fixed` marks a text that is a sentence of the code, which the web translates too.
 
+A sentence of the card itself (not of the asker) also carries `words`: its English key and what fills its slots - another key, a time (`at`), or a text as it was written (`is`). The CLI prints `text`, where a time names its zone (UTC); a page translates the key and shows the time where the reader is. A field whose values get a new form gets a new name (`words` was `say`): a page opened before a restart then shows the `text`, not a value it cannot read. `cardSentence` makes both from one key, so they cannot differ. Stored people, states and times become text on a page only in `apps/server/src/web/words.ts`; `raw-words.test.ts` draws every page and fails on a stored value that is shown as it is stored.
+
 | Key | Meaning (one line) | Single source | Required at |
 |---|---|---|---|
 | `kind` | `decide`, `review`, `submit`, `act` or `spec` | the item origin (`ActionItem.origin`) | derived |

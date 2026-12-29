@@ -48,7 +48,7 @@ describe('the review card (the shape of the review of #2206)', () => {
     const row = (k: string) => card.rows.find((r) => r.key === k);
     expect(row('conclusion')?.text).toBe('Code is built locally; the submit hook blocks code files. CL 76837 is shelved.');
     expect(row('evidence')?.list).toEqual(['independent review: PASS-WITH-NOTES', 'CL 76837']);
-    expect(row('whyNow')?.text).toBe('task #2206 is ready for your OK since 2026-12-21 14:26');
+    expect(row('whyNow')?.text).toBe('task #2206 is ready for your OK since 2026-12-21 14:26 UTC');
     expect(row('waitCost')?.text).toBe('#2210 wait for this task');
     expect(row('options')?.list).toEqual(['approve. Finish as is | then: The task becomes done.', 'changes. Give feedback | then: The task becomes ready to run.', 'continue. Accept and continue | then: The task becomes ready to run.']);
     expect(row('recommend')?.text).toBe('approve: the worker submitted the result as finished');
@@ -59,7 +59,7 @@ describe('the review card (the shape of the review of #2206)', () => {
       'own words  kim todo answer ask:01MACFXPV7M8TSKCBZKXMXVTZ9 --text "..."   [button: Send my own answer]',
     ]);
     // The page translates the word before a part, so the part is there by itself too; the line is made from it.
-    expect(row('options')?.parts?.[0]).toEqual({ head: 'approve. Finish as is', say: { key: 'Finish as is', before: 'approve. ' }, notes: [{ word: 'then', text: 'The task becomes done.', say: { key: 'The task becomes {status}.', vals: { status: 'done' } } }] });
+    expect(row('options')?.parts?.[0]).toEqual({ head: 'approve. Finish as is', words: { key: 'Finish as is' }, notes: [{ word: 'then', text: 'The task becomes done.', words: { key: 'The task becomes {status}.', vals: { status: 'done' } } }] });
   });
   it('names code that is not on the base branch, and a rejected landing with its reasons', () => {
     const card = ownerCardOfReview(reviewItem, reviewAsk, 'Done.', undefined, optionTexts, [
@@ -77,7 +77,7 @@ describe('the review card (the shape of the review of #2206)', () => {
   it('a result with no conclusion heading shows Missing: conclusion, evidence as the first row (the shape of the review of #2180)', () => {
     const card = ownerCardOfReview({ ...reviewItem, id: 'ask:01MACPWTXT1QAVHXXVAQ65EXGN', taskId: '2180' }, reviewAsk, '# Round 4 final report\n\n## What was done\n- updated the contracts');
     expect(card.missing).toEqual(['conclusion', 'evidence']);
-    expect(card.rows[0]).toEqual({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });
+    expect(card.rows[0]).toMatchObject({ key: 'missing', label: 'Missing', text: 'conclusion, evidence' });
     expect(card.rows.some((r) => r.key === 'conclusion')).toBe(false);
   });
   it('a result that could not be read shows Missing: result and still lists the answers', () => {

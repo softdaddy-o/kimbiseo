@@ -93,7 +93,7 @@ export const BOARD_VIEW_SCRIPT = `
     if (t.project) bits.push(t.project);
     if (typeof t.priority === 'number') bits.push(T('priority {n}', { n: t.priority }));
     var w = when(t.updatedAt); if (w) bits.push(w);
-    if (t.worker) bits.push(T('by {who}', { who: t.worker }));
+    if (t.worker) bits.push(T('by {who}', { who: W.person(t.worker) }));
     var wk = wakeText(t, false); if (wk) bits.push(T('wake') + ' ' + wk);
     var st = statusText(t.status); if (st) bits.push(st);
     a.appendChild(el('span', 'meta', bits.join(' · ')));

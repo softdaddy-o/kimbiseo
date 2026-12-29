@@ -1124,7 +1124,7 @@ describe('held and waiting, stage W1 (held-and-waiting.md)', () => {
     const held = await mk(h);
     await ok(tr(h, held.id, 'hold', 'user', { reason: 'waits for the editor', decider: 'person:mina' }));
     const rows = await h.c.stateLabels({});
-    expect(rows.find((r) => r.taskId === t.id)).toMatchObject({ state: 'waiting', key: 'waiting \u2014 until {task} is done', vals: { task: formatTaskId(before.id) } });
+    expect(rows.find((r) => r.taskId === t.id)).toMatchObject({ state: 'waiting', words: { key: 'waiting \u2014 {what}', vals: { what: { say: { key: 'until {task} is done', vals: { task: formatTaskId(before.id) } } } } } });
     expect(rows.find((r) => r.taskId === held.id)).toMatchObject({ state: 'held', text: 'held \u2014 decider: mina \u2014 waits for the editor' });
     expect(await h.c.stateLabels({ taskIds: [held.id] })).toHaveLength(1);
   });

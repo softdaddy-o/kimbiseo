@@ -11,12 +11,12 @@ export const PAGES_VIEW_SCRIPT = `
     if (id === null || id === undefined) return el('span', '', '-');
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
   }
-  function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = iso; return s; }
+  function timeCell(iso) { if (!iso) return el('span', '', '-'); var s = el('span', '', when(iso)); s.title = W.full(iso); return s; }
   function yesNo(v) { return v === null || v === undefined ? '-' : v ? T('yes') : T('no'); }
   function panel(title) { var p = el('section', 'kw-panel'); if (title) p.appendChild(el('h3', '', title)); return p; }
 
 
-  function taskText(c) { return c.total === 0 ? T('no tasks') : T('{n} tasks', { n: c.total }) + ': ' + PG.statesText(c); }
+  function taskText(c) { return c.total === 0 ? T('no tasks') : T('{n} tasks', { n: c.total }) + ': ' + PG.TASK_STATES.filter(function (k) { return (c.byState[k] || 0) > 0; }).map(function (k) { return W.word('task', k) + ' ' + c.byState[k]; }).join(', '); }
   // ---- inline text edit (web-edit.md): one helper for every editable text of the roadmap and of a task ----
   var EDITS = {}; // key -> { draft, base, current }: an open editor keeps its draft over a redraw
   /** o: key, label, value (the stored text), multiline, max, shown (node), save(next, base) -> Promise of { ok } or { ok: false, reason, stale, current }. Nothing is written on blur; Save and Cancel (or Escape) end the editor. */
@@ -80,7 +80,7 @@ export const PAGES_VIEW_SCRIPT = `
         if (m.dependsOn.length > 0) title.appendChild(el('div', 'meta', T('depends on') + ' ' + m.dependsOn.join(', ')));
         function cell(key, label, shown, max, multi) { return editable({ key: 'm:' + m.id + ':' + key, label: label + ' ' + m.id, value: key === 'title' ? m.titleStored : m[key], multiline: multi, max: max, shown: shown, save: editMilestoneText(m, key) }); }
         var reportCell = '-'; if (m.report) { reportCell = el('span', ''); if (m.report.href) { var link = el('a', '', T('Report')); link.href = m.report.href; reportCell.appendChild(link); } else reportCell.appendChild(document.createTextNode(T('Report'))); if (m.report.stale) reportCell.appendChild(UI.badge(T('attached after file update'), 'warn')); reportCell.appendChild(document.createTextNode(' ')); reportCell.appendChild(timeCell(m.report.modifiedAt)); reportCell.appendChild(document.createTextNode(' / ')); reportCell.appendChild(timeCell(m.report.attachedAt)); }
-        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), cell('title', T('milestone title'), title, 200, false), cell('goal', T('milestone goal'), textShown(m.goal), 20000, true), cell('deliverable', T('milestone deliverable'), textShown(m.deliverable), 20000, true), cell('success', T('milestone success'), textShown(m.success), 20000, true), taskText(m.tasks), reportCell];
+        return [String(m.order), UI.badge(W.word('milestone', m.status), m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), cell('title', T('milestone title'), title, 200, false), cell('goal', T('milestone goal'), textShown(m.goal), 20000, true), cell('deliverable', T('milestone deliverable'), textShown(m.deliverable), 20000, true), cell('success', T('milestone success'), textShown(m.success), 20000, true), taskText(m.tasks), reportCell];
       }), T('No milestones'));
   }
 
@@ -111,7 +111,7 @@ export const PAGES_VIEW_SCRIPT = `
     main.appendChild(el('span', 'kw-rmrow__now', r.current ? T('Now') + ': ' + r.current : T('No open milestone')));
     a.appendChild(main);
     var side = el('span', 'kw-rmrow__side');
-    side.appendChild(UI.badge(r.status, RM_STATUS[r.status] || 'muted'));
+    side.appendChild(UI.badge(W.word('project', r.status), RM_STATUS[r.status] || 'muted'));
     side.appendChild(el('span', 'kw-rmrow__num', r.total === 0 ? T('no milestones') : r.done + '/' + r.total));
     if (r.openTasks > 0) side.appendChild(el('span', 'kw-rmrow__num', T('{n} open', { n: r.openTasks })));
     a.appendChild(side);
@@ -132,7 +132,7 @@ export const PAGES_VIEW_SCRIPT = `
     a.groups.forEach(function (g) {
       var d = el('details', 'kw-rmgroup'); d.open = !rmUi.collapsed[g.name];
       d.addEventListener('toggle', function () { rmUi.collapsed[g.name] = !d.open; });
-      var s = el('summary', '', ''); s.appendChild(el('span', 'kw-rmgroup__name', g.name === '' ? T('All projects') : g.name === '-' ? T('No group') : g.name)); s.appendChild(el('span', 'kw-rmgroup__n', String(g.rows.length)));
+      var s = el('summary', '', ''); s.appendChild(el('span', 'kw-rmgroup__name', g.name === '' ? T('All projects') : g.name === '-' ? T('No group') : v.groupBy === 'status' ? W.word('project', g.name) : g.name)); s.appendChild(el('span', 'kw-rmgroup__n', String(g.rows.length)));
       d.appendChild(s);
       g.rows.forEach(function (r) { d.appendChild(rmRow(r)); });
       box.appendChild(d);
@@ -148,7 +148,7 @@ export const PAGES_VIEW_SCRIPT = `
     var sort = UI.select({ label: T('Sort by'), value: v.sort, options: [{ value: 'rank', label: T('Rank') }, { value: 'title', label: T('Title') }, { value: 'progress', label: T('Progress') }, { value: 'tasks', label: T('Open tasks') }], onChange: function (x) { rmChanged({ sort: x }); } });
     var groupSel = UI.select({ label: T('Group'), value: v.group, options: [{ value: '', label: T('All groups') }], onChange: function (x) { rmChanged({ group: x }); } });
     var tagSel = UI.select({ label: T('Tag'), value: v.tag, options: [{ value: '', label: T('All tags') }], onChange: function (x) { rmChanged({ tag: x }); } });
-    var status = UI.chipGroup({ label: T('Status'), values: v.status, options: PG.ROADMAP_STATUS.map(function (k) { return { value: k, label: T(k), tone: RM_STATUS[k] || 'muted' }; }), onChange: function (x) { rmChanged({ status: x }); } });
+    var status = UI.chipGroup({ label: T('Status'), values: v.status, options: PG.ROADMAP_STATUS.map(function (k) { return { value: k, label: W.word('project', k), tone: RM_STATUS[k] || 'muted' }; }), onChange: function (x) { rmChanged({ status: x }); } });
     var count = el('p', 'kw-count', ''); count.id = 'rm-count'; count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
     var tools = el('div', 'kw-toolbar'); tools.setAttribute('role', 'search'); tools.setAttribute('aria-label', T('Roadmap controls'));
     var toggle = UI.button({ label: T('Filters'), icon: 'filter', onClick: function () { rmUi.open = !rmUi.open; rmSyncTools(); } });
@@ -176,7 +176,7 @@ export const PAGES_VIEW_SCRIPT = `
     rmUi.list = data.list;
     rmOptions();
     rmDrawGroups(false);
-    var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() });
+    var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: W.now() });
   }
 
   function drawRoadmap(box, d) {
@@ -184,7 +184,7 @@ export const PAGES_VIEW_SCRIPT = `
     if (d.projects.length === 0) box.appendChild(UI.emptyState(T('No project'), ''));
     d.projects.forEach(function (p) {
       var panel_ = panel('');
-      var h = el('h3', '', p.id + ' ' + p.title); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, RM_STATUS[p.status] || 'muted'));
+      var h = el('h3', '', p.id + ' ' + p.title); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(W.word('project', p.status), RM_STATUS[p.status] || 'muted'));
       panel_.appendChild(editable({ key: 'p:' + p.id + ':title', label: T('project title') + ' ' + p.id, value: p.title, multiline: false, max: 200, shown: h, save: editProjectText(p, 'title') }));
       panel_.appendChild(el('p', 'meta', T('Group') + ': ' + (p.group === '-' ? T('No group') : p.group) + '; ' + T('Tags') + ': ' + (p.tags.length > 0 ? p.tags.join(', ') : '-') + '; ' + T('Rank') + ': ' + (p.rank === null ? '-' : p.rank)));
       panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + taskText(p.tasks)));
@@ -204,18 +204,18 @@ export const PAGES_VIEW_SCRIPT = `
       p.appendChild(el('p', 'meta', T('{n} resources, {h} held, {q} waiting', { n: m.resources.length, h: m.held.length, q: m.queued.length })));
       p.appendChild(el('h4', '', T('Resources')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Kind') }, { label: T('Present') }, { label: T('Available') }, { label: T('Busy because') }, { label: T('Seen') }],
-        m.resources.map(function (r) { return [r.id, r.kind, yesNo(r.present), yesNo(r.available), r.busyReason || '-', timeCell(r.observedAt)]; }), T('none')));
+        m.resources.map(function (r) { return [r.id, W.word('resource', r.kind), yesNo(r.present), yesNo(r.available), r.busyReason || '-', timeCell(r.observedAt)]; }), T('none')));
       p.appendChild(el('h4', '', T('Held leases')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Granted') }, { label: T('Expires') }],
-        m.held.map(function (l) { var due = l.dueAt; var exp = el('span', '', due ? rpTime(due) : '-'); if (due) exp.title = due; if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
+        m.held.map(function (l) { var due = l.dueAt; var exp = el('span', '', due ? rpTime(due) : '-'); if (due) exp.title = W.full(due); if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, W.person(l.holder), taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
       p.appendChild(el('h4', '', T('Waiting requests')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Asked') }, { label: T('Blocked because') }, { label: T('Estimate') }],
-        m.queued.map(function (l) { return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.requestedAt), l.blockedReason || '-', l.etaMin === null || l.etaMin === undefined ? '-' : T('{n} min', { n: l.etaMin })]; }), T('none')));
+        m.queued.map(function (l) { return [l.resourceId, W.person(l.holder), taskLink(l.taskId), timeCell(l.requestedAt), l.blockedReason || '-', l.etaMin === null || l.etaMin === undefined ? '-' : T('{n} min', { n: l.etaMin })]; }), T('none')));
       box.appendChild(p);
     });
     var dp = panel(T('Release directives'));
     if (!d.directivesRead) dp.appendChild(el('p', 'bad', T('Not read.')));
-    else dp.appendChild(UI.table([{ label: T('State') }, { label: T('Resource') }, { label: T('Since') }, { label: T('Lease') }, { label: T('Question') }, { label: T('Reason') }], d.directives.map(function (x) { return [x.state, x.resourceId, timeCell(x.requestedAt), x.leaseId || '-', x.questionId || '-', x.reason]; }), T('none')));
+    else dp.appendChild(UI.table([{ label: T('State') }, { label: T('Resource') }, { label: T('Since') }, { label: T('Lease') }, { label: T('Question') }, { label: T('Reason') }], d.directives.map(function (x) { return [W.word('directive', x.state), x.resourceId, timeCell(x.requestedAt), x.leaseId || '-', x.questionId || '-', x.reason]; }), T('none')));
     box.appendChild(dp);
   }
 
@@ -223,8 +223,8 @@ export const PAGES_VIEW_SCRIPT = `
     var p = panel(T('Active runs'));
     p.appendChild(UI.table([{ label: T('Run') }, { label: T('Task') }, { label: T('Status') }, { label: T('Provider') }, { label: T('Where') }, { label: T('Started') }, { label: T('Last sign of life') }],
       d.runs.map(function (r) {
-        var where = r.machine ? T('on {m}', { m: r.machine }) + (r.step ? ' [' + r.step + ']' : '') : T('local');
-        var status = el('span', '', r.status);
+        var where = r.machine ? T('on {m}', { m: r.machine }) + (r.step ? ' [' + W.word('step', r.step) + ']' : '') : T('local');
+        var status = el('span', '', W.word('run', r.status));
         if (r.pendingCancel) status.appendChild(UI.badge(T('cancel pending'), 'warn'));
         if (r.linkState === 'unreachable') status.appendChild(UI.badge(T('machine unreachable'), 'bad'));
         return [r.id, taskLink(r.taskId), status, r.provider + '/' + r.model + (r.account ? ' (' + r.account + ')' : ''), where, timeCell(r.startedAt || r.reservedAt), timeCell(r.heartbeatAt)];
@@ -235,7 +235,7 @@ export const PAGES_VIEW_SCRIPT = `
   function drawDispatcher(box, d) {
     var s = d.server;
     var sp = panel(T('Server'));
-    sp.appendChild(s ? UI.kv([[T('State'), s.draining ? T('up, draining: no new runs') : T('up')], [T('Process'), 'pid ' + s.pid + ', ' + T('version') + ' ' + s.version], [T('Started'), timeCell(s.startedAt)], [T('Rounds'), s.rounds + ' (' + s.roundErrors + ' ' + T('failed') + '), ' + T('last') + ' ' + (s.lastRoundMs === null || s.lastRoundMs === undefined ? '-' : s.lastRoundMs + ' ms') + ', p95 ' + (s.roundP95Ms === null || s.roundP95Ms === undefined ? '-' : s.roundP95Ms + ' ms')]].concat(s.lastRoundError ? [[T('Last round error'), s.lastRoundError]] : []))
+    sp.appendChild(s ? UI.kv([[T('State'), s.draining ? T('up, draining: no new runs') : T('up')], [T('Process'), T('number {n}', { n: s.pid }) + ', ' + T('version') + ' ' + s.version], [T('Started'), timeCell(s.startedAt)], [T('Rounds'), s.rounds + ' (' + s.roundErrors + ' ' + T('failed') + '), ' + T('last') + ' ' + (s.lastRoundMs === null || s.lastRoundMs === undefined ? '-' : s.lastRoundMs + ' ms') + ', ' + T('95 of 100 within {t}', { t: s.roundP95Ms === null || s.roundP95Ms === undefined ? '-' : s.roundP95Ms + ' ms' })]].concat(s.lastRoundError ? [[T('Last round error'), s.lastRoundError]] : []))
       : el('p', 'bad', T('The server information could not be read.')));
     box.appendChild(sp);
     var dp = panel(T('Dispatcher'));
@@ -253,24 +253,24 @@ export const PAGES_VIEW_SCRIPT = `
     box.appendChild(pp);
     if (pl) box.appendChild(mp);
     var tp = panel(T('Tasks per state'));
-    tp.appendChild(UI.kv(Object.keys(d.tasks).map(function (k) { return [k, String(d.tasks[k])]; })));
+    tp.appendChild(UI.kv(Object.keys(d.tasks).map(function (k) { return [W.word('task', k), String(d.tasks[k])]; })));
     box.appendChild(tp);
     var ip = panel(T('Inconsistencies'));
-    ip.appendChild(UI.table([{ label: T('Row') }, { label: T('Task') }, { label: T('Run') }, { label: T('Age') }], d.dispatcher.inconsistencies.map(function (i) { return [i.row, i.taskId ? taskLink(i.taskId) : (i.assignmentId || '-'), i.runId || '-', T('{n} s', { n: Math.round(i.ageSec) })]; }), T('none')));
+    ip.appendChild(UI.table([{ label: T('Row') }, { label: T('Task') }, { label: T('Run') }, { label: T('Age') }], d.dispatcher.inconsistencies.map(function (i) { return [W.word('mismatch', i.row), i.taskId ? taskLink(i.taskId) : (i.assignmentId || '-'), i.runId || '-', T('{n} s', { n: Math.round(i.ageSec) })]; }), T('none')));
     box.appendChild(ip);
   }
 
   function drawHealth(box, d) {
     var r = d.report;
     var op = panel(T('Overall'));
-    var lv = UI.badge(r.overall.level, PG.levelTone(r.overall.level));
+    var lv = UI.badge(W.word('level', r.overall.level), PG.levelTone(r.overall.level));
     op.appendChild(UI.kv([[T('Level'), lv], [T('Score'), r.overall.score === null ? '-' : String(Math.round(r.overall.score))], [T('Computed'), timeCell(r.computedAt)]]));
     box.appendChild(op);
     Object.keys(r.modules).forEach(function (name) {
       var m = r.modules[name];
-      var p = panel(name);
-      p.appendChild(UI.kv([[T('Level'), UI.badge(m.level, PG.levelTone(m.level))], [T('Score'), m.score === null ? '-' : String(Math.round(m.score))]]));
-      p.appendChild(UI.table([{ label: T('Signal') }, { label: T('Level') }, { label: T('Value') }], m.signals.map(function (s) { return [s.id, UI.badge(s.level, PG.levelTone(s.level)), s.value === null ? (s.note || '-') : (Math.round(s.value * 100) / 100) + ' ' + s.unit]; }), T('none')));
+      var p = panel(W.word('module', name));
+      p.appendChild(UI.kv([[T('Level'), UI.badge(W.word('level', m.level), PG.levelTone(m.level))], [T('Score'), m.score === null ? '-' : String(Math.round(m.score))]]));
+      p.appendChild(UI.table([{ label: T('Signal') }, { label: T('Level') }, { label: T('Value') }], m.signals.map(function (s) { return [s.id, UI.badge(W.word('level', s.level), PG.levelTone(s.level)), s.value === null ? (s.note || '-') : (Math.round(s.value * 100) / 100) + ' ' + s.unit]; }), T('none')));
       box.appendChild(p);
     });
   }
@@ -279,9 +279,9 @@ export const PAGES_VIEW_SCRIPT = `
     if (d.accounts.length === 0) box.appendChild(UI.emptyState(T('No accounts in the settings'), T('Every reservation is an unmeasured permit.')));
     d.accounts.forEach(function (a) {
       var p = panel(a.account);
-      p.appendChild(el('p', 'meta', a.provider + ', ' + a.status + ', ' + T('ceiling') + ' ' + a.ceilingPct + '%'));
+      p.appendChild(el('p', 'meta', a.provider + ', ' + W.word('account', a.status) + ', ' + T('ceiling') + ' ' + a.ceilingPct + '%'));
       p.appendChild(UI.table([{ label: T('Window') }, { label: T('State') }, { label: T('Used') }, { label: T('Held') }, { label: T('Headroom') }, { label: T('Resets') }, { label: T('Source') }, { label: T('Measured') }],
-        a.windows.map(function (w) { return [w.kind, w.state, PG.pct(w.usedPct), PG.pct(w.heldPct), PG.pct(w.headroomPct), timeCell(w.resetAt), w.source || '-', timeCell(w.observedAt)]; }), T('none')));
+        a.windows.map(function (w) { return [w.kind, W.word('measure', w.state), PG.pct(w.usedPct), PG.pct(w.heldPct), PG.pct(w.headroomPct), timeCell(w.resetAt), w.source || '-', timeCell(w.observedAt)]; }), T('none')));
       box.appendChild(p);
     });
   }
@@ -298,9 +298,9 @@ export const PAGES_VIEW_SCRIPT = `
     p.appendChild(ul);
     return p;
   }
-  function rpTask(t) { var s = el('span', ''); s.appendChild(taskLink(t.id)); s.appendChild(document.createTextNode(' ' + t.title + ' (' + t.state + ')')); return s; }
+  function rpTask(t) { var s = el('span', ''); s.appendChild(taskLink(t.id)); s.appendChild(document.createTextNode(' ' + t.title + ' (' + W.word('task', t.state) + ')')); return s; }
   function rpTaskText(t, tail) { var s = rpTask(t); if (tail) s.appendChild(document.createTextNode(' - ' + tail)); return s; }
-  function rpThread(e) { return when(e.at) + ' ' + e.kind + ' ' + T('by') + ' ' + e.by + ' - ' + (e.title || e.taskId) + ': ' + e.text; }
+  function rpThread(e) { return when(e.at) + ' ' + T('{kind} by {by}', { kind: W.word('entry', e.kind), by: W.person(e.by) }) + ' - ' + (e.title || e.taskId) + ': ' + e.text; }
   function rpAsk(a) { var s = el('span', ''); if (a.taskId !== null) { s.appendChild(taskLink(a.taskId)); s.appendChild(document.createTextNode(' ')); } s.appendChild(document.createTextNode((a.new ? T('New') + ' ' : '') + a.title + ': ' + a.question)); return s; }
   function rpOwner(box, o) {
     box.appendChild(rpList(T('Hand in'), o.submit, function (s) { return (s.new ? T('New') + ' ' : '') + s.ref + ' ' + s.description + ' - ' + s.title; }));
@@ -313,18 +313,18 @@ export const PAGES_VIEW_SCRIPT = `
     var h = el('h4', '', m.id || '-');
     var ul = el('ul', 'kw-rplist');
     if (!m.disks) ul.appendChild(el('li', '', T('disk: not measured')));
-    (m.disks || []).forEach(function (d) { ul.appendChild(el('li', '', T('disk') + ' ' + d.drive + ': ' + (d.freeGiB === null ? T('unknown') : Math.round(d.freeGiB * 10) / 10 + ' GiB ' + T('free')) + ' (' + d.level + (d.sampledAt ? ', ' + T('sampled') + ' ' + rpTime(d.sampledAt) : '') + ')' + (d.level === 'unknown' && d.note ? ' - ' + d.note : ''))); });
-    m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + r.kind + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
+    (m.disks || []).forEach(function (d) { ul.appendChild(el('li', '', T('disk') + ' ' + d.drive + ': ' + (d.freeGiB === null ? T('unknown') : Math.round(d.freeGiB * 10) / 10 + ' GiB ' + T('free')) + ' (' + W.word('level', d.level) + (d.sampledAt ? ', ' + T('sampled') + ' ' + rpTime(d.sampledAt) : '') + ')' + (d.level === 'unknown' && d.note ? ' - ' + d.note : ''))); });
+    m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + W.word('resource', r.kind) + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
     if (m.resources.total > m.resources.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: m.resources.total - m.resources.rows.length })));
-    function workerText(w) { return w ? ' - ' + T('worked by') + ' ' + (w.kind === 'kimbiseo' ? T('KimBiseo') : (w.actor || w.kind + ' ' + w.id)) : ''; }
+    function workerText(w) { return w ? ' - ' + T('worked by') + ' ' + W.person(w.kind === 'kimbiseo' ? w.kind : w.actor || w.kind + ':' + w.id) : ''; }
     function list(label, l, text) {
       if (l.total === 0) { ul.appendChild(el('li', 'meta', T('{label}: none', { label: label }))); return; }
       ul.appendChild(el('li', 'meta', T('{label} ({n}):', { label: label, n: l.total })));
       l.rows.forEach(function (x) { ul.appendChild(el('li', '', text(x))); });
       if (l.total > l.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: l.total - l.rows.length })));
     }
-    list(T('held'), m.held, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + rpTime(x.dueAt) : x.dueAt ? ' ' + T('until') + ' ' + rpTime(x.dueAt) : ''); });
-    list(T('queued'), m.queued, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + ', ' + T('asked') + ' ' + rpTime(x.requestedAt) + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : '') + ' (' + T('not approved') + ')'; });
+    list(T('held'), m.held, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + W.person(x.holder) + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + rpTime(x.dueAt) : x.dueAt ? ' ' + T('until') + ' ' + rpTime(x.dueAt) : ''); });
+    list(T('queued'), m.queued, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + W.person(x.holder) + (x.title ? ' - ' + x.title : '') + ', ' + T('asked') + ' ' + rpTime(x.requestedAt) + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : '') + ' (' + T('not approved') + ')'; });
     return [h, ul];
   }
   function rpMachines(box, machines) {
@@ -336,34 +336,27 @@ export const PAGES_VIEW_SCRIPT = `
   }
   // ---- the progress report (#/report): what kim report progress prints, section by section, drawn with the hierarchy widgets ----
   var RPM = root.KimReport;
-  var RP_STATE = { backlog: T('Backlog'), ready: T('Ready'), running: T('Running'), review: T('In review'), waiting: T('Waiting'), held: T('Held'), done: T('Done') };
   var RP_TONE = { owner: 'accent', blocked: 'bad', held: 'warn' };
   var RP_WHO = { owner: T('Owner'), kim: T('KimBiseo'), session: T('Session'), person: T('Person') };
   var RP_HELD_BY = { owner: T('the owner'), coordinator: T('Coordinator'), session: T('Session'), system: T('KimBiseo') };
   function rpOpenState() { try { var v = JSON.parse(store.get('kim.reportOpen') || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } }
   function rpSetOpen(key, open) { var v = rpOpenState(); v[key] = open; store.set('kim.reportOpen', JSON.stringify(v)); }
-  /** A time as a clock: today 19:25, another day 12/13 17:32 (the reader's time zone); the full time is the title. */
-  function clock(iso) {
-    var t = new Date(iso); if (!isFinite(t.getTime())) return '';
-    var n = new Date(); var hm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
-    return t.toDateString() === n.toDateString() ? hm : (t.getMonth() + 1) + '/' + t.getDate() + ' ' + hm;
-  }
   /** A time of the document: a clock when it is still to come, an age when it is past. */
-  function rpTime(iso) { return !iso ? '' : Date.parse(iso) > Date.now() ? clock(iso) : when(iso); }
-  /** A message of the model in the reader's language; a value { at } is a time (a clock in the future, an age in the past), a value { en } a message, { by } who held. */
+  function rpTime(iso) { return !iso ? '' : Date.parse(iso) > Date.now() ? W.clock(iso) : when(iso); }
+  /** A message of the model in the reader's language; a value { at } is a time (a clock in the future, an age in the past), a value { en } a message, { by } who held, { word } a stored value of a set, { who } people. */
   function rpMsg(msg) {
     if (!msg) return '';
     if (msg.at) return rpTime(msg.at);
     var vals = {};
     Object.keys(msg.vals || {}).forEach(function (k) {
       var v = msg.vals[k];
-      vals[k] = v === null || v === undefined ? '' : typeof v !== 'object' ? v : v.at ? rpMsg(v) : 'en' in v ? rpMsg(v) : 'by' in v ? RP_HELD_BY[v.by] || v.by : 'kind' in v ? KIND_LABEL[v.kind] || v.kind : '';
+      vals[k] = v === null || v === undefined ? '' : typeof v !== 'object' ? v : v.at ? rpMsg(v) : 'label' in v ? statusText(v.label) : 'en' in v ? rpMsg(v) : 'by' in v ? RP_HELD_BY[v.by] || v.by : 'kind' in v ? KIND_LABEL[v.kind] || v.kind : 'word' in v ? W.word(v.word, v.of) : 'who' in v ? W.people(v.who) : '';
     });
     return T(msg.en, vals);
   }
-  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
+  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : W.person(w.name); return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
   function rpRow(r) {
-    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) ? ref(r.id) : '', refHref: r.id && /^[0-9]+$/.test(r.id) ? '#/item/' + encodeURIComponent(r.id) : undefined, links: r.link ? [{ href: r.link.href || undefined, text: r.link.text }] : [], mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, W.word('task', r.state)) : null, ref: r.id && /^[0-9]+$/.test(r.id) ? ref(r.id) : '', refHref: r.id && /^[0-9]+$/.test(r.id) ? '#/item/' + encodeURIComponent(r.id) : undefined, links: r.link ? [{ href: r.link.href || undefined, text: r.link.text }] : [], mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? W.full(r.side.at) : undefined });
   }
   /** A list shows at most RP_SHOW rows; the rest open in place with one button. Rows the server did not send are counted only (and N more). */
   var RP_SHOW = 5;
@@ -420,16 +413,15 @@ export const PAGES_VIEW_SCRIPT = `
     return ps.el;
   }
   /** One project of All projects: its row (to its roadmap) with the CLI's fields, then its first open tasks with the server's label. */
-  var RP_PSTATUS = { active: T('Active'), planned: T('Planned'), parked: T('Parked'), done: T('Done') };
   function rpProject(box, p) {
-    var lines = [(p.rank === null ? '-' : T('Rank {n}', { n: p.rank })) + '  ' + (p.id || '(no project)') + ' - ' + p.group];
+    var lines = [(p.rank === null ? '-' : T('Rank {n}', { n: p.rank })) + '  ' + (p.id || T('(no project)')) + ' - ' + p.group];
     if (p.current) lines.push(T('Now: {m}', { m: p.current }));
     if (p.counts) lines.push(T('Backlog {a}, ready {b}, running {c}, waiting {d}, held {e}, done {f}', { a: p.counts.backlog, b: p.counts.ready, c: p.counts.running, d: p.counts.waiting, e: p.counts.held, f: p.counts.done }));
-    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.title, mark: p.status ? RP_PSTATUS[p.status] || p.status : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
+    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.title, mark: p.status ? W.word('project', p.status) : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
     if (!p.top.rows.length) return; // no open task: no empty box
     var sub = el('div', 'kw-subrows');
     // the server's label says more than the state when a question is open (In review, Question open)
-    p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.label === 'In review' ? 'review' : t.state, t.label ? T(t.label) : RP_STATE[t.state]) : null, ref: ref(t.id), title: t.title })); });
+    p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.label === 'In review' ? 'review' : t.state, t.label ? T(t.label) : W.word('task', t.state)) : null, ref: ref(t.id), title: t.title })); });
     if (p.top.total > p.top.rows.length) sub.appendChild(el('p', 'kw-sec__empty', T('and {n} more tasks that are not done', { n: p.top.total - p.top.rows.length })));
     box.appendChild(sub);
   }
@@ -467,18 +459,18 @@ export const PAGES_VIEW_SCRIPT = `
   function rpAway(box, d) {
     box.appendChild(el('p', 'meta', T('Window starts') + ' ' + when(d.since.at) + ' (' + (d.since.basis === 'option' ? T('from the since field') : d.since.basis === 'last-input' ? T('the last input of the owner') : T('fallback: 24 hours')) + ')'));
     box.appendChild(rpList(T('Decided for the owner'), d.decisions, rpThread));
-    box.appendChild(rpList(T('Finished'), d.done, function (x) { return rpTaskText(x, T('at') + ' ' + when(x.doneAt) + ' ' + T('by') + ' ' + x.actor + ' (' + x.rule + ')' + (x.result ? ': ' + x.result.text : '')); }));
+    box.appendChild(rpList(T('Finished'), d.done, function (x) { return rpTaskText(x, T('at') + ' ' + when(x.doneAt) + ' ' + T('by') + ' ' + W.person(x.actor) + (x.result ? ': ' + x.result.text : '')); }));
     rpOwner(box, d.owner);
     box.appendChild(rpList(T('Running'), d.running, function (x) { return rpTaskText(x, x.startedAt ? T('started') + ' ' + when(x.startedAt) + (x.startedInWindow ? ' (' + T('in the window') + ')' : '') : ''); }));
     box.appendChild(rpList(T('Stalled'), d.stalled, function (s) {
       if (s.reason === 'no-run') return rpTaskText(s, T('running with no run'));
       if (s.reason === 'silent') return rpTaskText(s, T('no entry or transition for {n} min', { n: s.silentMin }));
-      if (s.reason === 'held') return rpTaskText(s, T('held') + (s.heldFrom ? ' ' + T('from') + ' ' + s.heldFrom : '') + (s.note ? ': ' + s.note : ''));
-      return T('inconsistency') + ' ' + s.row + (s.taskId ? ' ' + T('task') + ' ' + s.taskId : '') + (s.runId ? ' ' + T('run') + ' ' + s.runId : '') + ' ' + T('for {n} s', { n: s.ageSec });
+      if (s.reason === 'held') return rpTaskText(s, T('held') + (s.heldFrom ? ' ' + T('from') + ' ' + W.word('task', s.heldFrom) : '') + (s.note ? ': ' + s.note : ''));
+      return T('inconsistency') + ': ' + W.word('mismatch', s.row) + (s.taskId ? ' ' + T('task') + ' ' + s.taskId : '') + (s.runId ? ' ' + T('run') + ' ' + s.runId : '') + ' ' + T('for {n} s', { n: s.ageSec });
     }));
-    box.appendChild(rpList(T('Waiting'), d.waiting, function (w) { return rpTaskText(w, w.waits.map(function (x) { return x.kind + ' ' + x.label + ' ' + T('until') + ' ' + when(x.until); }).join('; ')); }));
+    box.appendChild(rpList(T('Waiting'), d.waiting, function (w) { return rpTaskText(w, w.waits.map(function (x) { return W.word('wait', x.kind) + ' ' + x.label + ' ' + T('until') + ' ' + when(x.until); }).join('; ')); }));
     rpMachines(box, d.machines);
-    box.appendChild(rpList(T('Problems'), d.problems, function (p) { return p.level + ' ' + p.id + (p.value !== null ? ' = ' + Math.round(p.value * 100) / 100 + ' ' + p.unit : '') + (p.note ? ' - ' + p.note : ''); }));
+    box.appendChild(rpList(T('Problems'), d.problems, function (p) { return W.word('level', p.level) + ' ' + p.id + (p.value !== null ? ' = ' + Math.round(p.value * 100) / 100 + ' ' + p.unit : '') + (p.note ? ' - ' + p.note : ''); }));
   }
   function drawReport(box, data) {
     var tabs = el('nav', 'kw-rptabs'); tabs.setAttribute('aria-label', T('Report'));
@@ -511,13 +503,13 @@ export const PAGES_VIEW_SCRIPT = `
     var sig = key + ':' + (arg || '') + JSON.stringify(data);
     var same = pageShown.key === key && pageShown.sig === sig;
     // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
-    if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() }); return; }
+    if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: W.now() }); return; }
     if (pageShown.key === key && pageShown.arg === (arg || '') && box.contains(document.activeElement)) return;
     box.textContent = '';
     var page = PG.pageOf(key);
     var head = el('div', 'kw-pagehead');
     head.appendChild(el('h2', '', PAGE_TITLE[key] || key));
-    var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated';
+    var upd = el('span', 'meta', T('Updated {t}', { t: W.now() })); upd.id = 'page-updated';
     head.appendChild(upd);
     box.appendChild(head);
     box.appendChild(UI.cliLine(T('Same in the CLI:'), key === 'roadmap' ? [arg ? 'kim roadmap show ' + arg : 'kim roadmap'] : key === 'report' ? [PG.reportCli(arg === 'away' ? 'away' : 'progress', data.since)] : page.cli));

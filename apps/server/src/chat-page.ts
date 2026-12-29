@@ -14,6 +14,7 @@ import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
 import { PAGE_STYLE } from './web/style.js';
 import { THEME_SCRIPT } from './web/theme.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
+import { WORDS_SCRIPT } from './web/words.js';
 
 // CH3: the minimal chat page of the http entrance. One page with its style and script inline (no external script, font, image or request); it asks for the
 // token, keeps it in this browser only, and talks to the same ledger calls as `kim chat` (`addInbox`, `addThread`, `asks`, `transition`, `recentExchanges`,
@@ -108,11 +109,11 @@ ${REQUESTS_SCRIPT}
       if (!env.sessionsMajor) return [];
       return mod('sessions', 'active', {});
     }
-    /** Who works a run: a person or the owner by name, a session by the start of its id, the dispatcher as KimBiseo. */
-    function workerLabel(r) {
-      if (r.kind !== 'external') return 'KimBiseo';
+    /** Who works a run, as the stored form of an actor. It is never shown: the board names it with W.person. */
+    function workerOf(r) {
+      if (r.kind !== 'external') return 'kimbiseo';
       if (r.workerKind === 'person' || r.workerKind === 'owner' || r.workerKind === 'llm') return r.workerId || r.workerKind;
-      { var g = String(r.claimedBy || '').replace(/^[a-z]+:/, ''); return 'session ' + g.slice(0, 8); }
+      return 'session:' + String(r.claimedBy || '').replace(/^[a-z]+:/, '');
     }
     /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
     async function runsOf(taskId) {
@@ -199,9 +200,9 @@ ${REQUESTS_SCRIPT}
         call('todo', { limit: 1000 }), // what the owner must do: the one source of which task sits in the review or asked group
       ]);
       var labels = {};
-      (Array.isArray(results[7]) ? results[7] : []).forEach(function (l) { if (l && l.taskId) labels[l.taskId] = { key: l.key, vals: l.vals || {} }; });
+      (Array.isArray(results[7]) ? results[7] : []).forEach(function (l) { if (l && l.taskId) labels[l.taskId] = l.words; });
       var workers = {};
-      (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerLabel(r); });
+      (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerOf(r); });
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
@@ -233,6 +234,8 @@ ${REQUESTS_SCRIPT}
   if (typeof document === 'undefined') return;
 
   // ---- the page ----
+  var W = root.KimWords.make(T); // stored values as text: people, states, times (web/words.ts); no page writes one itself
+  var when = W.ago;
   var $ = function (id) { return document.getElementById(id); };
   var appTitle = 'KimBiseo';
   var titledHash = null;
@@ -292,7 +295,7 @@ ${REQUESTS_SCRIPT}
   /** A press on a question card. typed, reason, own: see answerFor. */
   function answerAsk(ask, item, typed, reason, own) {
     var a = core.answerFor(ask, typed, reason, own);
-    if (!a.ok) { note(a.reason, true); return; }
+    if (!a.ok) { note(T(a.reason), true); return; }
     var body = Object.assign({ actor: AUTHOR, itemId: item.id }, a.answer);
     if (ask.brief) body.seenAt = ask.brief.at; // what was written after the sentence the reader saw comes back with the answer
     answers.press(item, 'answerTodo', body, 'own', a.answer.text !== undefined, root.KimTodo.inWords(item, a.answer.choice, a.answer.text));
@@ -378,7 +381,7 @@ ${REQUESTS_SCRIPT}
         area.placeholder = T('Write your own answer'); area.setAttribute('aria-label', T('Your own answer'));
         card.appendChild(area); card.appendChild(button('', T('Send my own answer'), sendOwn, typed));
       } else {
-        area.placeholder = T('Answer'); area.setAttribute('aria-label', 'answer to ' + ask.question);
+        area.placeholder = T('Answer'); area.setAttribute('aria-label', T('Answer') + ': ' + ask.question);
         actions.appendChild(area); actions.appendChild(button('primary', T('Reply'), function () { if (typed()) sendOwn(); }));
         card.appendChild(actions);
       }
@@ -395,7 +398,7 @@ ${REQUESTS_SCRIPT}
       var card = el('li', 'card');
       card.appendChild(el('p', 'q', T('Change list {ref}', { ref: r.ref })));
       if (r.description) card.appendChild(el('p', '', lines(r.description, 3)));
-      card.appendChild(el('p', 'meta', T('Checked and reviewed by {who}', { who: (r.checks && r.checks.reviewedBy) || '' })));
+      card.appendChild(el('p', 'meta', T('Checked and reviewed by {who}', { who: W.person(r.checks && r.checks.reviewedBy) })));
       var go = el('a', 'meta', T('Open the task')); go.href = '#/item/' + encodeURIComponent(r.taskId);
       card.appendChild(go);
       box.appendChild(card);
@@ -427,39 +430,22 @@ ${REQUESTS_SCRIPT}
   /** The one wording of a waiting or held task (the ledger's stateLabels): the English key through the locale; a time value is shown as local HH:MM, or MM-DD HH:MM past the next 24 hours. */
   function statusText(st) {
     if (!st || !st.key) return '';
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
     var vals = {};
     Object.keys(st.vals || {}).forEach(function (k) {
       var v = st.vals[k];
-      if (v && typeof v === 'object' && v.at) {
-        var d = new Date(v.at); var ms = d.getTime(); var now = Date.now();
-        var hm = p(d.getHours()) + ':' + p(d.getMinutes());
-        vals[k] = !isFinite(ms) ? String(v.at) : ms >= now && ms - now < 86400000 ? hm : p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + hm;
-      } else vals[k] = v === null || v === undefined ? '' : String(v);
+      if (v && typeof v === 'object') vals[k] = v.say ? statusText(v.say) : v.who ? W.person(v.who) : W.soon(v.at) || String(v.at);
+      else vals[k] = v === null || v === undefined ? '' : String(v);
     });
     return T(st.key, vals);
   }
 
   function wakeText(t, withNote) {
-    if (!t || !t.wakeAt) return '';
-    var d = new Date(t.wakeAt);
-    if (!isFinite(d.getTime())) return '';
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    var s = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    var s = t ? W.full(t.wakeAt) : '';
+    if (s === '') return '';
     var e = t.wakeEverySec;
     if (e) { var u = [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60]].filter(function (x) { return e % x[1] === 0; })[0]; s += ' ' + T('every') + ' ' + (u ? e / u[1] + u[0] : e + 's'); }
     if (withNote && t.wakeNote) s += ' - ' + t.wakeNote;
     return s;
-  }
-
-  function when(iso) {
-    var t = Date.parse(iso);
-    if (!isFinite(t)) return '';
-    var m = Math.round((Date.now() - t) / 60000);
-    if (m < 1) return T('just now');
-    if (m < 60) return T('{n} min ago', { n: m });
-    if (m < 1440) return T('{n} h ago', { n: Math.round(m / 60) });
-    return T('{n} d ago', { n: Math.round(m / 1440) });
   }
 
 ${BOARD_VIEW_SCRIPT}
@@ -518,9 +504,11 @@ ${TODO_VIEW_SCRIPT}
     });
     return out;
   }
-  /** The line labels the ledger writes into a description (originDescription), in the reader's language. */
-  function localLabels(text) {
-    return text.replace(/^(Purpose|Success|Origin|Request): /gm, function (m, k) { return T(k + ':') + ' '; }).replace('not stated by the requester', function (m) { return T(m); });
+  /** The lines the ledger writes into a description (originDescription), in the reader's language: their labels, and who made the task, when (its own time, not the UTC day of the line) and how. */
+  function localLabels(text, createdAt) {
+    return text.replace(/^Origin: (\\S+) · (\\d{4}-\\d\\d-\\d\\d) · ([a-z]+)\\S*(?: · related )?/m, function (m, by, day, via) {
+      return 'Origin: ' + W.person(by) + ' · ' + (W.day(createdAt) || day) + ' · ' + W.word('origin', via) + (m.slice(-9) === ' related ' ? ' · ' + T('related') + ' ' : '');
+    }).replace(/^(Purpose|Success|Origin|Request): /gm, function (m, k) { return T(k + ':') + ' '; }).replace('not stated by the requester', function (m) { return T(m); });
   }
   var itemTask = null; // the task of the page as it was read last
   function renderItem(box, d, asks) {
@@ -552,7 +540,7 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(el('h3', '', T('Description')));
     var shownDesc = el('div', '');
     if (descs.length === 0) shownDesc.appendChild(el('p', 'meta', T('No description')));
-    descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(localLabels(x.text))); shownDesc.appendChild(c); });
+    descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(localLabels(x.text, t.createdAt))); shownDesc.appendChild(c); });
     var bodyBox = el('div', ''); bodyBox.id = 'item-body';
     var storedDesc = t.body && typeof t.body.description === 'string' ? t.body.description : '';
     bodyBox.appendChild(editable({ key: 't:' + t.id + ':description', label: T('task description') + ' ' + t.id, value: storedDesc, multiline: true, max: 20000, shown: shownDesc, save: function (next, base) {
@@ -576,9 +564,9 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(el('h3', '', T('Recent runs')));
     if (d.runs.length === 0) box.appendChild(el('p', 'meta', T('No run yet.')));
     d.runs.forEach(function (r) {
-      var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : (r.outcome || r.status);
+      var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : r.outcome ? W.word('outcome', r.outcome) : W.word('run', r.status);
       var c = el('div', 'card');
-      c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
+      c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + W.word('run', r.status) + (r.outcome ? ' / ' + W.word('outcome', r.outcome) : '')));
       if (!r.failure && r.text && r.text !== r.summary) c.appendChild(rich(r.text)); else c.appendChild(rich(txt));
       box.appendChild(c);
     });
@@ -599,13 +587,13 @@ ${TODO_VIEW_SCRIPT}
     }
     if (d.artifacts.length > 0) {
       box.appendChild(el('h3', '', T('Files')));
-      d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', a.kind + ' · ' + a.path)); });
+      d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', W.word('file', a.kind) + ' · ' + a.path)); });
     }
     box.appendChild(el('h3', '', T('Thread (latest {n})', { n: d.thread.length })));
     if (d.thread.length === 0) box.appendChild(el('p', 'meta', T('No comments.')));
     d.thread.forEach(function (e) {
       var c = el('div', 'card');
-      c.appendChild(el('p', 'meta', e.by + ' · ' + when(e.at)));
+      c.appendChild(el('p', 'meta', W.person(e.by) + ' · ' + when(e.at)));
       c.appendChild(rich(e.text));
       box.appendChild(c);
     });
@@ -634,7 +622,7 @@ ${TODO_VIEW_SCRIPT}
     if (!d || d.ok !== true) { box.appendChild(el('p', 'note bad', T(DOC_REFUSAL[d && d.reason] || DOC_REFUSAL.unavailable))); return; }
     box.appendChild(el('h2', '', d.title));
     setTitle(ref(d.taskId) + ' ' + d.title);
-    box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
+    box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + W.person(d.by) : '')));
     if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
     if (d.format === 'html') {
       box.appendChild(el('p', 'note', T('An HTML report is shown with its own style, without scripts, and with only the images embedded in it (data: pictures); a picture by file path or web address is not loaded.')));
@@ -692,7 +680,7 @@ ${TODO_VIEW_SCRIPT}
   function mediaRow(core, taskId, m) {
     var card = el('div', 'card');
     card.appendChild(el('p', '', m.title));
-    card.appendChild(el('p', 'meta', (m.mime.indexOf('video/') === 0 ? T('Video') : T('Image')) + (m.bytes !== null ? ' · ' + sizeText(m.bytes) : '') + (m.at ? ' · ' + when(m.at) : '') + (m.capturedBy ? ' · ' + m.capturedBy : '') + (m.pinned ? ' · ' + T('pinned') : '')));
+    card.appendChild(el('p', 'meta', (m.mime.indexOf('video/') === 0 ? T('Video') : T('Image')) + (m.bytes !== null ? ' · ' + sizeText(m.bytes) : '') + (m.at ? ' · ' + when(m.at) : '') + (m.capturedBy ? ' · ' + W.person(m.capturedBy) : '') + (m.pinned ? ' · ' + T('pinned') : '')));
     var note = el('p', 'note');
     var say = function (text, bad) { note.textContent = text; note.className = bad ? 'note bad' : 'note'; };
     if (m.state !== 'stored') {
@@ -977,6 +965,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${THEME_SCRIPT}</script><style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
 <script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_MAJORS = ${JSON.stringify(Object.fromEntries(Object.entries(majors).filter((e) => Number.isInteger(e[1]))))};window.KIM_STRINGS = ${json};</script>
 <script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
+<script nonce="${nonce}">${WORDS_SCRIPT}</script>
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${TODO_LOGIC_SCRIPT}</script>

@@ -8,6 +8,7 @@ import { AskBrief, SearchedThread } from '../brief.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
+import type { LabelVal } from '../state-label.js';
 import { PLAN_ASK_REASONS, Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -15,6 +16,10 @@ export type TaskState = z.infer<typeof TaskState>;
 
 const ts = z.string();
 const json = z.record(z.string(), z.unknown());
+
+/** What fills a slot of a state label (`LabelVal`); a label can hold another one. */
+const LabelValSchema: z.ZodType<LabelVal> = z.lazy(() => z.union([z.string(), z.object({ at: z.string() }), z.object({ who: z.string() }), z.object({ say: LabelPartSchema })]));
+const LabelPartSchema = z.object({ key: z.string(), vals: z.record(z.string(), LabelValSchema) });
 
 /** `work` for an ordinary step, `review` when the next run must review `resultArtifact` (09 5.1). */
 export const NextStep = z.discriminatedUnion('kind', [
@@ -1100,7 +1105,7 @@ export const ledgerContract = defineContract({
     /** The one wording of each waiting or held task (`stateLabel`, held-and-waiting.md 5), derived from its open wait and its hold; nothing is stored. */
     stateLabels: {
       req: z.object({ /** Only these tasks; default every waiting and held task. */ taskIds: z.array(z.string()).max(5000).optional() }).default({}),
-      res: z.array(z.object({ taskId: z.string(), state: z.string(), key: z.string(), vals: z.record(z.string(), z.union([z.string(), z.object({ at: z.string() })])), text: z.string() })),
+      res: z.array(z.object({ taskId: z.string(), state: z.string(), words: LabelPartSchema, text: z.string() })),
     },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },

@@ -250,7 +250,7 @@ describe('V34 set-wait, V35 clear-wait, waitFor (held-and-waiting.md)', () => {
     await ok(tr(h, t.id, 'hold', 'user', { reason: 'resume after the editor run ends' }));
     expect(await waitFor(h, t.id, [a.id])).toMatchObject({ ok: true, state: 'waiting' });
     expect(await get(h, t.id)).toMatchObject({ heldAt: null, blockedBy: [a.id] });
-    expect((await h.c.stateLabels({ taskIds: [t.id] }))[0]!.key).toBe('waiting — until {task} is done');
+    expect((await h.c.stateLabels({ taskIds: [t.id] }))[0]!.text).toBe(`waiting — until #${a.id} is done`);
   });
 
   it('V35: a cleared wait goes to ready; a task wait with an unfinished predecessor is still-blocked', async () => {
