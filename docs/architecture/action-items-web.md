@@ -12,8 +12,8 @@ Draft for review (units AI-5a to AI-5c of action-items.md). Written against 1843
 ## Non-Obvious Decisions
 
 1. **The page keeps no state of its own that the ledger has.** It holds one thing: the last response of `ledger.todo` (and the open item's id from the address). Whether an item is overdue, which options exist, what is recommended is read from the item. A button never decides anything; it calls `answerTodo` and redraws from the answer.
-2. **Answering is one call and the response draws the result.** No optimistic redraw: the item leaves the list when the next `todo` read no longer has it. A refused answer shows the reason (`not-open`, `not-your-item`, `invalid-choice`, `principal-not-proven`) next to the item and keeps the item.
-3. **The command id is made from the item** (`todo-answer:<itemId>`), as the CLI does, so a double tap or a reload-and-tap is one answer.
+2. **Answering is one call and the response draws the result.** No optimistic redraw: the item leaves the list when the next `todo` read no longer has it. A refused answer shows the reason (`not-open`, `not-your-item`, `invalid-choice`, `principal-not-proven`) at the top of the page.
+3. **What becomes of a press and of typed words is one mechanism with the question cards** (`web/requests.ts`): its states, its request ids and the lines it shows are the tables of `web-requests.md`. `kim todo answer` still makes its id from the item.
 4. **An irreversible question needs a second tap** (web rule from section 5.2 of action-items.md). Reversible ones do not.
 5. **The board groups by item kind, not by `decision === 'accept-result'`.** `review` and `asked` come from `ledger.todo` kinds (`review` vs the others) so the board and `kim ls` cannot disagree. The `enrich` call for a result question still reads the run and files; that is detail, not classification.
 6. **The report collection uses `ledger.todo`** and drops its own call of `asks` + `submitRequests`. A server that lacks `todo` is the same case as `kim ls` (see 6, fallback).
@@ -39,33 +39,26 @@ Draft for review (units AI-5a to AI-5c of action-items.md). Written against 1843
 
 ## 3. State table of the page (data first)
 
-Page state is one of five values. It is derived from the last read and the pending call; nothing else is stored.
+Page state is one of three values, and the first tap of an irreversible answer. It is derived from the last read. What becomes of an answer (on its way, unanswered, stored, refused) is not a state of this page: `web-requests.md` has those tables.
 
 | State | Meaning | Entered when | Left when |
 |---|---|---|---|
-| `loading` | no response yet | open, refresh with no previous list | response arrives |
-| `ready` | a list is shown (maybe empty) | response arrives | a call starts or a read fails |
-| `answering` | one `answerTodo` or `assignTodo` is in flight for item X | a button is pressed | the call returns |
-| `refused` | the last call of item X was refused; the reason is shown on X | `ok: false` | the next read or another press |
+| `loading` | no response yet | open | response arrives, or the read fails |
+| `ready` | a list is shown (maybe empty) | response arrives | a read fails |
 | `failed` | the read failed; the last list stays visible if there is one | a read throws | the next read succeeds |
 
 | Event | From | To | Effect (all decidable from the item and the response) |
 |---|---|---|---|
-| read (open / refresh) | `loading`, `ready`, `answering`, `refused`, `failed` | the same state; `loading` only while there is no list yet | read `todo`; keep focus and scroll if the list is unchanged (web.md 8) |
-| response | `loading`, `ready`, `refused`, `failed` | `ready` | draw groups; drop items no longer returned; a refusal ends here |
-| response (while `answering`) | `answering` | `answering` | the list is kept; the call is not interrupted |
-| press option (reversible) | `ready`, `refused` | `answering` | `answerTodo({ choice })` |
-| press option (irreversible) | `ready`, `refused` | `ready`, button shows "tap again" | first tap arms; second tap within 5 s sends |
-| disarm | `ready`, `refused` | same | the 5 s window ended: the arm is dropped (event `disarm`; the view fires it from a timer) |
-| accept recommended | `ready`, `refused` | `answering` | `answerTodo({ acceptRecommended: true })`; hidden when the item has no recommendation |
-| submit values | `ready`, `refused` | `answering` | one field per `item.path` (spec question); `answerTodo({ values })` |
-| leave | `loading`, `ready`, `answering`, `refused`, `failed` | the same state, except `refused` becomes `ready` | the page is left or another item is opened: the arm and a shown refusal end; a call in flight is not interrupted (event `leave`; the view fires it on a route change, and the one disarm timer is dropped with the arm) |
-| call returns ok | `answering` | `ready` | read `todo` again; the item is gone from the response |
-| call returns refused | `answering` | `refused` | show the reason next to the item; keep the item; no automatic retry |
-| read throws | `ready`, `loading`, `refused`, `failed` | `failed` | message with page name and reason |
+| read (open / refresh) | any | the same state; `loading` only while there is no list yet | read `todo`; keep focus and scroll if the list is unchanged (web.md 8) |
+| response | any | `ready` | draw groups; drop items no longer returned, and the first tap of such an item |
+| press (reversible, or a dismissal) | `ready`, `failed` | the same state | one request: `answerTodo`, `assignTodo` or `withdrawDecision`; a button whose item has a request on its way is shut |
+| press (irreversible) | `ready`, `failed` | the same state, button shows "tap again" | first tap arms; second tap on the same button within 5 s sends |
+| disarm | `ready`, `failed` | the same state | the 5 s window ended: the arm is dropped (event `disarm`; the view fires it from a timer) |
+| leave | any | the same state | the page is left or another item is opened: the arm ends, and the one disarm timer with it |
+| read throws | any | `failed` | message with page name and reason |
 | item id in the address not in the list (a drawing rule, not an event) | any | unchanged | detail says "not open any more" and links back |
 
-Any event not listed for a state changes nothing and makes no call: the table is the code (`LEGAL` in `todo-logic.ts`), so a button press in `loading`, `failed` or `answering` is ignored.
+Any event not listed for a state changes nothing and makes no call: the table is the code (`LEGAL` in `todo-logic.ts`), so a press in `loading` is ignored.
 
 Rules decided by data, not by the page: a button exists only when the item's `input` says so (`choice` gives option buttons, `value` gives fields, `none` gives none); an item of kind `submit` or `work` has no answer button (its completion is observed); the "second tap" exists exactly when the question is irreversible.
 

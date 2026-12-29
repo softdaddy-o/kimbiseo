@@ -21,6 +21,8 @@ interface Fake {
   docs?: Record<string, any>; // by artifact id: the answer of server.reportDocument
   todoItems?: any[]; // the answer of ledger.todo (else one item per ask)
   answerTodoRes?: any; // the answer of ledger.answerTodo
+  withdrawRes?: any; // the answer of ledger.withdrawDecision
+  answerWait?: Promise<void>; // the answer waits for this
   decisionRow?: unknown; // the answer of ledger.artifactsGet
   ownerCards?: { cards: Record<string, unknown>; notes: unknown[] } | 'fail'; // the answer of server.ownerCards
 }
@@ -54,8 +56,11 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
         fake.calls.push({ op, req });
         if (fake.failOps.has(op)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) };
         let res: unknown = [];
-        if (op === 'asks') res = req.taskId ? fake.asks.filter((a) => a.taskId === req.taskId) : fake.asks;
+        if (op === 'asks') res = fake.asks.filter((a) => (!req.taskId || a.taskId === req.taskId) && (!req.status || a.status === req.status) && a.kind !== 'notice');
+        else if (op === 'answerTodo' && fake.answerWait) { await fake.answerWait; res = { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: 'answered' }; }
         else if (op === 'answerTodo') res = fake.answerTodoRes ?? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: 'answered' };
+        else if (op === 'assignTodo') res = { ok: true, itemId: req.itemId, assignee: req.to };
+        else if (op === 'withdrawDecision') res = fake.withdrawRes ?? { ok: true, id: req.id };
         else if (op === 'todo') res = fake.todoItems ?? fake.asks.filter((a) => a.taskId).map((a) => ({ taskId: a.taskId, kind: a.kind === 'result_review' ? 'review' : 'decide' }));
         else if (op === 'artifactsGet') res = fake.decisionRow ?? null;
         else if (op === 'ownerCards') {
@@ -79,7 +84,6 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
         }
         else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
         else if (op === 'pendingLandings') res = fake.landings?.[req.taskId] ?? [];
-        else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
       };
@@ -88,6 +92,8 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
   opened.push(dom);
   return dom;
 }
+/** The answers the page sent: the option and the words of each request. */
+const answersOf = (fake: Fake) => fake.calls.filter((c) => c.op === 'answerTodo').map((c) => { const { choice, text } = c.req; return { ...(choice === undefined ? {} : { choice }), ...(text === undefined ? {} : { text }) }; });
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 async function signIn(dom: JSDOM) {
   const d = dom.window.document;
@@ -177,10 +183,7 @@ describe('the chat page in a DOM', () => {
     box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     send().click();
     await tick();
-    const t = fake.calls.filter((c) => c.op === 'transition');
-    expect(t).toHaveLength(1);
-    expect(t[0]!.req).toMatchObject({ event: 'answer', evidence: { askId: 'a1', answer: { text: 'a\n' } } });
-    expect(t[0]!.req.evidence.answer.choice).toBeUndefined();
+    expect(answersOf(fake)).toEqual([{ text: 'a\n' }]);
   });
 
   it('a result that was read for shows what it must show with its page and the limits of an option, not the summary of the run (2198)', async () => {
@@ -196,7 +199,7 @@ describe('the chat page in a DOM', () => {
     expect(card.textContent).not.toContain('it is being read for');
   });
 
-  it('accepting sends one approve answer for the task revision it read', async () => {
+  it('accepting sends one approve answer, by the call of the to-do page', async () => {
     const fake = fresh();
     const dom = boot(fake);
     await signIn(dom);
@@ -206,9 +209,207 @@ describe('the chat page in a DOM', () => {
     accept.click();
     expect(accept.disabled).toBe(true);
     await tick();
-    const t = fake.calls.filter((c) => c.op === 'transition');
+    const t = fake.calls.filter((c) => c.op === 'answerTodo');
     expect(t).toHaveLength(1);
-    expect(t[0]!.req).toMatchObject({ taskId: 't1', event: 'answer', rev: 3, evidence: { askId: 'a1', answer: { choice: 'approve' } } });
+    expect(t[0]!.req).toMatchObject({ itemId: 'ask:a1', actor: 'user', choice: 'approve', commandId: expect.stringMatching(/^web:/) });
+  });
+
+  // One record per question: what the ledger said is what the reader is told, and typed words are never lost (2301).
+  const CLOSED = 'First task: This item was closed before, so this press was not stored.';
+  const boardOf = async (over: object = {}) => {
+    const fake = fresh();
+    const open = { ...ask('a1', 't1', 'direction'), ...over };
+    fake.asks = [open as never];
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    const all = (root: string, sel: string) => [...d.querySelectorAll(`${root} ${sel}`)] as any[];
+    return {
+      fake, d, open,
+      button: (label: string, root = '#questions') => all(root, 'button').find((b) => b.textContent === label) as HTMLButtonElement,
+      area: (root = '#questions') => d.querySelector(`${root} textarea`) as HTMLTextAreaElement,
+      type: (text: string, root = '#questions') => { const f = d.querySelector(`${root} textarea`) as HTMLTextAreaElement; f.value = text; f.dispatchEvent(new dom.window.Event('input', { bubbles: true })); },
+      flash: () => d.getElementById('flash')!.textContent,
+      left: () => (d.getElementById('answers-open')!.hidden ? [] : all('#answers-open', '.kw-own-answer').map((n) => n.textContent)),
+      go: async (hash: string) => { if (dom.window.location.hash === hash) dom.window.dispatchEvent(new dom.window.Event('hashchange')); else dom.window.location.hash = hash; await tick(80); },
+    };
+  };
+  it('a question that was closed before: the press is told as not stored with what stands, never compared, also when the same answer stands', async () => {
+    const told = async (row: object | null, over: object = {}) => {
+      const p = await boardOf(over);
+      p.fake.answerTodoRes = { ok: false, reason: 'not-open' };
+      p.button('A').click();
+      p.fake.asks = row ? [{ ...p.open, ...row } as never] : [];
+      await tick(80);
+      return p.flash();
+    };
+    const stands = (words: string) => CLOSED + ' What stands is: ' + words;
+    expect(await told({ status: 'answered', answer: { choice: 'B', text: 'from Friday' } })).toBe(stands('B: from Friday'));
+    expect(await told({ status: 'answered', answer: { choice: 'A' } })).toBe(stands('A'));
+    expect(await told({ status: 'answered', answer: { choice: 'A', byDefault: true } })).toBe(stands('A'));
+    expect(await told({ status: 'answered', answer: { text: ' soon ' } })).toBe(stands(' soon '));
+    expect(await told({ status: 'cancelled', answer: null })).toBe(CLOSED + ' No answer is stored.');
+    expect(await told(null)).toBe(CLOSED);
+    // an option by the name on its button
+    const brief = { state: 'ready', at: 'x', what: 'w', options: [{ id: 'A', label: 'A', effect: 'e' }, { id: 'B', label: 'Wait for Friday', effect: 'e' }], recommend: 'A', recommendWhy: 'y' };
+    expect(await told({ status: 'answered', answer: { choice: 'B' } }, { brief })).toBe(stands('Wait for Friday'));
+  });
+  it('typed words stay after a refusal and when the card is gone, on the board and on their task, until the reader deletes them', async () => {
+    const p = await boardOf();
+    p.fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    p.type(' my own\nwords ');
+    p.button('Send my own answer').click();
+    await tick(80);
+    expect(p.area().value).toBe(' my own\nwords ');
+    expect(p.area().disabled).toBe(false);
+    expect(p.left()).toEqual([]); // the card still shows them
+    p.fake.asks = [];
+    await p.go('#/board');
+    expect(p.left()).toEqual([' my own\nwords ']);
+    const shown = p.d.querySelector('#answers-open .kw-own-answer');
+    await p.go('#/board');
+    expect(p.d.querySelector('#answers-open .kw-own-answer')).toBe(shown); // not drawn again: a selection to copy stays
+    await p.go('#/item/t1');
+    expect(p.left()).toEqual([' my own\nwords ']);
+    await p.go('#/chat');
+    expect(p.left()).toEqual([' my own\nwords ']); // on every page
+    // the question comes back: the words are in its field again
+    p.fake.asks = [p.open as never];
+    await p.go('#/board');
+    expect(p.left()).toEqual([]);
+    expect(p.area().value).toBe(' my own\nwords ');
+    p.fake.asks = [];
+    await p.go('#/board');
+    p.button('Delete this', '#answers-open').click();
+    expect(p.left()).toEqual([]);
+    p.fake.asks = [p.open as never];
+    await p.go('#/board');
+    expect(p.area().value).toBe('');
+  });
+  const idsOf = (fake: Fake) => fake.calls.filter((c) => c.op === 'answerTodo').map((c) => c.req.commandId);
+  it('each request whose answer was lost stands on its own and can be sent again exactly, with its card, after the words were changed and after the card is gone', async () => {
+    const p = await boardOf();
+    const again = () => [...p.d.querySelectorAll('#answers-open button')].filter((b) => b.textContent === 'Send exactly this again') as HTMLButtonElement[];
+    p.fake.failOps.add('answerTodo');
+    p.type('from Friday');
+    p.button('A').click();
+    await tick(80);
+    expect(p.flash()).toContain('First task: No answer came (boom). It is not known whether this was stored.');
+    expect(p.button('A').disabled).toBe(false);
+    expect(p.left()).toEqual(['A: from Friday']); // beside its card
+    p.type('from Monday');
+    p.button('B').click();
+    await tick(80);
+    expect(p.left()).toEqual(['A: from Friday', 'B: from Monday']);
+    const [a, b] = idsOf(p.fake);
+    expect(b).not.toBe(a);
+    // the first was stored: the question is gone from the board
+    p.fake.asks = [];
+    await p.go('#/board');
+    p.fake.failOps.clear();
+    again()[0]!.click();
+    await tick(80);
+    expect(idsOf(p.fake)[2]).toBe(a);
+    expect(answersOf(p.fake)[2]).toEqual({ choice: 'A', text: 'from Friday' });
+    expect(p.flash()).toBe('First task: Stored: A: from Friday');
+    expect(p.left()).toEqual(['B: from Monday']);
+    // the second was not: it is told, and its words stay until they are deleted
+    p.fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    p.fake.asks = [{ ...p.open, status: 'answered', answer: { choice: 'A', text: 'from Friday' } } as never];
+    again()[0]!.click();
+    await tick(80);
+    expect(idsOf(p.fake)[3]).toBe(b);
+    expect(p.flash()).toBe(CLOSED + ' What stands is: A: from Friday');
+    p.fake.asks = [];
+    await p.go('#/board');
+    expect(p.left()).toEqual(['from Monday']);
+    expect(again()).toHaveLength(0);
+    p.button('Delete this', '#answers-open').click();
+    expect(p.d.getElementById('answers-open')!.hidden).toBe(true);
+  });
+  it('the words of a refused request stay also when the field holds other words by now', async () => {
+    const p = await boardOf();
+    p.fake.failOps.add('answerTodo');
+    p.type('first');
+    p.button('Send my own answer').click();
+    await tick(80);
+    p.type('second');
+    p.fake.failOps.clear();
+    p.fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    p.button('Send exactly this again', '#answers-open').click();
+    await tick(80);
+    expect(p.left()).toEqual(['first']);
+    expect(p.d.getElementById('answers-open')!.textContent).toContain('This was not stored.');
+    expect(p.area().value).toBe('second');
+    p.button('Delete this', '#answers-open').click();
+    expect(p.left()).toEqual([]);
+    expect(p.area().value).toBe('second');
+  });
+  it('a lost request without words is offered again too, and can be given up', async () => {
+    const p = await boardOf();
+    p.fake.failOps.add('answerTodo');
+    p.button('A').click();
+    await tick(80);
+    p.fake.asks = [];
+    await p.go('#/board');
+    expect(p.left()).toEqual(['A']);
+    p.button('Delete this', '#answers-open').click();
+    expect(p.d.getElementById('answers-open')!.hidden).toBe(true);
+  });
+  it('blanks alone are no draft: they are not sent and not kept', async () => {
+    const p = await boardOf();
+    p.type(' \n ');
+    expect(p.button('Send my own answer').disabled).toBe(true);
+    p.button('A').click();
+    await tick(80);
+    expect(answersOf(p.fake)).toEqual([{ choice: 'A' }]);
+    expect(p.area().value).toBe('');
+    p.type(' yes ');
+    p.button('A').click();
+    await tick(80);
+    expect(p.area().value).toBe('');
+  });
+  it('while an answer is on its way nothing else of the question can be sent, in any view and however often the card is drawn', async () => {
+    const p = await boardOf();
+    let let_go = () => {};
+    const slow = new Promise<void>((r) => { let_go = r; });
+    p.fake.answerWait = slow;
+    p.type('first words');
+    p.button('Send my own answer').click();
+    await p.go('#/item/t1');
+    expect(p.button('A', '#item').disabled).toBe(true);
+    expect(p.area('#item').disabled).toBe(true);
+    expect(p.area('#item').value).toBe('first words'); // to read
+    expect(p.button('Send my own answer', '#item').disabled).toBe(true);
+    p.button('A', '#item').click();
+    let_go();
+    p.fake.asks = [];
+    await tick(120);
+    expect(answersOf(p.fake)).toEqual([{ text: 'first words' }]);
+    expect(p.flash()).toBe('First task: Stored: first words');
+    expect(p.left()).toEqual([]);
+  });
+  it('what is typed on the task page is in the field of the board too', async () => {
+    const p = await boardOf();
+    p.type('one');
+    await p.go('#/item/t1');
+    expect(p.area('#item').value).toBe('one');
+    p.type('one two', '#item');
+    expect(p.area().value).toBe('one two');
+  });
+  it('a refusal is told in words with the words kept, and the state of the task is named by its label', async () => {
+    const p = await boardOf();
+    p.fake.answerTodoRes = { ok: false, reason: 'not-your-item' };
+    p.type('mine');
+    p.button('A').click();
+    await tick(80);
+    expect(p.flash()).toBe('First task: This item is addressed to someone else.');
+    expect(p.area().value).toBe('mine');
+    p.fake.answerTodoRes = { ok: true, itemId: 'ask:a1', taskId: 't1', state: 'ready', outcome: 'answered', since: [{ taskId: 't1', seq: 1, at: 'x', text: 'one more thing' }] };
+    p.button('A').click();
+    await tick(80);
+    expect(p.flash()).toMatch(/^First task: Stored: A: mine\. Task .*t1: NextThis was written after the question you answered:.*t1 one more thing$/);
+    expect(p.area().value).toBe('');
   });
 
   // What is typed on a card goes with whichever button is pressed: no button of a question drops the owner's words (2301).
@@ -225,7 +426,7 @@ describe('the chat page in a DOM', () => {
     area.dispatchEvent(new dom.window.Event('input'));
     buttons().find((b) => b.textContent === button)!.click();
     await tick();
-    return fake.calls.filter((c) => c.op === 'transition').map((c) => c.req.evidence.answer);
+    return answersOf(fake);
   };
   it('feedback typed on a result goes with each of its three buttons', async () => {
     expect(await typeAndPress('result_review', 'Give feedback', 'the title is wrong', 'Finish as is')).toEqual([{ choice: 'approve', text: 'the title is wrong' }]);
@@ -252,7 +453,7 @@ describe('the chat page in a DOM', () => {
       area.dispatchEvent(new dom.window.Event('input'));
       ([...d.querySelectorAll('#questions button')] as HTMLButtonElement[]).find((b) => b.textContent === button)!.click();
       await tick();
-      return fake.calls.filter((c) => c.op === 'transition').map((c) => c.req.evidence.answer);
+      return answersOf(fake);
     };
     for (const options of [['A', '1'], ['2', '1'], ['stop', 'continue']]) for (const o of options) expect(await pressOf(options, o)).toEqual([{ choice: o }]);
     expect(await pressOf(['A', '1'], '1', 'as said')).toEqual([{ choice: '1', text: 'as said' }]);
@@ -266,14 +467,14 @@ describe('the chat page in a DOM', () => {
       const dom = boot(fake);
       await signIn(dom);
       const d = dom.window.document;
-      const field = d.querySelector('#questions input') as HTMLInputElement;
+      const field = d.querySelector('#questions textarea') as HTMLTextAreaElement;
       field.value = words;
       field.dispatchEvent(new dom.window.Event('input'));
       ([...d.querySelectorAll('#questions button')] as HTMLButtonElement[]).find((b) => b.textContent === 'Reply')!.click();
       await tick();
-      return fake.calls.filter((c) => c.op === 'transition').map((c) => c.req.evidence.answer);
+      return answersOf(fake);
     };
-    expect(await press('use the second one')).toEqual([{ text: 'use the second one' }]);
+    expect(await press('use the second one\n- and tell me')).toEqual([{ text: 'use the second one\n- and tell me' }]); // with its lines
     expect(await press('  ')).toEqual([]);
   });
 
@@ -722,11 +923,208 @@ describe('the todo page in a DOM', () => {
     byText(d, 'A (recommended)').click();
     await tick(60);
     const call = fake.calls.find((c) => c.op === 'answerTodo')!;
-    expect(call.req).toMatchObject({ commandId: 'todo-answer:ask:q1', itemId: 'ask:q1', choice: 'A', actor: 'user' });
+    expect(call.req).toMatchObject({ commandId: expect.stringMatching(/^web:/), itemId: 'ask:q1', choice: 'A', actor: 'user' });
     expect(d.getElementById('page')!.textContent).toContain('1 open');
   });
 
-  it('an irreversible answer needs a second tap; a refusal shows its reason on the item', async () => {
+  const CLOSED = 'This item was closed before, so this press was not stored.';
+  const NOT_STORED = CLOSED + ' What stands is: ';
+  const flash = (d: Document) => d.getElementById('flash')!.textContent;
+  it('an option pressed after another answer was stored: the page names the answer that stands, the line outlives the next read, and the line of the answer before is gone', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1'), item('ask:q2', { title: 'Second task', taskId: 't2' })];
+    fake.answerTodoRes = { ok: true, itemId: 'ask:q2', taskId: 't2', state: 'ready', outcome: 'answered', choice: 'A', since: [{ taskId: 't2', seq: 1, at: 'x', text: 'one more thing' }] };
+    const dom = boot(fake, '#/todo/ask%3Aq2');
+    await signIn(dom);
+    const d = dom.window.document;
+    byText(d, 'A (recommended)').click();
+    await tick(80);
+    expect(flash(d)).toContain('one more thing');
+    // the first question was answered with B elsewhere; this page still shows it
+    fake.asks = [{ ...ask('q1', 't1', 'direction'), status: 'answered', answer: { choice: 'B', text: 'from Friday' } }] as never;
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    dom.window.location.hash = '#/todo/ask%3Aq1';
+    await tick(80);
+    byText(d, 'A (recommended)').click();
+    await tick(80);
+    expect(flash(d)).toBe('First task: ' + NOT_STORED + 'B: from Friday');
+    fake.todoItems = [];
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(80);
+    expect(flash(d)).toBe('First task: ' + NOT_STORED + 'B: from Friday');
+    expect(flash(d)).not.toContain('one more thing');
+  });
+
+  it('the line of an answer before ends with the next press on the same view', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1'), item('ask:q2', { title: 'Second task', taskId: 't2' })];
+    fake.answerTodoRes = { ok: true, itemId: 'ask:q1', taskId: 't1', state: 'ready', outcome: 'answered', choice: 'A', since: [{ taskId: 't1', seq: 1, at: 'x', text: 'one more thing' }] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    fake.todoItems = [item('ask:q2', { title: 'Second task', taskId: 't2' })];
+    byText(d, 'A (recommended)').click();
+    await tick(80);
+    expect(flash(d)).toContain('one more thing');
+    fake.asks = [{ ...ask('q2', 't2', 'direction'), status: 'answered', answer: { choice: 'B' } }] as never;
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    byText(d, 'A (recommended)').click();
+    await tick(80);
+    expect(flash(d)).toBe('Second task: ' + NOT_STORED + 'B');
+    expect(flash(d)).not.toContain('one more thing');
+  });
+
+  it('a refused press is never told as done, not even when the same answer stands; what stands is not guessed when it cannot be read', async () => {
+    const run = async (asks: unknown[]) => {
+      const fake = fresh();
+      fake.todoItems = [item('ask:q1')];
+      fake.answerTodoRes = { ok: false, reason: 'not-open' };
+      const dom = boot(fake, '#/todo');
+      await signIn(dom);
+      fake.asks = asks as never;
+      byText(dom.window.document, 'A (recommended)').click();
+      await tick(80);
+      return flash(dom.window.document);
+    };
+    const row = (over: object) => ({ ...ask('q1', 't1', 'direction'), status: 'answered', ...over });
+    expect(await run([row({ answer: { choice: 'A' } })])).toBe('First task: ' + NOT_STORED + 'A');
+    expect(await run([row({ status: 'cancelled', answer: null })])).toBe('First task: ' + CLOSED + ' No answer is stored.');
+    expect(await run([])).toBe('First task: ' + CLOSED);
+  });
+
+  it('a notice that was seen elsewhere before: a second Seen is told as not stored', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:n1', { kind: 'read', input: { type: 'none', options: [] }, origin: { source: 'ask', askId: 'n1', askKind: 'notice', ownerKind: 'task', ownerId: 't1', question: 'The bake is done.', options: ['seen'] } })];
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    byText(dom.window.document, 'Seen').click();
+    await tick(80);
+    expect(flash(dom.window.document)).toBe('First task: ' + CLOSED);
+  });
+
+  it('the line of an answer before ends with the first tap of a question that needs two', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1'), item('ask:q2', { title: 'Second task', taskId: 't2', reversible: false })];
+    fake.answerTodoRes = { ok: true, itemId: 'ask:q1', taskId: 't1', state: 'ready', outcome: 'answered', choice: 'A', since: [{ taskId: 't1', seq: 1, at: 'x', text: 'one more thing' }] };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    fake.todoItems = [item('ask:q2', { title: 'Second task', taskId: 't2', reversible: false })];
+    byText(d, 'A (recommended)').click();
+    await tick(80);
+    expect(flash(d)).toContain('one more thing');
+    byText(d, 'A (recommended)').click();
+    await tick(20);
+    expect(byText(d, 'Tap again to confirm: A (recommended)')).toBeTruthy();
+    expect(flash(d)).not.toContain('one more thing');
+    expect(fake.calls.filter((c) => c.op === 'answerTodo')).toHaveLength(1);
+  });
+
+  it('typed words stay after a refusal, also when their item is gone, until they are deleted or stored', async () => {
+    const fake = fresh();
+    const words = { origin: { ...item('ask:q1').origin, words: 'question' } };
+    fake.todoItems = [item('ask:q1', words)];
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    fake.asks = [{ ...ask('q1', 't1', 'direction'), status: 'answered', answer: { text: 'soon' } }] as never;
+    const dom = boot(fake, '#/todo/ask%3Aq1');
+    await signIn(dom);
+    const d = dom.window.document;
+    const type = (sel: string, text: string) => { const f = d.querySelector(sel) as HTMLInputElement; f.value = text; f.dispatchEvent(new dom.window.Event('input')); };
+    const field = (sel: string) => (d.querySelector(sel) as HTMLInputElement).value;
+    const HAND = '#page input[aria-label="Hand to (actor)"]';
+    const read = async () => { dom.window.dispatchEvent(new dom.window.Event('hashchange')); await tick(80); };
+    type('#page textarea', ' soon ');
+    type(HAND, 'person:a');
+    byText(d, 'Send my own answer').click();
+    await tick(80);
+    expect(flash(d)).toBe('First task: ' + NOT_STORED + 'soon');
+    expect([field('#page textarea'), field(HAND)]).toEqual([' soon ', 'person:a']);
+    // the item leaves the list: the words are shown on their own, on its page and in the list
+    fake.todoItems = [];
+    await read();
+    const left = () => [...d.querySelectorAll('#answers-open .kw-own-answer')].map((n) => n.textContent);
+    expect(left().sort()).toEqual([' soon ', 'person:a']);
+    dom.window.location.hash = '#/todo';
+    await tick(80);
+    expect(left().sort()).toEqual([' soon ', 'person:a']);
+    // one is deleted by the reader, the other comes back into its field with the item and is stored
+    [...d.querySelectorAll('#answers-open button')].map((b) => b as HTMLElement)[left().indexOf('person:a')]!.click();
+    await tick(20);
+    expect(left()).toEqual([' soon ']);
+    fake.todoItems = [item('ask:q1', words)];
+    fake.answerTodoRes = undefined;
+    await read();
+    expect(d.getElementById('answers-open')!.hidden).toBe(true);
+    expect(field('#page textarea')).toBe(' soon ');
+    fake.todoItems = [];
+    byText(d, 'Send my own answer').click();
+    await tick(80);
+    expect(d.getElementById('answers-open')!.hidden).toBe(true);
+    expect(d.getElementById('page')!.textContent).toContain('Nothing waits for you.');
+  });
+
+  it('a press on a button is always a new request; only sending exactly this again uses the id again, also after the list was read again', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1')];
+    fake.failOps.add('answerTodo');
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    const press = async (b: string) => { byText(d, b).click(); await tick(80); };
+    await press('A (recommended)');
+    expect(flash(d)).toContain('First task: No answer came (boom). It is not known whether this was stored.');
+    await press('A (recommended)');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(80);
+    ([...d.querySelectorAll('#answers-open button')] as HTMLButtonElement[]).find((b) => b.textContent === 'Send exactly this again')!.click();
+    await tick(80);
+    const ids = fake.calls.filter((c) => c.op === 'answerTodo').map((c) => c.req.commandId);
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(ids[2]).toBe(ids[0]);
+  });
+
+  it('handed to one, to another and to the first again: three commands', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1')];
+    const dom = boot(fake, '#/todo/ask%3Aq1');
+    await signIn(dom);
+    const d = dom.window.document;
+    for (const who of ['person:a', 'person:b', 'person:a']) {
+      const to = d.querySelector('#page input[aria-label="Hand to (actor)"]') as HTMLInputElement;
+      to.value = who;
+      to.dispatchEvent(new dom.window.Event('input'));
+      byText(d, 'Hand over').click();
+      await tick(80);
+    }
+    const sent = fake.calls.filter((c) => c.op === 'assignTodo').map((c) => c.req);
+    expect(sent.map((r) => r.to)).toEqual(['person:a', 'person:b', 'person:a']);
+    expect(new Set(sent.map((r) => r.commandId)).size).toBe(3);
+  });
+
+  it('a second dismissal with another reason is told as not stored, with the reason that stands', async () => {
+    const fake = fresh();
+    fake.todoItems = cardItems();
+    fake.ownerCards = { cards: cardsFixture(), notes: [] };
+    fake.decisionRow = { id: 'd1', taskId: 't1', kind: 'decision', meta: decisionMeta };
+    fake.withdrawRes = { ok: false, reason: 'not-open' };
+    const dom = boot(fake, '#/decision/d1');
+    await signIn(dom);
+    await tick(60);
+    const d = dom.window.document;
+    const title = cardItems().find((i) => i.id === 'decision:d1')!.title;
+    const why = d.querySelector('#page .kw-todo-dismiss input') as HTMLInputElement;
+    why.value = 'not needed';
+    why.dispatchEvent(new dom.window.Event('input'));
+    fake.decisionRow = { id: 'd1', taskId: 't1', kind: 'decision', meta: { ...decisionMeta, state: 'withdrawn', closedAt: '2026-12-25T00:00:00.000Z', closedBy: 'user', closeReason: 'a duplicate' } };
+    byText(d, 'Dismiss (wrong request)').click();
+    await tick(80);
+    expect(fake.calls.filter((c) => c.op === 'withdrawDecision').map((c) => c.req)).toMatchObject([{ id: 'd1', reason: 'not needed', commandId: expect.stringMatching(/^web:/) }]);
+    expect(flash(d)).toBe(title + ': ' + CLOSED + ' No answer is stored. Dismissed: a duplicate');
+  });
+
+  it('an irreversible answer needs a second tap; a refusal is told at the top of the page', async () => {
     const fake = fresh();
     fake.todoItems = [item('ask:q1', { reversible: false })];
     fake.answerTodoRes = { ok: false, reason: 'not-open' };
@@ -740,7 +1138,7 @@ describe('the todo page in a DOM', () => {
     byText(d, 'B').click();
     await tick(60);
     expect(fake.calls.filter((c) => c.op === 'answerTodo')).toHaveLength(1);
-    expect(d.getElementById('page')!.textContent).toContain('This item is not open any more.');
+    expect(flash(d)).toContain(CLOSED);
   });
 
   it('the detail of an item, and an id that is not open any more', async () => {
@@ -907,7 +1305,7 @@ describe('the todo page in a DOM', () => {
     fake.answerTodoRes = { ok: false, reason: 'not-open' };
     byText(d, 'Send my own answer').click();
     await tick();
-    expect(d.getElementById('page')!.textContent).toContain('This item is not open any more.');
+    expect(flash(d)).toContain(CLOSED);
     expect(field().value).toBe(words); // a refusal keeps the draft
     fake.answerTodoRes = undefined;
     fake.todoItems = [];
@@ -918,7 +1316,7 @@ describe('the todo page in a DOM', () => {
     await tick(80);
     const calls = fake.calls.filter((c) => c.op === 'answerTodo');
     expect(calls).toHaveLength(2); // the refused one and one more
-    expect(calls[1]!.req).toMatchObject({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', text: words });
+    expect(calls[1]!.req).toMatchObject({ commandId: expect.stringMatching(/^web:/), itemId: 'decision:d1', text: words });
     expect(calls[1]!.req.choice).toBeUndefined();
     expect(d.querySelector('#page .kw-own-answer')!.textContent).toBe(words);
     expect(d.querySelector('#page textarea')).toBeNull();

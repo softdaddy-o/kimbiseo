@@ -73,6 +73,7 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
   ];
   const sectionTitles = (): string[] => all(report, `\\bsec\\(\\s*'[^']*',\\s*${QUOTED}`);
   const none = (): string[] => [];
+  const reasons = (): string[] => all(/var REASONS = \{([\s\S]*?)\n  \};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`);
   /** The key source of each argument that is not a literal. `none`: the text of the markup (read above) or a text of the owner's own data. */
   const indirect: Record<string, () => string[]> = {
     'document.title': none,
@@ -103,7 +104,8 @@ export function webStringUses(): { keys: string[]; unknown: string[] } {
     'TD.OWN_WORDS': () => [OWN_WORDS],
     'say.key': () => [...all(contracts('attention-text.ts'), `tr\\(${QUOTED}`).filter((k) => k.startsWith('The task ')), ...Object.values(OPTION_LABELS)],
     'say.vals[k]': () => Object.values(STATUS_PHRASES),
-    'TD.reasonText(todoState.reason)': () => all(/var REASONS = \{([\s\S]*?)\n  \};/.exec(source('../src/web/todo-logic.ts'))![1]!, `:\\s*${QUOTED}`),
+    'REVIEW_LABELS[id]': () => values('REVIEW_LABELS'),
+    'root.KimTodo.reasonText(reason)': reasons,
     't.label': () => ['In review', 'Question open'],
     'r.label': () => {
       const card = contracts('owner-card.ts');

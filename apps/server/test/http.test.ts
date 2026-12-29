@@ -150,7 +150,7 @@ describe('the chat page of the http entrance (CH3)', () => {
   type Core = {
     call(op: string, req: unknown): Promise<any>;
     send(text: string, taskId: string | null, commandId?: string): Promise<any>;
-    answer(ask: unknown, typed: string, reason?: string): Promise<string>;
+    answerFor(ask: unknown, typed: string, reason?: string, own?: boolean): { ok: boolean; answer?: object };
     load(): Promise<any>;
   };
 
@@ -224,9 +224,11 @@ describe('the chat page of the http entrance (CH3)', () => {
     expect(state.questions[0]).toMatchObject({ question: 'Which way?', options: ['a', 'b'] });
     expect(state.waiting.map((w: { text: string }) => w.text)).toContain('please add a retry');
     expect(Object.values(state.tasks).flat().map((x: any) => x.id)).toContain(taskId);
-    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered: task .* is now ready/);
-    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered/); // the second press
-    expect(await core.answer(state.questions[0], 'a')).toMatch(/already answered/);
+    const press = (choice: string, commandId: string) => core.call('answerTodo', { commandId, actor: 'user', itemId: `ask:${(state.questions[0] as { id: string }).id}`, choice });
+    expect(await press('b', 'web:1')).toMatchObject({ ok: true, state: 'ready' });
+    expect(await press('b', 'web:1')).toMatchObject({ ok: true }); // the same request again
+    expect(await press('b', 'web:2')).toMatchObject({ ok: false, reason: 'not-open' }); // the second press
+    expect(await press('a', 'web:3')).toMatchObject({ ok: false, reason: 'not-open' });
     const transitions = (await core.call('transitions', { taskId })) as Array<{ rule: string }>;
     expect(transitions.filter((r) => r.rule === 'V14')).toHaveLength(1);
     expect((await core.call('asks', { taskId }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
@@ -269,21 +271,62 @@ describe('the chat page of the http entrance (CH3)', () => {
     const asks = (await core.load()).questions as Array<{ id: string; taskId: string; options: string[] }>;
     expect(asks).toHaveLength(2);
     for (const a of asks) {
-      expect(await core.answer(a, '1')).toMatch(/^answered: task /);
+      expect(await core.call('answerTodo', { commandId: `web:${a.id}`, actor: 'user', itemId: `ask:${a.id}`, ...core.answerFor(a, '1').answer })).toMatchObject({ ok: true });
       expect((await core.call('asks', { taskId: a.taskId }))[0]).toMatchObject({ options: a.options, status: 'answered', answer: { choice: '1' }, answeredBy: 'user' });
     }
   }, 150_000);
 
-  it('an option with words is told as answered, although the database gives the fields back in another order', async () => {
-    const { core } = await pageWithQuestions([['go', 'stop']]);
-    const ask = (await core.load()).questions[0] as { id: string; taskId: string };
-    expect(await core.answer(ask, 'go', 'and tell me when it is done')).toMatch(/^answered: task /);
-    expect((await core.call('asks', { taskId: ask.taskId }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'go', text: 'and tell me when it is done' }, answeredBy: 'user' });
-    // the same answer again is no other answer; other words or another option are told as not recorded
-    expect(await core.answer(ask, 'go', ' and tell me when it is done ')).toMatch(/^answered: task /);
-    expect(await core.answer(ask, 'go', 'at once')).toMatch(/^already answered: .* this answer was not recorded$/);
-    expect(await core.answer(ask, 'go')).toMatch(/^already answered: /);
-    expect(await core.answer(ask, 'stop', 'and tell me when it is done')).toMatch(/^already answered: /);
+  it('on the to-do page each press is judged by what is there now: another option is refused and what stands is known (question, notice, decision); a question goes back to the one it was handed to first', async () => {
+    const { core, root } = await pageWithQuestions([['stop', 'go'], ['x', 'y']]);
+    const T = root.KimTodo;
+    const items = ((await core.call('todo', {})) as any[]).filter((x) => x.origin?.source === 'ask');
+    const [first, second] = [items.find((x) => x.origin.options[0] === 'stop'), items.find((x) => x.origin.options[0] === 'x')];
+    let n = 0;
+    const press = (item: any, call: string, req: any, id = `web:${++n}`) => core.call(call, { commandId: id, actor: 'user', by: 'user', ...req });
+    const stored = async (item: any) => ((await core.call('asks', { taskId: item.taskId })) as any[])[0];
+    expect(await press(first, 'answerTodo', T.answerRequest(first, { choice: 'stop' }))).toMatchObject({ ok: true, choice: 'stop' });
+    const go = T.answerRequest(first, { choice: 'go' });
+    expect(await press(first, 'answerTodo', go)).toMatchObject({ ok: false, reason: 'not-open' });
+    // what stands is read as the page reads it, from the real ledger
+    const stands = async (item: any) => { const kept = T.itemOf(item); const read = T.readOf(kept); return T.standing(kept, read && await core.call(read.call, read.req)); };
+    expect(await stands(first)).toEqual({ answer: 'stop', closed: null, reason: '' });
+    expect(await stored(first)).toMatchObject({ status: 'answered', answer: { choice: 'stop' } });
+    for (const to of ['person:a', 'person:b', 'person:a']) {
+      expect(await press(second, 'assignTodo', T.assignRequest(second, to))).toMatchObject({ ok: true, assignee: to });
+      expect(await stored(second)).toMatchObject({ assignee: to });
+    }
+    const itemOf = async (id: string) => ((await core.call('todo', {})) as any[]).find((x) => x.id === id);
+    // a notice that was seen in another window: the second press is refused, and there is nothing to read
+    const notice = (await core.call('openNotice', { commandId: 'n1', taskId: second.taskId, key: 'k', text: 'The bake is done.', actor: 'user' })) as any;
+    const seen = await itemOf(`ask:${notice.askId}`);
+    const ack = T.answerRequest(seen, { ack: true });
+    expect(await press(seen, 'answerTodo', ack)).toMatchObject({ ok: true });
+    expect(await press(seen, 'answerTodo', ack)).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await stands(seen)).toBeNull();
+    // own words on a decision are stored as typed: other blanks are not told as stored; and a second dismissal names the reason of the first
+    const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'], effect: 'Does it.' });
+    const decision = { question: 'Which settings?', context: 'ctx', options: [opt('Keep'), opt('Change')], recommend: 'B', recommendWhy: 'cheap', reversible: true, whyNow: 'The bake blocks the next build.', waitCost: 'The build stays idle.', undo: 'Change the setting back and rebake.', evidence: [{ label: 'bake report', ref: 'report:r1' }], noImages: 'nothing to compare' };
+    const file = async (n: number) => { const r = (await core.call('fileDecision', { commandId: `d${n}`, taskId: second.taskId, by: 'user', decision })) as any; expect(r).toMatchObject({ ok: true }); return itemOf(`decision:${r.id}`); };
+    const words = await file(1);
+    const own = (text: string) => T.answerRequest(words, { own: true, text });
+    expect(await press(words, 'answerTodo', own('neither'))).toMatchObject({ ok: true });
+    expect(await press(words, 'answerTodo', own('  neither\n'))).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await stands(words)).toEqual({ answer: 'neither', closed: null, reason: '' });
+    const wrong = await file(2);
+    const dismiss = (reason: string) => T.dismissRequest(wrong, reason);
+    expect(await press(wrong, 'withdrawDecision', dismiss('a duplicate'))).toMatchObject({ ok: true });
+    expect(await press(wrong, 'withdrawDecision', dismiss('not needed'))).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await stands(wrong)).toEqual({ answer: null, closed: 'withdrawn', reason: 'a duplicate' });
+    // the same id again is told as stored by the ledger, the same words with a new id are not; own words are kept as typed, words with an option without the blanks around them
+    const lost = await file(3);
+    const say = T.answerRequest(lost, { own: true, text: ' as typed ' });
+    expect(await press(lost, 'answerTodo', say, 'web:l')).toMatchObject({ ok: true });
+    expect(await press(lost, 'answerTodo', say, 'web:l')).toMatchObject({ ok: true });
+    expect(await press(lost, 'answerTodo', say)).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(await stands(lost)).toEqual({ answer: ' as typed ', closed: null, reason: '' });
+    const noted = await file(4);
+    expect(await press(noted, 'answerTodo', { itemId: noted.id, choice: 'A', text: ' soon ' })).toMatchObject({ ok: true });
+    expect(await stands(noted)).toEqual({ answer: 'A: soon', closed: null, reason: '' });
   }, 150_000);
 });
 

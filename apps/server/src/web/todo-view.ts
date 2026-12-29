@@ -1,6 +1,6 @@
 // The todo page (#/todo, #/todo/<itemId>): draws what `KimTodo` (todo-logic.ts) decides. Part of the page script (a fragment put inside the page function
-// after the module pages). The page state, the groups, the buttons and the requests all come from the logic; this file only draws them and turns a click
-// into an event of the state table. Text goes in with `textContent` only. No backslash and no backtick, so it needs no escaping.
+// after the module pages). The page state, the groups, and the buttons come from the logic; this file draws them and turns a click into an event of the
+// state table. What becomes of a press is in requests.ts. Text goes in with `textContent` only. No backslash and no backtick, so it needs no escaping.
 
 /** The todo part of the page script. */
 export const TODO_VIEW_SCRIPT = `
@@ -25,69 +25,64 @@ export const TODO_VIEW_SCRIPT = `
     if (at === null) return;
     todoDisarm = { at: at, id: setTimeout(function () { todoDisarm = null; todoEvent({ type: 'disarm' }); }, TD.ARM_MS + 50) };
   }
-  /** One event of the state table; the effect it returns is the one call to make. */
+  /** One event of the state table. Returns the call to make, or null. */
   function todoEvent(ev) {
-    // A press ends the typing: a phone keeps the focus in the field when a button is tapped, and a focused field holds back the drawing of what the press did.
-    var typing = document.activeElement;
-    if (ev.type === 'press' && typing && (typing.tagName === 'INPUT' || typing.tagName === 'TEXTAREA') && $('page').contains(typing)) typing.blur();
     var r = TD.step(todoState, ev, Date.now());
     var changed = r.state !== todoState;
     todoState = r.state;
     todoSyncTimer();
-    if (r.effect) todoRun(r.effect);
     if (changed) drawTodoNow();
+    return r.effect;
   }
-  /** Leaving the page or opening another item: ends an arm and a shown refusal. */
-  function todoLeave() { todoSince = []; if (todoState.armed || todoState.name === 'refused' || todoDisarm) todoEvent({ type: 'leave' }); }
+  /** Leaving the page or opening another item: a first tap is over. */
+  function todoLeave() { if (todoState.armed) todoEvent({ type: 'leave' }); }
 
-  function todoRun(effect) {
-    if (effect.call === 'todo') { refresh(); return; }
-    var req = Object.assign({ actor: AUTHOR, by: AUTHOR }, effect.req);
-    core.mod('ledger', effect.call, req).then(function (res) {
-      if (res && res.ok) { todoSince = res.since || []; delete todoWords[effect.req.itemId]; todoEvent({ type: 'ok' }); } else todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: res && res.reason ? res.reason : 'refused' });
-    }, function (e) { todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: e.message }); });
+  var TODO_FIELD = { answerTodo: 'own', withdrawDecision: 'dismiss', assignTodo: 'assign' }; // the field whose words a call carries
+  /** A press on a button: the first tap of two, or the request (requests.ts). ev: what the state table needs besides the item. */
+  function todoPress(item, ev) {
+    answerTap();
+    var effect = todoEvent(Object.assign({ type: 'press', item: item }, ev));
+    if (!effect) return;
+    var req = effect.req; var kept = TD.itemOf(item);
+    var words = effect.call === 'assignTodo' ? req.to : effect.call === 'withdrawDecision' ? req.reason : req.text;
+    var name = effect.call === 'assignTodo' ? T('Hand over') : effect.call === 'withdrawDecision' ? T('Dismiss (wrong request)') : req.ack ? T('Seen') : req.acceptRecommended ? TD.controls(item).acceptLabel || T('Accept the recommended answer') : null;
+    var shown = name === null ? TD.inWords(kept, req.choice, words) : name + (words ? ': ' + words : '');
+    answers.press(kept, effect.call, Object.assign({ actor: AUTHOR, by: AUTHOR }, req), TODO_FIELD[effect.call], words !== undefined, shown);
   }
-
-  var todoWords = {};
-  var todoSince = []; // what coordinators wrote after the sentence the last answer was given to (question-brief.md)
+  function todoField(item, field, node) { return answerField(node, TD.itemOf(item), field); }
   function todoItemById(id) { var rows = (todoData && todoData.items) || []; for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i]; return null; }
 
   function todoButtons(item) {
     var c = TD.controls(item);
     var box = el('div', 'kw-todo-actions');
-    var busy = todoState.name === 'answering';
-    // A question takes the owner's words with a choice (feedback on a result, what to do next, a note) or alone, as the answer. The draft is kept per item.
+    // A question takes the owner's words with a choice (feedback on a result, what to do next, a note) or alone, as the answer.
     var wordsBox = null;
     if (c.own) {
-      wordsBox = el('textarea'); wordsBox.value = todoWords[item.id] || ''; wordsBox.placeholder = c.own === 'review' ? T('Your words (feedback, or what to do next)') : T('Write your own answer'); wordsBox.setAttribute('aria-label', T('Your own answer'));
-      wordsBox.disabled = busy;
-      wordsBox.addEventListener('input', function () { todoWords[item.id] = wordsBox.value; });
+      wordsBox = todoField(item, 'own', el('textarea')); wordsBox.placeholder = c.own === 'review' ? T('Your words (feedback, or what to do next)') : T('Write your own answer'); wordsBox.setAttribute('aria-label', T('Your own answer'));
     }
     var armed = todoState.armed && todoState.armed.itemId === item.id ? todoState.armed.what : null;
-    function press(what, input, label, primary) {
+    function press(what, input, label, primary, allows) {
       var again = armed === what;
-      var b = UI.button({ variant: primary ? 'primary' : 'ghost', label: again ? T('Tap again to confirm') + ': ' + label : label, onClick: function () { todoEvent({ type: 'press', item: item, what: what, input: wordsBox ? Object.assign({}, input, { text: wordsBox.value }) : input }); } });
-      b.disabled = busy;
-      box.appendChild(b);
-      return b;
+      var b = UI.button({ variant: primary ? 'primary' : 'ghost', label: again ? T('Tap again to confirm') + ': ' + label : label, onClick: function () {
+        if (wordsBox) wordsBox.kwRead();
+        todoPress(item, { what: what, input: wordsBox ? Object.assign({}, input, { text: wordsBox.value }) : input });
+      } });
+      box.appendChild(answerButton(b, item, allows));
     }
     if (c.kind === 'choice') c.options.forEach(function (o) { press('choice:' + o.id, { choice: o.id }, (o.label || o.id) + (o.recommended ? ' (' + T('recommended') + ')' : ''), o.recommended); });
     if (c.accept) press('accept', { acceptRecommended: true }, c.acceptLabel || T('Accept the recommended answer'), !!c.acceptLabel);
     if (c.own) {
-      var hint = el('p', 'meta kw-own-hint');
+      var judged = function () { return TD.ownWords(wordsBox.value, c.own); };
+      var hint = el('p', 'meta kw-own-hint'); hint.setAttribute('data-answer', item.id);
+      hint.kwSync = function () { var w = judged(); hint.textContent = T(w.hint, w.max ? { max: w.max } : null); };
+      hint.kwSync();
       box.appendChild(wordsBox); box.appendChild(hint);
-      var send = press('own', { own: true }, T('Send my own answer'), true);
-      var judge = function () { var w = TD.ownWords(wordsBox.value, c.own); hint.textContent = T(w.hint, w.max ? { max: w.max } : null); send.disabled = busy || !w.send; };
-      wordsBox.addEventListener('input', judge); judge();
+      press('own', { own: true }, T('Send my own answer'), true, function () { return judged().send; });
     }
     if (c.ack) press('ack', { ack: true }, T('Seen'), true);
     if (c.kind === 'value') box.appendChild(el('p', 'meta', T('To give a value for each item, use') + ' kim todo answer ' + item.id));
     if (c.kind === 'none' && !c.ack) box.appendChild(el('p', 'meta', T('This item is completed by its own fact, not by an answer.')));
     return box;
-  }
-  function todoRefusal(item) {
-    if (todoState.name !== 'refused' || todoState.itemId !== item.id) return null;
-    return el('p', 'bad', T(TD.reasonText(todoState.reason)));
   }
   function todoDue(item) {
     if (!item.dueAt) return null;
@@ -156,7 +151,6 @@ export const TODO_VIEW_SCRIPT = `
     if (item.kind === 'answer' && todoData && todoData.reports) { var list = todoData.reports[item.taskId || item.projectId] || []; var rs = list.filter(function (a) { return a && a.kind === 'report'; }).sort(function (a, b) { return Date.parse(b.registeredAt || '') - Date.parse(a.registeredAt || ''); }); var a = rs[0]; if (a) { var meta = a.meta && typeof a.meta === 'object' ? a.meta : {}; var modified = typeof meta.modifiedAt === 'string' ? meta.modifiedAt : null; var attached = a.registeredAt || null; var line = el('p', 'meta'); var href = a.taskId ? '#/doc/' + encodeURIComponent(a.taskId) + '/' + encodeURIComponent(a.id) : (typeof a.path === 'string' && /^https?:\\/\\//i.test(a.path) ? a.path : null); if (href) { var link = el('a', '', T('Latest report')); link.href = href; line.appendChild(link); } else line.appendChild(document.createTextNode(T('Latest report'))); line.appendChild(document.createTextNode(' ' + (modified && attached && Date.parse(modified) > Date.parse(attached) ? T('attached after file update') + ' ' : ''))); if (modified) line.appendChild(timeCell(modified)); if (modified) line.appendChild(document.createTextNode(' / ')); line.appendChild(timeCell(attached)); card.appendChild(line); } }
     var d = todoDue(item); if (d) card.appendChild(d);
     card.appendChild(todoButtons(item));
-    var r = todoRefusal(item); if (r) card.appendChild(r);
     return card;
   }
   /** One decision: the fields of kim decision show, then the buttons of the item while it is open (the same answer path as kim todo answer). */
@@ -169,7 +163,7 @@ export const TODO_VIEW_SCRIPT = `
     if (dc) {
       box.appendChild(drawCard(dc));
       if (v.taskId) { var t0 = el('a', '', ref(v.taskId)); t0.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t0]])); }
-      box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item)); var r0 = todoRefusal(item); if (r0) box.appendChild(r0);
+      box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item));
       return;
     }
     box.appendChild(el('p', '', v.context));
@@ -186,16 +180,15 @@ export const TODO_VIEW_SCRIPT = `
     if (v.result && v.result.answer) { box.appendChild(el('p', '', T('Decided') + ': ' + T('Your own answer') + ' - ' + when(v.result.at))); box.appendChild(el('p', 'kw-own-answer', v.result.answer)); }
     if (v.result && !v.result.chosen && !v.result.answer) box.appendChild(el('p', 'meta', (v.result.dismissed ? T('Dismissed') : T('Withdrawn')) + ' ' + when(v.result.at) + (v.result.reason ? ': ' + v.result.reason : '')));
     if (v.taskId) { var t = el('a', '', ref(v.taskId)); t.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t]])); }
-    if (item && v.state === 'open') { box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item)); var r = todoRefusal(item); if (r) box.appendChild(r); }
+    if (item && v.state === 'open') { box.appendChild(todoButtons(item)); box.appendChild(dismissForm(item)); }
   }
   /** A decision filed by mistake is closed here with an optional reason; the one who filed it reads the reason in the task. */
   function dismissForm(item) {
     var f = el('div', 'kw-todo-dismiss');
     f.appendChild(el('p', 'meta', T('Wrong request? Dismiss it; the one who filed it sees your reason.')));
-    var inp = document.createElement('input'); inp.type = 'text'; inp.maxLength = 200; inp.setAttribute('aria-label', T('Reason for dismissing')); inp.placeholder = T('Reason (optional)');
-    var b = UI.button({ variant: 'ghost', label: T('Dismiss (wrong request)'), onClick: function () { todoEvent({ type: 'press', item: item, what: 'dismiss', input: { dismiss: true, reason: inp.value } }); } });
-    b.disabled = todoState.name === 'answering';
-    f.appendChild(inp); f.appendChild(b);
+    var inp = todoField(item, 'dismiss', document.createElement('input')); inp.type = 'text'; inp.maxLength = 200; inp.setAttribute('aria-label', T('Reason for dismissing')); inp.placeholder = T('Reason (optional)');
+    var b = UI.button({ variant: 'ghost', label: T('Dismiss (wrong request)'), onClick: function () { inp.kwRead(); todoPress(item, { what: 'dismiss', input: { dismiss: true, reason: inp.value } }); } });
+    f.appendChild(inp); f.appendChild(answerButton(b, item));
     return f;
   }
   function todoDetail(box, item, id) {
@@ -215,12 +208,10 @@ export const TODO_VIEW_SCRIPT = `
     box.appendChild(UI.kv(pairs));
     var d = todoDue(item); if (d) box.appendChild(d);
     box.appendChild(todoButtons(item));
-    var r = todoRefusal(item); if (r) box.appendChild(r);
     if (o.source === 'ask') {
-      var to = el('input', ''); to.type = 'text'; to.placeholder = T('Hand to (actor)'); to.setAttribute('aria-label', T('Hand to (actor)'));
-      var go = UI.button({ variant: 'ghost', label: T('Hand over'), onClick: function () { if (to.value.trim() !== '') todoEvent({ type: 'press', item: item, what: 'assign:' + to.value.trim(), assign: to.value.trim() }); } });
-      go.disabled = todoState.name === 'answering';
-      var form = el('div', 'kw-todo-actions'); form.appendChild(to); form.appendChild(go); box.appendChild(form);
+      var to = todoField(item, 'assign', el('input', '')); to.type = 'text'; to.placeholder = T('Hand to (actor)'); to.setAttribute('aria-label', T('Hand to (actor)'));
+      var go = UI.button({ variant: 'ghost', label: T('Hand over'), onClick: function () { to.kwRead(); if (to.value.trim() !== '') todoPress(item, { what: 'assign:' + to.value.trim(), assign: to.value.trim() }); } });
+      var form = el('div', 'kw-todo-actions'); form.appendChild(to); form.appendChild(answerButton(go, item)); box.appendChild(form);
     }
   }
 
@@ -243,7 +234,7 @@ export const TODO_VIEW_SCRIPT = `
   function drawTodoNow() {
     if (!todoData || !todoOnPage()) return; // a late answer or timer never draws into another page
     var box = $('page');
-    var sig = JSON.stringify([todoData, todoState, todoSince]);
+    var sig = JSON.stringify([todoData, todoState]);
     if (sig === todoDraw && box.querySelector('.kw-todo')) return;
     if (box.contains(document.activeElement) && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') && box.querySelector('.kw-todo')) return; // a field being typed in is not redrawn under the hand
     todoDraw = sig;
@@ -256,12 +247,6 @@ export const TODO_VIEW_SCRIPT = `
     page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null, actor: todoData.actor })));
     if (!todoData.arg) page.appendChild(todoPicker());
     if (todoState.name === 'failed') page.appendChild(el('p', 'bad', T('The list could not be read: {reason}', { reason: todoState.reason || '' })));
-    if (todoSince.length > 0) {
-      var news = el('div', 'card');
-      news.appendChild(el('p', '', T('Your answer was taken. This was written after the question you answered:')));
-      var newsList = el('ul', 'kw-card-list'); todoSince.forEach(function (x) { var nl = el('li', ''); var na = el('a', '', ref(x.taskId)); na.href = '#/item/' + encodeURIComponent(x.taskId); nl.appendChild(na); nl.appendChild(document.createTextNode(' ' + x.text)); newsList.appendChild(nl); });
-      news.appendChild(newsList); page.appendChild(news);
-    }
     if (!todoData.items) { if (todoState.name !== 'failed') page.appendChild(el('p', 'meta', T('Loading'))); box.appendChild(page); return; }
     if (todoData.arg) todoDetail(page, todoItemById(todoData.arg), todoData.arg);
     else {
@@ -280,7 +265,7 @@ export const TODO_VIEW_SCRIPT = `
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
     if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision, reports: todoData.reports, anyone: todoData.anyone }; drawTodoNow(); return; }
     todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision, reports: data.reports, cards: data.cards || null, anyone: data.anyone };
-    todoEvent({ type: 'response' });
+    todoEvent({ type: 'response', ids: (data.items || []).map(function (i) { return i.id; }) });
     drawTodoNow();
   }
 `;

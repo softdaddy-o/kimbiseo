@@ -1,5 +1,5 @@
 import { ACTION_KINDS, ACTION_OF_ASK } from '@kimbiseo/contracts';
-import { reportSlots, sameAnswer } from '@kimbiseo/contracts';
+import { reportSlots } from '@kimbiseo/contracts';
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
@@ -8,6 +8,8 @@ import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
 import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
+import { REQUESTS_SCRIPT } from './web/requests.js';
+import { REQUESTS_VIEW_SCRIPT } from './web/requests-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
 import { PAGE_STYLE } from './web/style.js';
 import { THEME_SCRIPT } from './web/theme.js';
@@ -26,7 +28,6 @@ const ASK_ACTIONS = JSON.stringify(ACTION_OF_ASK);
 /** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
 export const CHAT_SCRIPT = `
 ${reportSlots.toString()}
-${sameAnswer.toString()}
 (function (root) {
   'use strict';
   var STR = root.KIM_STRINGS || {};
@@ -47,6 +48,7 @@ ${sameAnswer.toString()}
 
   var ASK_ACTION = ${ASK_ACTIONS};
   function isReview(ask) { return ASK_ACTION[ask.kind] === 'review'; }
+${REQUESTS_SCRIPT}
   function makeCore(env) {
     // The last answer of each query with its tag: the server answers 304 when nothing changed, so an unchanged page costs no body.
     var held = {};
@@ -69,7 +71,9 @@ ${sameAnswer.toString()}
         changed = true;
         return msg.res;
       }
-      throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+      var failed = new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+      failed.turnedAway = res.status >= 400 && res.status < 500 && !/response invalid/.test(failed.message); // the server turned the request away; after anything else nobody knows how far it got
+      throw failed;
     }
     function call(op, req) { return callMod('ledger', env.major, op, req); }
     /** The address of a document that is shown in a frame (the frame cannot send the token, so the server signs an address that works for a few minutes). */
@@ -158,21 +162,6 @@ ${sameAnswer.toString()}
       return { ok: true, answer: why !== '' ? { choice: typed, text: why } : { choice: typed } };
     }
 
-    /** One V14 answer. The command id is the question (the same as the command line), so a second press or the same answer from the terminal writes nothing. */
-    async function answer(ask, typed, reason, own) {
-      var a = answerFor(ask, typed, reason, own);
-      if (!a.ok) return a.reason;
-      if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
-      var task = await call('get', { id: ask.taskId });
-      if (!task) return 'no such task ' + ref(ask.taskId);
-      var r = await call('transition', { commandId: 'chat-answer:' + ask.id, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
-      if (!r.ok) return 'the answer was refused: ' + r.reason;
-      var stored = (await call('asks', { taskId: ask.taskId, limit: 1000 })).filter(function (x) { return x.id === ask.id; })[0];
-      if (stored && stored.status === 'answered' && !sameAnswer(stored.answer, a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
-      var since = ask.brief ? await call('writtenSince', { askId: ask.id, seenAt: ask.brief.at }).catch(function () { return []; }) : [];
-      return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state + (since.length > 0 ? '\\n' + T('Your answer was taken. This was written after the question you answered:') + since.map(function (s) { return '\\n' + ref(s.taskId) + ' ' + s.text; }).join('') : '');
-    }
-
     /** A result that is only a tool call written out is no summary (older runs kept such text): the page shows none rather than markup. */
     function cleanSummary(text) {
       if (text === null || text === undefined) return null;
@@ -250,7 +239,7 @@ ${sameAnswer.toString()}
         list.push(row);
       });
       var questions = await Promise.all(open.map(enrich));
-      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5], open: open.map(function (a) { return 'ask:' + a.id; }).concat((Array.isArray(results[8]) ? results[8] : []).map(function (i) { return i.id; })) };
     }
 
     /** One attached report with its text (the server checks the stored file and says whether it still matches its hash). */
@@ -258,7 +247,7 @@ ${sameAnswer.toString()}
     function takeChanged() { var c = changed; changed = false; return c; }
     /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
     function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, mediaAddress: mediaAddress, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, mediaAddress: mediaAddress, send: send, rename: rename, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -308,7 +297,27 @@ ${sameAnswer.toString()}
 
   var KIND_LABEL = {}; (function (labels) { Object.keys(labels).forEach(function (k) { KIND_LABEL[k] = T(labels[k]); }); })(${ASK_KIND_LABELS});
   var STATE_LABEL = { review: T('Result waiting for review'), asked: T('Waiting for your answer'), running: T('Running'), waiting: T('Waiting'), ready: T('Next'), backlog: T('Backlog'), held: T('Held'), done: T('Done') };
-  var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
+  var opened = {}; // question id -> true: the feedback field of a result card was opened
+  var REVIEW_LABELS = { approve: 'Finish as is', continue: 'Accept and continue', changes: 'Give feedback' };
+  /** The name an option has on its button. */
+  function optionLabel(ask, id) {
+    var o = ask.brief && ask.brief.options.filter(function (x) { return x.id === id; })[0];
+    return o ? o.label : isReview(ask) && REVIEW_LABELS[id] ? T(REVIEW_LABELS[id]) : id;
+  }
+  /** A question as the item it is on the to-do page too: the same draft and the same requests. */
+  function askItem(ask) {
+    var labels = {};
+    (isReview(ask) ? Object.keys(REVIEW_LABELS) : []).concat(ask.options).forEach(function (o) { labels[o] = optionLabel(ask, o); });
+    return { id: 'ask:' + ask.id, title: ask.title || T('Task {id}', { id: ref(ask.taskId) }), taskId: ask.taskId, kind: ASK_ACTION[ask.kind], labels: labels };
+  }
+  /** A press on a question card. typed, reason, own: see answerFor. */
+  function answerAsk(ask, item, typed, reason, own) {
+    var a = core.answerFor(ask, typed, reason, own);
+    if (!a.ok) { note(a.reason, true); return; }
+    var body = Object.assign({ actor: AUTHOR, itemId: item.id }, a.answer);
+    if (ask.brief) body.seenAt = ask.brief.at; // what was written after the sentence the reader saw comes back with the answer
+    answers.press(item, 'answerTodo', body, 'own', a.answer.text !== undefined, root.KimTodo.inWords(item, a.answer.choice, a.answer.text));
+  }
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
   /** The first n lines that say something, blank lines between them kept (so paragraphs and fences stay whole); more text ends with a line of dots. */
@@ -325,10 +334,10 @@ ${sameAnswer.toString()}
     box.textContent = '';
     list.forEach(function (ask) {
       var card = el('li', 'card');
+      var item = askItem(ask);
       var review = isReview(ask);
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
-      card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
-      var labelOf = function (id, other) { var o = ask.brief && ask.brief.options.filter(function (x) { return x.id === id; })[0]; return o ? o.label : other; };
+      card.appendChild(el('p', 'q', item.title));
       if (ask.brief) {
         card.appendChild(el('p', '', ask.brief.what));
         if (ask.newer) card.appendChild(el('p', 'meta', T('Something was said after this was written; it is being read for.')));
@@ -348,7 +357,7 @@ ${sameAnswer.toString()}
         }
         card.appendChild(el('strong', 'kw-card-label', T('Options')));
         card.appendChild(ways);
-        card.appendChild(el('p', '', T('Recommended') + ': ' + labelOf(ask.brief.recommend, '') + '. ' + ask.brief.recommendWhy));
+        card.appendChild(el('p', '', T('Recommended') + ': ' + optionLabel(ask, ask.brief.recommend) + '. ' + ask.brief.recommendWhy));
       }
       // The points above say what the result shows; its own summary and files stay with the run below.
       if (review && !(ask.brief && ask.brief.checks && ask.brief.checks.length > 0)) {
@@ -361,53 +370,37 @@ ${sameAnswer.toString()}
         if (ask.headline && ask.decision !== 'run-question') card.appendChild(el('p', 'meta', ask.question));
       }
       var actions = el('div', 'actions');
-      var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
-      var words = null; // the text field of the card, when it has one beside its buttons
+      var area = answerField(el('textarea'), item, 'own'); // the one field of the card
+      var button = function (cls, label, onPress, allows) { var b = el('button', cls, label); b.type = 'button'; b.addEventListener('click', function () { area.kwRead(); answerTap(); onPress(); }); return answerButton(b, item, allows); };
       /** Presses an option. What is typed on the card goes with it, whichever button it is. */
-      var press = function (option) { send(option, words === null ? undefined : words.value, false); };
-      var send = function (typed, reason, own) {
-        lock();
-        core.answer(ask, typed, reason, own).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m.split('\\n')[0])); refresh(); }, function (e) { note(e.message, true); refresh(); });
-      };
+      var press = function (option) { answerAsk(ask, item, option, area.value, false); };
+      var sendOwn = function () { answerAsk(ask, item, area.value, undefined, true); };
+      var typed = function () { return area.value.trim() !== ''; };
       if (review) {
-        var ok = el('button', 'primary', labelOf('approve', T('Finish as is'))); ok.type = 'button';
-        ok.addEventListener('click', function () { press('approve'); });
-        var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var why = words = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the feedback'));
-        var ch = el('button', '', dr.open ? T('Send feedback') : labelOf('changes', T('Give feedback'))); ch.type = 'button';
-        ch.addEventListener('click', function () {
-          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send feedback'); return; }
-          press('changes');
-        });
-        var go = el('button', '', labelOf('continue', T('Accept and continue'))); go.type = 'button';
-        go.addEventListener('click', function () {
-          if (why.hidden) { why.hidden = false; dr.open = true; why.placeholder = T('Say what to do next'); why.focus(); ch.textContent = T('Send feedback'); return; }
-          if (String(why.value).trim() === '') { note(T('Say what to do next: Accept and continue needs your words.'), true); return; }
+        var isOpen = opened[ask.id] === true || area.value !== '';
+        var ok = button('primary', optionLabel(ask, 'approve'), function () { press('approve'); });
+        area.hidden = !isOpen; area.placeholder = T('Say what must change'); area.setAttribute('aria-label', T('Reason for the feedback'));
+        var show = function () { area.hidden = false; ch.textContent = T('Send feedback'); };
+        var openField = function () { show(); opened[ask.id] = true; area.focus(); };
+        var sync = area.kwSync; area.kwSync = function () { sync(); if (area.hidden && area.value !== '') show(); }; // words that a press would send are always in sight
+        var ch = button('', isOpen ? T('Send feedback') : optionLabel(ask, 'changes'), function () { if (area.hidden) openField(); else press('changes'); });
+        var go = button('', optionLabel(ask, 'continue'), function () {
+          if (area.hidden) { area.placeholder = T('Say what to do next'); openField(); return; }
+          if (!typed()) { note(T('Say what to do next: Accept and continue needs your words.'), true); return; }
           press('continue');
         });
         actions.appendChild(ok); actions.appendChild(go); actions.appendChild(ch);
         card.appendChild(actions);
-        card.appendChild(why);
+        card.appendChild(area);
         if (!ask.brief) card.appendChild(el('p', 'meta', T('Finish as is closes the task as done. Accept and continue closes this result and goes on with the words you write as the next step. Give feedback sends the task back to work with your text.')));
       } else if (ask.options.length > 0) {
-        ask.options.forEach(function (o) {
-          var b = el('button', (ask.brief ? ask.brief.recommend : ask.recommend) === o ? 'primary' : '', labelOf(o, o));
-          b.type = 'button';
-          b.addEventListener('click', function () { press(o); });
-          actions.appendChild(b);
-        });
+        ask.options.forEach(function (o) { actions.appendChild(button((ask.brief ? ask.brief.recommend : ask.recommend) === o ? 'primary' : '', optionLabel(ask, o), function () { press(o); })); });
         card.appendChild(actions);
-        var od = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var own = words = el('textarea'); own.value = od.text; own.placeholder = T('Write your own answer'); own.setAttribute('aria-label', T('Your own answer'));
-        var sendOwn = el('button', '', T('Send my own answer')); sendOwn.type = 'button'; sendOwn.disabled = own.value.trim() === '';
-        own.addEventListener('input', function () { od.text = own.value; sendOwn.disabled = own.value.trim() === ''; });
-        sendOwn.addEventListener('click', function () { send(own.value, undefined, true); });
-        card.appendChild(own); card.appendChild(sendOwn);
+        area.placeholder = T('Write your own answer'); area.setAttribute('aria-label', T('Your own answer'));
+        card.appendChild(area); card.appendChild(button('', T('Send my own answer'), sendOwn, typed));
       } else {
-        var input = el('input'); input.type = 'text'; input.placeholder = T('Answer'); input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
-        var go = el('button', 'primary', T('Reply')); go.type = 'button';
-        go.addEventListener('click', function () { if (input.value.trim() !== '') send(input.value, undefined, true); });
-        actions.appendChild(input); actions.appendChild(go);
+        area.placeholder = T('Answer'); area.setAttribute('aria-label', 'answer to ' + ask.question);
+        actions.appendChild(area); actions.appendChild(button('primary', T('Reply'), function () { if (typed()) sendOwn(); }));
         card.appendChild(actions);
       }
       box.appendChild(card);
@@ -492,6 +485,7 @@ ${sameAnswer.toString()}
 
 ${BOARD_VIEW_SCRIPT}
 ${PAGES_VIEW_SCRIPT}
+${REQUESTS_VIEW_SCRIPT}
 ${TODO_VIEW_SCRIPT}
   /** The task being renamed (its id), so a refresh keeps the form open; null when no title is being edited. */
   var titleEdit = null;
@@ -769,6 +763,7 @@ ${TODO_VIEW_SCRIPT}
   function showView(r) {
     if (!(r.name === 'page' && r.key === 'todo')) todoLeave(); // the todo page's arm and timer end when it is left
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
+    drawAnswerBox(); // at once, also without a connection
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
     // The tab title: a task or a report names itself when it is drawn; its number stands until then.
@@ -810,6 +805,7 @@ ${TODO_VIEW_SCRIPT}
       // A successful request completes any explicit reauthentication attempt. Future 401s are transient.
       forgetOnUnauthorized = false;
       var state = res[0];
+      answers.read(state.open.concat(((r.key === 'todo' && res[2].items) || []).map(function (i) { return i.id; }))); // the to-do page can list items of others
       var mine = state.questions.length;
       $('nav-badge').textContent = mine > 0 ? String(mine) : '';
       $('nav-badge').hidden = mine === 0;
@@ -831,6 +827,7 @@ ${TODO_VIEW_SCRIPT}
       } else {
         renderConversation(state);
       }
+      drawAnswers();
       $('status').textContent = T('Connected');
       $('status').className = 'ok';
     }, function (e) {
@@ -890,7 +887,8 @@ ${TODO_VIEW_SCRIPT}
     shownDoc = null; docCache = null; $('doc').textContent = '';
     clearMedia(); // the players of the last account go too // the text of the last account's report goes too
     clearTimeout(timer);
-    if (forgetToken === true) store.del('kim.token');
+    if (forgetToken === true) { store.del('kim.token'); answers.forgetStorage(); }
+    todoLeave(); // a first tap is over
     $('app').hidden = true;
     $('login').hidden = false;
     $('login-note').textContent = message || '';
@@ -944,7 +942,8 @@ const BODY = `
     <p id="login-note" class="note bad" role="alert"></p>
   </section>
   <div id="app" hidden>
-    <p id="flash" class="note" role="status"></p>
+    <div id="flash" class="note" role="status"></div>
+    <ul id="answers-open" hidden></ul>
     <section id="view-board">
       <h2>Task board</h2>
       <div id="board-head" class="kw-board-head"></div>

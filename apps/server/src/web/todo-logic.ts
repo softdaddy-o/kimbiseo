@@ -126,11 +126,11 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     return { kind: c.kind, rows: c.rows, missing: c.missing || [], commands: (c.answerWith || []).map(function (l) { return String(l).replace(/\s+\[button: .*\]$/, ''); }) };
   }
 
-  /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, own (the owner's words alone, sent as typed), ack. The command id is made from the item, so a double tap is one answer. */
+  /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, own (the owner's words alone, sent as typed), ack. The command id is given at the press (requests.ts). */
   function answerRequest(item, input) {
-    var req = { commandId: 'todo-answer:' + item.id, itemId: item.id };
+    var req = { itemId: item.id };
     if (item.brief && item.brief.brief) req.seenAt = item.brief.brief.at;
-    if (input.ack) { req.commandId = 'todo-ack:' + item.id; req.ack = true; }
+    if (input.ack) req.ack = true;
     else if (input.acceptRecommended) req.acceptRecommended = true;
     else if (input.values) req.values = input.values;
     else if (input.own) { req.text = String(input.text); return req; }
@@ -139,14 +139,51 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     if (input.text && !input.ack && !input.values) { var said = String(input.text).trim(); if (said) req.text = said; }
     return req;
   }
-  /** Dismiss a decision filed by mistake: the owner closes it (D3) with an optional reason. The command id is made from the item, so a double tap is one dismissal. */
+  /** Dismiss a decision filed by mistake: the owner closes it (D3) with an optional reason. */
   function dismissRequest(item, reason) {
-    var req = { commandId: 'todo-dismiss:' + item.id, id: item.id.replace(/^decision:/, '') };
+    var req = { id: item.id.replace(/^decision:/, '') };
     var r = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
     if (r) req.reason = r;
     return req;
   }
-  function assignRequest(item, to) { return { commandId: 'todo-assign:' + item.id + ':' + to, itemId: item.id, to: to }; }
+  function assignRequest(item, to) { return { itemId: item.id, to: to }; }
+
+  /** The item as the requests of the page keep it (requests.ts): plain data, with the name of each option. */
+  function itemOf(item) {
+    var labels = {};
+    controls(item).options.forEach(function (o) { labels[o.id] = o.label || o.id; });
+    return { id: item.id, title: item.title, taskId: item.taskId || null, kind: item.kind, labels: labels };
+  }
+
+  /** The read that gives what is stored for an item of itemOf: the decision, or the questions of its task. Null when no read gives it: a question without a task, and a notice (it is no question). */
+  function readOf(item) {
+    if (item.id.indexOf('decision:') === 0) return { call: 'artifactsGet', req: { id: item.id.slice(9) } };
+    return item.taskId && item.kind !== 'read' ? { call: 'asks', req: { taskId: item.taskId, limit: 1000 } } : null;
+  }
+  /**
+   * What is stored on a closed item, only to be shown (got: what readOf(item) gave). It is never compared with what was pressed: whether a press was stored, the ledger alone
+   * says. answer: the stored answer in words, null when the item was closed without one; closed and reason: how a decision was taken back. Null when it is not known.
+   */
+  function standing(item, got) {
+    if (item.id.indexOf('decision:') === 0) {
+      var v = decisionView(got);
+      var r = v && v.result;
+      if (!r) return null;
+      if (r.chosen) return { answer: inWords(item, r.chosen, r.note), closed: null, reason: '' };
+      if (r.answer) return { answer: r.answer, closed: null, reason: '' };
+      return { answer: null, closed: r.dismissed ? 'dismissed' : 'withdrawn', reason: r.reason || '' };
+    }
+    var row = (got || []).filter(function (a) { return a.id === item.id.slice(4); })[0];
+    if (row && row.status === 'cancelled') return { answer: null, closed: null, reason: '' };
+    var words = row && row.status === 'answered' && row.answer ? inWords(item, row.answer.choice, row.answer.text) : '';
+    return words === '' ? null : { answer: words, closed: null, reason: '' };
+  }
+  /** A stored option by the name its button has, and the words that came with it. */
+  function inWords(item, choice, text) {
+    var shown = item.labels[choice];
+    if (choice && !shown && item.kind === 'answer') return ''; // a specification question keeps a code there, not one of its options
+    return [shown || choice, text].filter(function (x) { return typeof x === 'string' && x.trim() !== ''; }).join(': ');
+  }
 
   /** The reasons the ledger gives for a refusal, in words. A reason that is not known is shown as it is. */
   var REASONS = {
@@ -166,22 +203,19 @@ export const TODO_LOGIC_SCRIPT = String.raw`
   function reasonText(reason) { return REASONS[reason] || String(reason); }
 
   /**
-   * The page state (action-items-web.md section 3). A state is { name, itemId, reason, armed }; "name" is loading, ready, answering, refused or failed.
-   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, disarm, leave, ok, refused; LEGAL says in which states each is allowed.
+   * The state of the to-do page (action-items-web.md section 3); what becomes of an answer is not here but in requests.ts. A state is { name, reason, armed, hasList }; "name" is
+   * loading, ready or failed. step(state, event) returns { state, effect }: the new state and the one call to make, or null. An event outside LEGAL changes nothing and calls nothing.
    */
-  function initial() { return { name: 'loading', itemId: null, reason: null, armed: null, hasList: false }; }
+  function initial() { return { name: 'loading', reason: null, armed: null, hasList: false }; }
   function copy(s, over) { var o = {}; Object.keys(s).forEach(function (k) { o[k] = s[k]; }); Object.keys(over || {}).forEach(function (k) { o[k] = over[k]; }); return o; }
 
-  /** The one table of which event is legal in which state (action-items-web.md section 3); an event outside it changes nothing and calls nothing. */
   var LEGAL = {
-    read: ['loading', 'ready', 'answering', 'refused', 'failed'],
-    response: ['loading', 'ready', 'answering', 'refused', 'failed'],
-    'read-failed': ['loading', 'ready', 'refused', 'failed'],
-    press: ['ready', 'refused'],
-    disarm: ['ready', 'refused'],
-    leave: ['loading', 'ready', 'answering', 'refused', 'failed'],
-    ok: ['answering'],
-    refused: ['answering']
+    read: ['loading', 'ready', 'failed'],
+    response: ['loading', 'ready', 'failed'],
+    'read-failed': ['loading', 'ready', 'failed'],
+    press: ['ready', 'failed'],
+    disarm: ['ready', 'failed'],
+    leave: ['loading', 'ready', 'failed']
   };
   function step(state, ev, nowMs) {
     var from = LEGAL[ev.type];
@@ -190,11 +224,11 @@ export const TODO_LOGIC_SCRIPT = String.raw`
       case 'read':
         return { state: state.hasList ? state : copy(state, { name: 'loading' }), effect: { call: 'todo' } };
       case 'response':
-        // A list arrives: the page is ready again (a refusal ends with the next read); an answer in flight is not interrupted.
-        return { state: state.name === 'answering' ? copy(state, { hasList: true }) : copy(state, { name: 'ready', itemId: null, reason: null, hasList: true }), effect: null };
+        // A list arrives; ids: its items. A first tap on an item that is not among them is over.
+        return { state: copy(state, { name: 'ready', reason: null, hasList: true, armed: state.armed && ev.ids.indexOf(state.armed.itemId) >= 0 ? state.armed : null }), effect: null };
       case 'leave':
-        // The page is left or another item is opened: the second-tap arm and a shown refusal end with it; a call in flight is not interrupted.
-        return { state: copy(state, { name: state.name === 'refused' ? 'ready' : state.name, itemId: state.name === 'refused' ? null : state.itemId, reason: state.name === 'refused' ? null : state.reason, armed: null }), effect: null };
+        // The page is left or another item is opened: the first tap is over.
+        return { state: state.armed ? copy(state, { armed: null }) : state, effect: null };
       case 'disarm':
         // The second-tap window ended: the arm is dropped by this event, not left to be noticed at the next tap.
         return { state: state.armed && nowMs - state.armed.at > ARM_MS ? copy(state, { armed: null }) : state, effect: null };
@@ -206,20 +240,16 @@ export const TODO_LOGIC_SCRIPT = String.raw`
         var reversible = item.reversible !== false || dismiss;
         if (!reversible) {
           var armed = state.armed && state.armed.itemId === item.id && state.armed.what === ev.what && nowMs - state.armed.at <= ARM_MS;
-          if (!armed) return { state: copy(state, { name: 'ready', itemId: null, reason: null, armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
+          if (!armed) return { state: copy(state, { armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
         }
         var effect = ev.assign ? { call: 'assignTodo', req: assignRequest(item, ev.assign) } : dismiss ? { call: 'withdrawDecision', req: dismissRequest(item, ev.input.reason) } : { call: 'answerTodo', req: answerRequest(item, ev.input) };
-        return { state: copy(state, { name: 'answering', itemId: item.id, reason: null, armed: null }), effect: effect };
+        return { state: state.armed ? copy(state, { armed: null }) : state, effect: effect };
       }
-      case 'ok':
-        return { state: copy(state, { name: 'ready', itemId: null, reason: null, armed: null }), effect: { call: 'todo' } };
-      case 'refused':
-        return { state: copy(state, { name: 'refused', itemId: ev.itemId, reason: ev.reason, armed: null }), effect: null };
       default:
         return { state: state, effect: null };
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, OWN_WORDS: ${JSON.stringify(OWN_WORDS)}, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, ownWords: ownWords, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, OWN_WORDS: ${JSON.stringify(OWN_WORDS)}, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, ownWords: ownWords, cardOf: cardOf, decisionView: decisionView, answerRequest: answerRequest, dismissRequest: dismissRequest, assignRequest: assignRequest, itemOf: itemOf, inWords: inWords, readOf: readOf, standing: standing, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
