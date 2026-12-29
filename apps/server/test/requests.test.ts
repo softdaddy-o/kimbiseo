@@ -37,13 +37,14 @@ class Page {
     if (op === 'ownerCards') return { cards: {}, notes: [] };
     return [];
   }
-  async boot(kept: string | null = null) {
+  async boot(kept: string | null = null, settings: Record<string, string> = {}) {
     const virtualConsole = new VirtualConsole();
     virtualConsole.on('jsdomError', (e: Error) => pageErrors.push(String(e.message)));
     this.dom = new JSDOM(chatPageHtml('N', 2, 1, {}, { server: 1 }), {
       virtualConsole, runScripts: 'dangerously', pretendToBeVisual: true, url: `http://page.invalid/${this.home}`,
       beforeParse: (win: any) => {
         if (kept !== null) win.sessionStorage.setItem('kim.answers', kept);
+        for (const [k, v] of Object.entries(settings)) win.localStorage.setItem(k, v);
         win.scrollTo = () => {};
         win.Element.prototype.scrollIntoView = () => {};
         const timer = win.setTimeout.bind(win);
@@ -316,6 +317,14 @@ describe('the notes of the cells', () => {
     q.open = false;
     await q.refresh();
     expect(q.states()).toEqual([]);
+  });
+  it('the first load after the page before: its settings stay as they are, and the page starts without a draft', async () => {
+    const old: Record<string, string> = { 'kim-theme': 'dark', 'kim.roadmapView': '{"groupBy":"track","sort":"order"}', 'kim.reportOpen': '{"x":true}' };
+    const p = new Page('question cards');
+    await p.boot(null, old);
+    expect(p.states()).toEqual([]);
+    p.type(WORDS);
+    for (const [k, v] of Object.entries(old)) expect(p.dom.window.localStorage.getItem(k)).toBe(v);
   });
   it('a storage that does not work: the page works from memory', async () => {
     const p = await at('question cards');

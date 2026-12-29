@@ -307,6 +307,17 @@ This document fixes what the page does with an answer of the owner, from the fir
 | draft without its item | -> **draft without its item** |
 <!-- end of tables -->
 
+## Change-over from the page before
+
+"The page before" is the page up to commit `300dba75`, without `web/requests.ts`. The storage of the tab (`sessionStorage`, key `kim.answers`) that this document describes began with `ff8a94b1`.
+
+| What the page before had | At the first load of this page |
+|---|---|
+| Two drafts of one question that differ (one on its card, one on the to-do page) | cannot happen: it held typed words only in the memory of the open page. It never used `sessionStorage`, and in `localStorage` it wrote only the access token, the theme, the board and roadmap views and the open parts of the report (`git grep -nE "localStorage|sessionStorage|store\.set" 300dba75 -- apps/server/src`). So there is no old draft to read. |
+| Its settings in the storage (access token, theme, views) | Stay as they are. |
+
+An open tab keeps the old script, with its words, until it is loaded again; the server takes its answers as before. That load ends its words, as every load did, and the old page does not ask first. So words in an open tab are sent or copied before it is loaded again.
+
 ## Limits
 
 - The ledger answers a repeated id with the result of the first sending (`packages/core/ledger/test/resend.test.ts`). When both sendings reach it in the same moment, it can refuse the second one although the first is being stored; the late answer of the first then corrects the page ("refused, words kept" to "stored"), if it arrives. The ledger closes this gap in task #2308.
