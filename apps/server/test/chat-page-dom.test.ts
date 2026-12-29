@@ -998,17 +998,18 @@ describe('the todo page in a DOM', () => {
     fake.answerTodoRes = { ok: false, reason: 'not-open' };
     const dom = boot(fake, '#/todo');
     await signIn(dom);
-    byText(dom.window.document, 'Seen').click();
+    byText(dom.window.document, 'I have seen it').click();
     await tick(80);
     expect(flash(dom.window.document)).toBe('First task: ' + CLOSED);
   });
 
-  it('a notice that is marked as seen is told so, in words that no other place uses', async () => {
+  it('a notice has its own words on the button and in the line after it, not those of a column title', async () => {
     const fake = fresh();
     fake.todoItems = [item('ask:n1', { kind: 'read', input: { type: 'none', options: [] }, origin: { source: 'ask', askId: 'n1', askKind: 'notice', ownerKind: 'task', ownerId: 't1', question: 'The bake is done.', options: ['seen'] } })];
-    const dom = boot(fake, '#/todo', { Seen: 'time of the observation', 'You have seen it': 'OK' });
+    const dom = boot(fake, '#/todo', { Seen: 'time of the observation', 'I have seen it': 'Got it', 'You have seen it': 'OK' });
     await signIn(dom);
-    byText(dom.window.document, 'time of the observation').click();
+    expect(dom.window.document.getElementById('page')!.textContent).not.toContain('time of the observation');
+    byText(dom.window.document, 'Got it').click();
     await tick(80);
     expect(flash(dom.window.document)).toBe('First task: Stored: OK');
   });

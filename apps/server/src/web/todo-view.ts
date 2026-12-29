@@ -79,7 +79,7 @@ export const TODO_VIEW_SCRIPT = `
       box.appendChild(wordsBox); box.appendChild(hint);
       press('own', { own: true }, T('Send my own answer'), true, function () { return judged().send; });
     }
-    if (c.ack) press('ack', { ack: true }, T('Seen'), true);
+    if (c.ack) press('ack', { ack: true }, T('I have seen it'), true);
     if (c.kind === 'value') box.appendChild(el('p', 'meta', T('To give a value for each item, use') + ' kim todo answer ' + item.id));
     if (c.kind === 'none' && !c.ack) box.appendChild(el('p', 'meta', T('This item is completed by its own fact, not by an answer.')));
     return box;
