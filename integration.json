@@ -72,6 +72,7 @@
     "packages/core/host/test/server-file.test.ts",
     "packages/core/host/test/service.test.ts",
     "packages/core/host/test/starting-marker.test.ts",
+    "packages/core/ledger/test/answer-once-db.test.ts",
     "packages/core/ledger/test/j4-dry-count.test.ts",
     "packages/core/ledger/test/old-database.test.ts",
     "packages/core/ledger/test/roadmap-database.test.ts",

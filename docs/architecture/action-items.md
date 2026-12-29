@@ -151,6 +151,24 @@ A judgment run that relays an owner's comment (J2 `answer`) to a `wait` question
 
 Failure rows (fail open, as the account rule asks): an observation that cannot run (the workspace plugin is unreachable) leaves the item open and adds a note `observe-failed` to the item; the manual answer stays available. A due action that cannot run is retried in the next round and counted; it never answers an irreversible ask.
 
+### 3.2 One answer per item (T3 and T5)
+
+`answerTodo` looks at the command id, judges and writes in one transaction, so no other request comes between these steps. Two requests that come together are judged one after the other.
+
+| Request | Item | Result |
+|---|---|---|
+| the command id, the caller and the answer that closed it (the request sent again) | closed | the first result, unchanged |
+| the same command id with another answer | closed | `not-open` with `stands` |
+| the same command id from another caller | closed | `not-open` with `stands` |
+| another command id, with any answer | closed | `not-open` with `stands` |
+| a command id that was used for another item or another command | open | `command-id-used` |
+
+- `stands` is `{ status, answer, by }`: the stored answer and who gave it, or `cancelled`. It is there to be shown. Whether a request was stored, only `ok` says.
+- Nothing is written in these cases.
+- A decision (`decision:<id>`) is judged for its caller first: a caller who is not the owner gets `not-owner`, whatever its state is.
+- Every client shows `not-open` with what stands: the pages (`web/requests.ts`), `kim todo answer` and `kim todo ack`. The words that were typed on a page stay.
+- Tests: `packages/core/ledger/test/answer-once.test.ts` (it forces the order of the two requests), `answer-once-db.test.ts` (the same on the database), `resend.test.ts`.
+
 ## 4. Moving the existing expressions onto the model
 
 | Existing | Becomes | Removed or changed | Behaviour risk |

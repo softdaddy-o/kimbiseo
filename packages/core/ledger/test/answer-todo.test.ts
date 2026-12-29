@@ -75,13 +75,14 @@ describe('ledger.answerTodo', () => {
     expect(await h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: declared, to: 'person:lead' })).toMatchObject({ ok: false, reason: 'principal-not-proven' });
   });
 
-  it('a repeat with the same command id gives the first result and writes nothing more', async () => {
+  it('a repeat with the same command id gives the first result and writes nothing more; the same id with another option is told what stands', async () => {
     const h = await boot();
     const a = await toAsking(h, { title: 'asks' });
     const commandId = h.cid();
     const first = await h.c.answerTodo({ commandId, itemId: `ask:${a.askId}`, actor: 'user', choice: 'a' });
     const before = (await ns(h, 'transitions')).length;
-    expect(await h.c.answerTodo({ commandId, itemId: `ask:${a.askId}`, actor: 'user', choice: 'b' })).toEqual(first);
+    expect(await h.c.answerTodo({ commandId, itemId: `ask:${a.askId}`, actor: 'user', choice: 'a' })).toEqual(first);
+    expect(await h.c.answerTodo({ commandId, itemId: `ask:${a.askId}`, actor: 'user', choice: 'b' })).toMatchObject({ ok: false, reason: 'not-open', stands: { status: 'answered', answer: { choice: 'a' }, by: 'user' } });
     expect((await ns(h, 'transitions')).length).toBe(before);
   });
 });

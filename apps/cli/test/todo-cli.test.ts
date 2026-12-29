@@ -110,7 +110,7 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     // The same command typed again is a repeat: it writes nothing more and says the same; another command id meets a question that is not open any more.
     const again = await kim(h, ['todo', 'answer', `ask:${askId}`, '--accept-recommended']);
     expect(again.code).toBe(0);
-    expect((await kim(h, ['todo', 'answer', `ask:${askId}`, 'a', '--command-id', 'other'])).stderr).toMatch(/not-open/);
+    expect((await kim(h, ['todo', 'answer', `ask:${askId}`, 'a', '--command-id', 'other'])).stderr).toMatch(/refused: not-open; your answer was not stored; stored answer: b \(by user\)/);
     expect((await kim(h, ['todo', 'ack', `ask:${askId}`])).stderr).toMatch(/not-a-notice/);
   });
 

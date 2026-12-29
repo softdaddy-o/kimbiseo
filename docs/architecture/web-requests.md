@@ -320,7 +320,7 @@ An open tab keeps the old script, with its words, until it is loaded again; the 
 
 ## Limits
 
-- The ledger answers a repeated id with the result of the first sending (`packages/core/ledger/test/resend.test.ts`). When both sendings reach it in the same moment, it can refuse the second one although the first is being stored; the late answer of the first then corrects the page ("refused, words kept" to "stored"), if it arrives. The ledger closes this gap in task #2308.
+- The ledger answers a repeated id with the result of the first sending (`packages/core/ledger/test/resend.test.ts`). For an answer this also holds when both sendings reach it in the same moment ([action-items.md](action-items.md) 3.2, #2308). An id that was used for another item or another command answers no open item: the ledger refuses it with `command-id-used` and writes nothing. That section has the whole table.
 - After a reload the first read decides whether a draft has an item. Until that read ends, only the requests are shown.
 - A second tab has its own drafts and requests. The ledger judges between them as between two devices.
 - A closed tab ends its drafts and records. What the ledger stored is shown when KimBiseo is opened again.

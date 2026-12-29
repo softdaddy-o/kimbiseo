@@ -5,7 +5,7 @@
 export const REQUESTS_SCRIPT = `
   /**
    * env: newId() gives a request id; send(op, body) calls the ledger (an error with turnedAway: the server refused the request before the ledger saw it);
-   * refresh() reads the lists again; stands(item) reads what is stored on a closed item, only to be shown; later(fn, ms) is a timer; storage has get, set and del for one text; changed() runs after each change;
+   * refresh() reads the lists again; stands(item, stands) gives what is stored on a closed item, only to be shown (from the refusal when it says so, else it is read); later(fn, ms) is a timer; storage has get, set and del for one text; changed() runs after each change;
    * say has the lines in words: stored(what, result), closed(stands), refused(reason), lost(error).
    * An item is { id, title, taskId, kind, labels }, plain data, so that it outlives a reload.
    */
@@ -52,7 +52,7 @@ export const REQUESTS_SCRIPT = `
       } else if (res.reason === 'not-open') {
         over(rec);
         var line = tell(rec, env.say.closed(null), true);
-        Promise.resolve().then(function () { return env.stands(rec.item); }).then(function (s) { if (s && said === line) { line.text = env.say.closed(s); changed(); } }, function () {});
+        Promise.resolve().then(function () { return env.stands(rec.item, res.stands); }).then(function (s) { if (s && said === line) { line.text = env.say.closed(s); changed(); } }, function () {});
       } else { over(rec); tell(rec, env.say.refused(res.reason), true); }
       changed();
       env.refresh();

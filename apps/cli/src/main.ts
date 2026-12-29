@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
-import type { Ability, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
+import type { Ability, AnswerStands, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { callerOf, openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
@@ -197,6 +197,15 @@ function renderTask(s: Snapshot, io: Io): void {
     io.out(`  artifacts (${s.artifacts.length}):`);
     for (const a of s.artifacts) io.out(`    ${a.kind}  ${a.path}${a.hash ? `  ${a.hash}` : ''}`);
   }
+}
+
+/** What stands on an item that was closed before the answer came, for the line of the refusal. */
+function standsLine(stands: AnswerStands | undefined): string {
+  if (stands === undefined) return '';
+  const a = stands.answer as { choice?: string; text?: string; acked?: boolean } | null;
+  const words = [a?.choice, a?.text].filter((x) => typeof x === 'string' && x.trim() !== '').join(': ');
+  const stored = a === null ? 'it was closed without an answer' : a.acked === true ? 'it was acknowledged before' : `stored answer: ${words !== '' ? words : JSON.stringify(a)}`;
+  return `; your answer was not stored; ${stored}${stands.by !== null ? ` (by ${stands.by})` : ''}`;
 }
 
 /** The first line of a text, cut to a length that fits one screen line. */
@@ -1996,7 +2005,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`answered ${itemId}${r.choice !== undefined ? ` with ${r.choice}` : ''}${r.taskId !== null ? `: task ${formatTaskId(r.taskId)} is now ${r.state}` : ` (${r.outcome})`}`);
             if (r.ok) for (const s of r.since ?? []) io.out(`  written after the question: ${formatTaskId(s.taskId)} entry ${s.seq}: ${s.text}`);
-            else io.err(`refused: ${r.reason}`);
+            else io.err(`refused: ${r.reason}${standsLine(r.stands)}`);
           });
           if (!r.ok) process.exitCode = 2;
         },
@@ -2037,7 +2046,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.ledger.answerTodo({ commandId: o.commandId ?? `todo-ack:${itemId}`, itemId, actor: callerName(), ack: true });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`acknowledged ${itemId}`);
-            else io.err(`refused: ${r.reason}`);
+            else io.err(`refused: ${r.reason}${standsLine(r.stands)}`);
           });
           if (!r.ok) process.exitCode = 2;
         },

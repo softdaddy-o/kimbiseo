@@ -1114,6 +1114,29 @@ describe('the todo page in a DOM', () => {
     expect(new Set(sent.map((r) => r.commandId)).size).toBe(3);
   });
 
+  it('typed words stay in the field after each refusal of the ledger, and what stands is taken from the refusal itself', async () => {
+    const run = async (res: object) => {
+      const fake = fresh();
+      fake.todoItems = [item('ask:q1', { origin: { ...item('ask:q1').origin, words: 'question' } })];
+      fake.answerTodoRes = res as never;
+      const dom = boot(fake, '#/todo');
+      await signIn(dom);
+      fake.asks = []; // a read finds nothing
+      const d = dom.window.document;
+      const field = () => d.querySelector('#page textarea') as HTMLTextAreaElement;
+      field().value = ' my own\nwords ';
+      field().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      byText(d, 'A (recommended)').click();
+      await tick(80);
+      expect(field().value).toBe(' my own\nwords ');
+      expect(field().disabled).toBe(false);
+      return flash(d);
+    };
+    expect(await run({ ok: false, reason: 'not-open', stands: { status: 'answered', answer: { choice: 'B', text: 'from Friday' }, by: 'user' } })).toBe('First task: ' + NOT_STORED + 'B: from Friday');
+    expect(await run({ ok: false, reason: 'not-open', stands: { status: 'cancelled', answer: null, by: null } })).toBe('First task: ' + CLOSED + ' No answer is stored.');
+    expect(await run({ ok: false, reason: 'command-id-used' })).toBe('First task: command-id-used');
+  });
+
   it('a second dismissal with another reason is told as not stored, with the reason that stands', async () => {
     const fake = fresh();
     fake.todoItems = cardItems();

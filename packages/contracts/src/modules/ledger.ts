@@ -491,7 +491,10 @@ export const AnswerTodoReq = z.object({
   /** When the sentence the caller answers from was written (`brief.at`); what was said since then comes back in `since`. The answer counts either way. */
   seenAt: ts.optional(),
 });
-export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string(), /** The option that was recorded; with `acceptRecommended` the caller did not name it. */ choice: z.string().optional(), /** Comments of coordinators the caller did not see when answering (question-brief.md). */ since: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })).optional() }), Rejected]);
+/** What stands on an item that is closed: the stored answer (an option, words or values) and who gave it; `cancelled`: it was closed without one. Only to be shown: whether a request was stored, `ok` alone says. */
+export const AnswerStands = z.object({ status: z.enum(['answered', 'cancelled']), answer: json.nullable(), by: z.string().nullable() });
+export type AnswerStands = z.infer<typeof AnswerStands>;
+export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string(), /** The option that was recorded; with `acceptRecommended` the caller did not name it. */ choice: z.string().optional(), /** Comments of coordinators the caller did not see when answering (question-brief.md). */ since: z.array(z.object({ taskId: z.string(), seq: z.number().int(), at: z.string(), text: z.string() })).optional() }), Rejected.extend({ /** With `not-open`: what stands on the closed item. */ stands: AnswerStands.optional() })]);
 /** AI-6 N1: opens a `notice` for a task. A repeat of the key (any status) answers `outcome: 'exists'` with the same ask and writes nothing. */
 export const OpenNoticeReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), key: z.string().min(1).max(200), text: z.string().min(1).max(4000), assignee: z.string().optional() });
 export const OpenNoticeRes = z.union([z.object({ ok: z.literal(true), askId: z.string(), outcome: z.enum(['opened', 'exists']) }), Rejected]);
@@ -712,7 +715,7 @@ export type MediaStatus = z.infer<typeof MediaStatus>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.36.0',
+  version: '2.37.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },

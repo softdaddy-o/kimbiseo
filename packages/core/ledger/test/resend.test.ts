@@ -37,8 +37,8 @@ describe('a request that is sent again', () => {
     const send = await make(h);
     const first = await send('web:1');
     expect(first).toMatchObject({ ok: true });
-    expect(await send('web:1')).toMatchObject({ ok: true });
+    expect(await send('web:1')).toEqual(first);
     expect(await send('web:2')).toMatchObject(after === 'closed' ? { ok: false, reason: 'not-open' } : { ok: true });
-    expect(await send('web:1')).toMatchObject({ ok: true }); // still so after a refusal of another request
+    expect(await send('web:1')).toEqual(first); // still so after a refusal of another request
   });
 });

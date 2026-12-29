@@ -6,7 +6,8 @@ import type { ActorSettings, AskView, BriefStanding, ImportProfile, JudgmentMark
 import { originDescription, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf, heldBackText } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
-import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta, readDecisionReply } from '@kimbiseo/contracts';
+import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta, readDecisionReply, sameAnswer } from '@kimbiseo/contracts';
+import type { AnswerStands, DecisionAnswer } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide, wordsAskId } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
@@ -1288,6 +1289,27 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       throw e;
     }
   };
+  /** The write of a decided decision, once judged, with its command result (D2). Used by `decideDecision` and `answerTodo`, each in its own transaction. */
+  const writeDecision = async (tx: Tx, d: { id: string; row: Rec; stored: DecisionMeta; fields: DecisionAnswer; caller: string; commandId: string }): Promise<{ ok: true; id: string; chosen: string | null }> => {
+    const { chosen, note, answer } = d.fields;
+    const at = stamp(mkEnv(tx));
+    const next = DecisionMeta.parse({ ...d.stored, state: 'decided', ...d.fields, decidedBy: d.caller, decidedAt: at });
+    if (!(await tx.update('artifacts', d.id, { meta: next }, { meta: d.row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
+    const taskId = d.row.taskId as string;
+    // History is not state: the event and the thread line name the decision and nothing else; the choice is read from the decision.
+    await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: d.caller, payload: { artifactId: d.id }, at });
+    await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: d.id }), runId: null, ref: null });
+    // The owner's words (their own answer, or the note on a choice) are also said in the task thread as their comment, so the task page and the next run read them. The comment is
+    // the record of what was said; the answer of the decision is read from the decision only (the system line above stays id-only).
+    const said = answer ?? note;
+    if (said !== null) {
+      await tx.append('thread', { v: ROW_V, taskId, at, by: d.caller, kind: 'comment', text: said, runId: null, ref: null });
+      if (d.caller === 'user') await reopenForOwner(tx, mkEnv(tx), taskId, said, d.commandId);
+    }
+    const result = { ok: true as const, id: d.id, chosen };
+    await remember(tx, d.commandId, result, at);
+    return result;
+  };
   /** The write of a text edit of a project, once planned: a conditional write on the columns the stale rule read (`STALE_COLUMNS`), then the event. False when the row changed after it was read. */
   const commitProjectEdit = async (tx: Tx, caller: string, id: string, stored: Rec, plan: { title: string; goal: Rec; diff: Record<string, unknown> }): Promise<boolean> => {
     if (Object.keys(plan.diff).length === 0) return true;
@@ -2285,24 +2307,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
         if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
         if (!reply.ok) throw new RequestRefused(reply.reason);
-        const { chosen, note, answer } = reply.fields;
-        const at = stamp(mkEnv(tx));
-        const next = DecisionMeta.parse({ ...stored, state: 'decided', ...reply.fields, decidedBy: caller, decidedAt: at });
-        if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
-        const taskId = row.taskId as string;
-        // History is not state: the event and the thread line name the decision and nothing else; the choice is read from the decision.
-        await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: caller, payload: { artifactId: req.id }, at });
-        await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: req.id }), runId: null, ref: null });
-        // The owner's words (their own answer, or the note on a choice) are also said in the task thread as their comment, so the task page and the next run read them. The comment is
-        // the record of what was said; the answer of the decision is read from the decision only (the system line above stays id-only).
-        const said = answer ?? note;
-        if (said !== null) {
-          await tx.append('thread', { v: ROW_V, taskId, at, by: caller, kind: 'comment', text: said, runId: null, ref: null });
-          if (caller === 'user') await reopenForOwner(tx, mkEnv(tx), taskId, said, req.commandId);
-        }
-        const result = { ok: true as const, id: req.id, chosen };
-        await remember(tx, req.commandId, result, at);
-        return result;
+        return writeDecision(tx, { id: req.id, row, stored, fields: reply.fields, caller, commandId: req.commandId });
       });
     },
 
@@ -2712,92 +2717,149 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (submitRowsOf(await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } })))).slice(0, limit) as never;
     },
 
+    /**
+     * One answer of an item. The look at the command id, the judgment and the write are one transaction, so no other request comes between them (#2308). An open item is judged by its rules. A closed
+     * item is never answered again: only the request that closed it, sent again (its command id, its caller, its answer), gets the result of the first sending; every other request is told
+     * `not-open` with what stands. A command id that was used for something else answers no open item.
+     */
     async answerTodo(req) {
-      const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
-      // A decision (`decision:<id>`) has one answer path, `decideDecision` (decision-requests.md 3, D2): the same operation `kim decision decide` and the web click call. A choice, the
-      // recommendation or the owner's words alone answer it; who may is judged there (the owner), with the caller this call already carries.
-      const decisionId = decisionIdOfItem(req.itemId);
-      if (decisionId !== null) {
-        // Words alone are the answer, exactly as typed; words with a choice are its note. The decision judges both and writes them to the task thread (one answer path for every surface).
-        if (req.ack === true || req.values !== undefined) return rej('answer-shape') as never;
+      type Row = { result: Rec } | null;
+      type No = { ok: false; reason: string; state: TaskView['state'] | null; rev: number | null; stands?: AnswerStands };
+      const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null): No => ({ ok: false, reason, state, rev });
+      const closed = (stands: AnswerStands): No => ({ ...rej('not-open'), stands });
+      /** The answer of this command: what is remembered under its id holds the fields of the inner step too, which the caller does not get. */
+      const answerOf = (r: Rec): Rec => Object.fromEntries(['ok', 'itemId', 'taskId', 'state', 'outcome', 'choice', 'since'].filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
+      /** Keeps the whole answer with the result that the inner step remembered, so that a request sent again gets it unchanged. */
+      const keep = async (tx: Tx, commandId: string, inner: object, answer: Rec): Promise<Rec> => {
+        await tx.update('commands', commandId, { result: { ...inner, ...answer } });
+        return answer;
+      };
+      /** The first answer, when `row` is of this item. A row written before #2308 has no item: it holds the inner result, and the item gives the rest. */
+      const first = (row: Row, mine: boolean, fromItem: Rec): Rec | null => {
+        const r = row?.result;
+        if (!r || r.ok !== true) return null;
+        if (r.itemId !== undefined) return r.itemId === req.itemId ? answerOf(r) : null;
+        return mine ? { ok: true, itemId: req.itemId, taskId: r.taskId ?? null, state: r.state ?? null, outcome: r.outcome ?? 'answered', ...fromItem } : null;
+      };
+      let refusedStep: { commandId: string; taskId: string } | null = null; // a refusal of the state machine is traced, after the transaction
+
+      const answerDecision = async (tx: Tx, id: string): Promise<Rec> => {
+        // A decision (`decision:<id>`) is judged as in `decideDecision` (decision-requests.md 3, D2), with the caller this call already carries. A choice, the recommendation or the owner's words alone
+        // answer it: words alone are the answer, exactly as typed; words with a choice are its note.
+        if (req.ack === true || req.values !== undefined) return rej('answer-shape');
+        if (!isDecisionOwner(req.actor)) return rej('not-owner');
+        const prev = (await replayedBeforeJudging(tx, req.commandId)) as Rec | undefined;
+        const row = await tx.get('artifacts', id);
+        if (!row || row.kind !== 'decision') return rej('unknown');
+        const parsed = DecisionMeta.safeParse(row.meta);
+        if (!parsed.success) return rej('unreadable');
+        const stored = parsed.data;
         const picked = { ...(req.choice !== undefined ? { choice: req.choice } : {}), ...(req.acceptRecommended === true ? { acceptRecommended: true } : {}) };
         const words = req.text === undefined ? {} : Object.keys(picked).length > 0 ? { note: req.text } : { answer: req.text };
-        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...picked, ...words } as never, undefined as never)) as { ok: boolean; reason?: string };
-        if (!r.ok) return rej(r.reason ?? 'refused') as never;
-        const row = await storage.transaction((tx) => tx.get('artifacts', decisionId));
-        return { ok: true, itemId: req.itemId, taskId: (row?.taskId as string | undefined) ?? null, state: null, outcome: 'answered' } as never;
-      }
-      const id = askIdOfItem(req.itemId);
-      if (id === null) return rej('item-not-answerable') as never;
-      if (req.ack === true) {
-        // T5 / N2: only a `notice` is closed by a mere acknowledgement; every other question refuses it.
-        return (await storage.transaction(async (tx) => {
-          const prev = await replayedBeforeJudging(tx, req.commandId);
-          if (prev) return prev;
-          const row = await tx.get('asks', id);
-          if (!row) return rej('no-such-item');
-          if (row.kind !== 'notice') return rej('not-a-notice');
-          if (row.status !== 'open') return rej('not-open');
-          if (req.actor.startsWith('declared:')) return rej('principal-not-proven');
-          const me = actorOfCaller(req.actor);
-          if (!isOwnerActor(req.actor) && !(me !== null && typeof row.assignee === 'string' && actorMatches(row.assignee, me))) return rej('not-your-item');
-          const env = mkEnv(tx);
-          await tx.update('asks', id, { status: 'answered', answeredAt: stamp(env), answer: { acked: true }, answeredBy: req.actor });
-          await tx.append('events', { v: ROW_V, type: 'notice.acked', taskId: String(row.taskId ?? row.ownerId), actor: req.actor, payload: { askId: id }, at: stamp(env) });
-          const result = { ok: true as const, itemId: req.itemId, taskId: (row.taskId as string | null) ?? null, state: null, outcome: 'acked' };
-          await remember(tx, req.commandId, result, stamp(env));
+        const reply = readDecisionReply(stored, { ...picked, ...words });
+        const choiceOf = (chosen: string | null): Rec => (chosen !== null ? { choice: chosen } : {});
+        if (stored.state !== 'open') {
+          const same = reply.ok && stored.state === 'decided' && stored.decidedBy === req.actor && reply.fields.chosen === stored.chosen && reply.fields.note === stored.note && reply.fields.answer === stored.answer;
+          const again = same ? first(prev ? { result: prev } : null, prev?.id === id, { taskId: row.taskId ?? null, ...choiceOf(stored.chosen) }) : null;
+          const text = stored.answer ?? stored.note;
+          return again ?? closed(stored.state === 'decided' ? { status: 'answered', answer: { ...choiceOf(stored.chosen), ...(text !== null ? { text } : {}) }, by: stored.decidedBy ?? null } : { status: 'cancelled', answer: null, by: null });
+        }
+        if (prev) return rej('command-id-used');
+        if (!reply.ok) return rej(reply.reason);
+        const r = await writeDecision(tx, { id, row, stored, fields: reply.fields, caller: req.actor, commandId: req.commandId });
+        return keep(tx, req.commandId, r, { ok: true, itemId: req.itemId, taskId: (row.taskId as string | undefined) ?? null, state: null, outcome: 'answered', ...choiceOf(r.chosen) });
+      };
+
+      const answerAsk = async (tx: Tx, id: string): Promise<Rec> => {
+        // One answer is an acknowledgement, a choice (or the recommendation, or values) and the owner's words may come with it; words alone answer a question that has no options.
+        const ack = req.ack === true;
+        const picks = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true].filter(Boolean).length;
+        const said = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : null;
+        if (!ack && (picks > 1 || (picks === 0 && req.text === undefined) || (req.values !== undefined && req.text !== undefined))) return rej('answer-shape');
+        if (!ack && picks === 0 && said === null) return rej('answer-empty');
+        // The words, and the option they came with, are part of the command's identity: the same command id with other words is another command, so it is never told that its words were stored.
+        const commandId = [req.commandId, ...(ack || req.text === undefined ? [] : [createHash('sha256').update(JSON.stringify([req.choice ?? null, req.acceptRecommended === true, req.text])).digest('hex').slice(0, 16)])].join(':');
+        const prev = (await replayedBeforeJudging(tx, commandId)) as Rec | undefined;
+        const ask = await tx.get('asks', id);
+        if (!ask) return rej('no-such-item');
+        if (ack && ask.kind !== 'notice') return rej('not-a-notice');
+        const gap = ask.kind === 'spec_gap';
+        const recommend = req.acceptRecommended === true && !gap ? shownAsk(ask).recommend : null;
+        const words = said !== null ? { text: said } : {};
+        /** The answer as the question stores it; null: this request can be no answer of it. */
+        const answer: Rec | null = ack
+          ? { acked: true }
+          : gap
+            ? said !== null && picks > 0 ? null : req.values !== undefined ? { values: req.values } : req.acceptRecommended === true ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text }
+            : req.values !== undefined ? null : req.acceptRecommended === true ? (typeof recommend === 'string' && recommend !== '' ? { choice: recommend, ...words } : null) : req.choice !== undefined ? { choice: req.choice, ...words } : { text: req.text };
+        const choiceOf = (a: Rec | null): Rec => (typeof a?.choice === 'string' && !gap ? { choice: a.choice } : {});
+        if (ask.status !== 'open') {
+          const stored = (ask.answer as Rec | null) ?? null;
+          const same = ask.status === 'answered' && ask.answeredBy === req.actor && answer !== null && sameAnswer(stored, answer);
+          const mine = ask.taskId !== null && ask.taskId !== undefined ? prev?.taskId === ask.taskId : prev?.ownerId !== undefined && prev.ownerId === ask.ownerId;
+          const again = same ? first(prev ? { result: prev } : null, mine, choiceOf(stored)) : null;
+          return again ?? closed({ status: ask.status === 'answered' ? 'answered' : 'cancelled', answer: ask.status === 'answered' ? stored : null, by: (ask.answeredBy as string | null) ?? null });
+        }
+        // AI4: the owner and a coordinator may answer any item; another caller only an item that is addressed to it.
+        const me = actorOfCaller(req.actor);
+        if (req.actor.startsWith('declared:')) return rej('principal-not-proven');
+        if (!isOwnerActor(req.actor) && !(me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me))) return rej('not-your-item');
+        if (prev) return rej('command-id-used');
+        const env = mkEnv(tx);
+        if (ack) {
+          // T5 / N2: only a `notice` is closed by a mere acknowledgement; every other question refuses it.
+          const at = stamp(env);
+          await tx.update('asks', id, { status: 'answered', answeredAt: at, answer, answeredBy: req.actor });
+          await tx.append('events', { v: ROW_V, type: 'notice.acked', taskId: String(ask.taskId ?? ask.ownerId), actor: req.actor, payload: { askId: id }, at });
+          const result = { ok: true, itemId: req.itemId, taskId: (ask.taskId as string | null) ?? null, state: null, outcome: 'acked' };
+          await remember(tx, commandId, result, at);
           return result;
-        })) as never;
+        }
+        if (ask.kind === 'notice') return rej('use-ack'); // a notice is closed by an ack only, never by a choice (it must not reach the task's answer transition)
+        // The answer counts whatever was said since the sentence was written; what the owner did not see comes back with it (question-brief.md).
+        const since = !briefsOn ? [] : await briefs.sinceOf(tx, askView(ask) as unknown as AskView, req.seenAt ?? null);
+        const unseen = since.length > 0 ? { since } : {};
+        if (gap) {
+          // The words of an owner are never dropped: a specification question takes values, a choice or words alone, not a choice with words (nowhere to keep them).
+          if (answer === null) return rej('answer-shape');
+          const r = await elicit.answer(tx, env, { askId: id, answer, actor: req.actor });
+          if (!r.ok) return rej(r.reason);
+          await remember(tx, commandId, r, stamp(env));
+          return keep(tx, commandId, r, { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome, ...unseen });
+        }
+        if (ask.taskId === null || ask.taskId === undefined) return rej('item-not-answerable');
+        if (req.values !== undefined) return rej('answer-shape');
+        if (answer === null) return rej('no-recommendation');
+        if (req.choice !== undefined) {
+          // A review also takes `continue` (accept the result and go on with the owner's words), also on a question opened before that option existed.
+          const options = (ask.options as string[] | undefined) ?? [];
+          const extra = ask.decision === 'accept-result' && req.choice === 'continue';
+          if (options.length > 0 && !options.includes(req.choice) && !extra) return rej('invalid-choice');
+        }
+        const task = await tx.get('tasks', ask.taskId as string);
+        if (!task) return rej('no-such-task');
+        refusedStep = { commandId, taskId: ask.taskId as string };
+        const r = await transitionCore({ commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } }, true, tx);
+        if (!r.ok) return rej(r.reason, r.state, r.rev);
+        refusedStep = null;
+        return keep(tx, commandId, r, { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered', ...choiceOf(answer), ...unseen });
+      };
+
+      const decisionId = decisionIdOfItem(req.itemId);
+      const askId = askIdOfItem(req.itemId);
+      if (decisionId === null && askId === null) return rej('item-not-answerable') as never;
+      let out: Rec;
+      try {
+        out = await storage.transaction((tx) => (decisionId !== null ? answerDecision(tx, decisionId) : answerAsk(tx, askId as string)));
+      } catch (e) {
+        if (e instanceof RequestRefused) out = rej(e.reason);
+        else if (e instanceof InvariantError) out = rej(`invariant:${e.ids.join(',')}`);
+        else if (e instanceof RevConflict) out = rej('rev-mismatch');
+        else throw e;
       }
-      // One answer is a choice (or the recommendation, or values) and the owner's words may come with it; words alone answer a question that has no options.
-      const picks = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true].filter(Boolean).length;
-      if (picks > 1 || (picks === 0 && req.text === undefined) || (req.values !== undefined && req.text !== undefined)) return rej('answer-shape') as never;
-      const said = typeof req.text === 'string' && req.text.trim() !== '' ? req.text.trim() : null;
-      if (picks === 0 && said === null) return rej('answer-empty') as never;
-      // The words, and the option they came with, are part of the command's identity: the same command id with other words or another option (two tabs) is another command, so it meets a question that is closed and is never told that its words were sent.
-      const commandId = [req.commandId, ...(req.text === undefined ? [] : [createHash('sha256').update(JSON.stringify([req.choice ?? null, req.acceptRecommended === true, req.text])).digest('hex').slice(0, 16)])].join(':');
-      // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
-      const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
-      const ask = await storage.transaction((tx) => tx.get('asks', id));
-      const chosen = (a: unknown): Rec => (typeof (a as Rec | null)?.choice === 'string' && ask?.kind !== 'spec_gap' ? { choice: (a as Rec).choice } : {});
-      if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered', ...chosen(ask?.answer) } as never;
-      // The answer counts whatever was said since the sentence was written; what the owner did not see comes back with it (question-brief.md).
-      const since = !ask || !briefsOn ? [] : await storage.transaction((tx) => briefs.sinceOf(tx, askView(ask) as unknown as AskView, req.seenAt ?? null));
-      const unseen = since.length > 0 ? { since } : {};
-      // Another answer can close the question between this read and the write: the caller is told that, not how the write noticed it.
-      const stillOpen = async (): Promise<boolean> => (await storage.transaction((tx) => tx.get('asks', id)))?.status === 'open';
-      if (!ask) return rej('no-such-item') as never;
-      if (ask.status !== 'open') return rej('not-open') as never;
-      // AI4: the owner and a coordinator may answer any item; another caller only an item that is addressed to it.
-      const me = actorOfCaller(req.actor);
-      if (req.actor.startsWith('declared:')) return rej('principal-not-proven') as never;
-      if (!isOwnerActor(req.actor) && !(me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me))) return rej('not-your-item') as never;
-      const options = (ask.options as string[] | undefined) ?? [];
-      if (ask.kind === 'notice') return rej('use-ack') as never; // a notice is closed by an ack only, never by a choice (it must not reach the task's answer transition)
-      if (ask.kind === 'spec_gap') {
-        // The words of an owner are never dropped: a specification question takes values, a choice or words alone, not a choice with words (nowhere to keep them).
-        if (said !== null && (req.choice !== undefined || req.acceptRecommended === true)) return rej('answer-shape') as never;
-        const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
-        const r = (await handlers.answerSpecGap({ commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
-        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered', ...unseen } : rej(await stillOpen() ? (r.reason ?? 'refused') : 'not-open')) as never;
-      }
-      if (ask.taskId === null || ask.taskId === undefined) return rej('item-not-answerable') as never;
-      if (req.values !== undefined) return rej('answer-shape') as never;
-      let answer: Rec;
-      if (req.acceptRecommended) {
-        const recommend = shownAsk(ask).recommend;
-        if (typeof recommend !== 'string' || recommend === '') return rej('no-recommendation') as never;
-        answer = { choice: recommend, ...(said !== null ? { text: said } : {}) };
-      } else if (req.choice !== undefined) {
-        // A review also takes `continue` (accept the result and go on with the owner's words), also on a question opened before that option existed.
-        const extra = ask.decision === 'accept-result' && req.choice === 'continue';
-        if (options.length > 0 && !options.includes(req.choice) && !extra) return rej('invalid-choice') as never;
-        answer = { choice: req.choice, ...(said !== null ? { text: said } : {}) };
-      } else answer = { text: req.text };
-      const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
-      if (!task) return rej('no-such-task') as never;
-      const r = await transitionCore({ commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
-      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered', ...chosen(answer), ...unseen } : rej(await stillOpen() ? r.reason : 'not-open', r.state ?? null, r.rev ?? null)) as never;
+      const step = refusedStep as { commandId: string; taskId: string } | null;
+      if (step !== null && out.ok !== true) await reject(req.actor, step.taskId, step.commandId, out.reason as string, (out.state ?? null) as TaskView['state'] | null, (out.rev ?? null) as number | null, 'answer');
+      return out as never;
     },
 
     async openNotice(req) {

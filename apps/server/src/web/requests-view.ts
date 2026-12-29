@@ -12,7 +12,7 @@ export const REQUESTS_VIEW_SCRIPT = `
   var answers = makeRequests({
     newId: function () { return core.newCommandId(); },
     send: function (op, body) { return core.call(op, body); },
-    stands: function (item) { var r = root.KimTodo.readOf(item); return r ? core.call(r.call, r.req).then(function (got) { return root.KimTodo.standing(item, got); }) : Promise.resolve(null); },
+    stands: function (item, stands) { if (stands && item.id.indexOf('ask:') === 0) return root.KimTodo.standing(item, [{ id: item.id.slice(4), status: stands.status, answer: stands.answer }]); var r = root.KimTodo.readOf(item); return r ? core.call(r.call, r.req).then(function (got) { return root.KimTodo.standing(item, got); }) : Promise.resolve(null); },
     later: function (fn, ms) { setTimeout(fn, ms); },
     storage: tab,
     changed: function () { drawAnswers(); },
