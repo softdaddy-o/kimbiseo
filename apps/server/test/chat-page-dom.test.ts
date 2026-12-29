@@ -1003,6 +1003,16 @@ describe('the todo page in a DOM', () => {
     expect(flash(dom.window.document)).toBe('First task: ' + CLOSED);
   });
 
+  it('a notice that is marked as seen is told so, in words that no other place uses', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:n1', { kind: 'read', input: { type: 'none', options: [] }, origin: { source: 'ask', askId: 'n1', askKind: 'notice', ownerKind: 'task', ownerId: 't1', question: 'The bake is done.', options: ['seen'] } })];
+    const dom = boot(fake, '#/todo', { Seen: 'time of the observation', 'You have seen it': 'OK' });
+    await signIn(dom);
+    byText(dom.window.document, 'time of the observation').click();
+    await tick(80);
+    expect(flash(dom.window.document)).toBe('First task: Stored: OK');
+  });
+
   it('the line of an answer before ends with the first tap of a question that needs two', async () => {
     const fake = fresh();
     fake.todoItems = [item('ask:q1'), item('ask:q2', { title: 'Second task', taskId: 't2', reversible: false })];

@@ -45,7 +45,7 @@ export const TODO_VIEW_SCRIPT = `
     if (!effect) return;
     var req = effect.req; var kept = TD.itemOf(item);
     var words = effect.call === 'assignTodo' ? req.to : effect.call === 'withdrawDecision' ? req.reason : req.text;
-    var name = effect.call === 'assignTodo' ? T('Hand over') : effect.call === 'withdrawDecision' ? T('Dismiss (wrong request)') : req.ack ? T('Seen') : req.acceptRecommended ? TD.controls(item).acceptLabel || T('Accept the recommended answer') : null;
+    var name = effect.call === 'assignTodo' ? T('Hand over') : effect.call === 'withdrawDecision' ? T('Dismiss (wrong request)') : req.ack ? T('You have seen it') : req.acceptRecommended ? TD.controls(item).acceptLabel || T('Accept the recommended answer') : null;
     var shown = name === null ? TD.inWords(kept, req.choice, words) : name + (words ? ': ' + words : '');
     answers.press(kept, effect.call, Object.assign({ actor: AUTHOR, by: AUTHOR }, req), TODO_FIELD[effect.call], words !== undefined, shown);
   }

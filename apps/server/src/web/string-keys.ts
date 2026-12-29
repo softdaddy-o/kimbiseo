@@ -169,6 +169,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   'What stands is: {answer}',
   'No answer is stored.',
   'Stored: {what}',
+  'You have seen it',
   'This was written after the question you answered:',
   'This was not stored.',
   'No answer came ({why}). It is not known whether this was stored. With "Send exactly this again" it is stored once.',
