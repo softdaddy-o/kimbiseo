@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { writeStarting } from '@kimbiseo/host';
 // These cases are about real processes (a live pid in the marker, a real server), so they call the binary.
 import { kimProcess as kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -30,15 +31,17 @@ const fresh = () => {
 const marker = (home: TestHome) => join(home.home, 'server.starting');
 /** What a waiting server does: write the marker now and renew it, so it is never stale while the test runs. */
 function waitingServer(home: TestHome, pid: number): void {
-  // Written the way the server writes it (a temporary file, then a rename): a plain write truncates the file first, and a client that
-  // reads in that instant sees an empty marker, takes it for none and takes the lock, which made this test fail now and then.
-  const write = () => {
-    const tmp = marker(home) + '.tmp';
-    writeFileSync(tmp, JSON.stringify({ pid, at: Date.now() }));
-    renameSync(tmp, marker(home));
-  };
-  write();
-  timers.push(setInterval(write, 200));
+  // The writer of the server itself. A renewal can fail while a client has the file open (Windows refuses the rename); like the server, the next one follows.
+  writeStarting(home.home, pid);
+  timers.push(
+    setInterval(() => {
+      try {
+        writeStarting(home.home, pid);
+      } catch {
+        // The marker of the last renewal is still there and fresh.
+      }
+    }, 200),
+  );
 }
 const quick = (home: TestHome) => ({ ...home, env: { ...home.env, KIM_STARTUP_GRACE_MS: '800' } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
