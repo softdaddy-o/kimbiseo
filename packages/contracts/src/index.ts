@@ -54,6 +54,7 @@ export * from './workflow.js';
 export * from './actors.js';
 export * from './action-items.js';
 export * from './brief.js';
+export * from './overview-settings.js';
 export * from './attention-text.js';
 export * from './doc.js';
 export * from './media.js';

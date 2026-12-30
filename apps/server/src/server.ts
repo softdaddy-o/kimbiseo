@@ -2,7 +2,7 @@ import { attachReport, readReport } from '@kimbiseo/reports';
 import { chatPagesFor } from './chat-page.js';
 import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { ContractDef, CredentialLookup, Handlers, HttpFrames, HttpMedia, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
-import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, markServed, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readCompanyGroups, readServerInfo, removeServerInfo, removeStarting, markServed, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
@@ -13,7 +13,7 @@ import { createServerMedia } from './media.js';
 import { createHealthService, loadHealthRules, mayPutExternal } from './health.js';
 import { startDiskCollector } from './disk-collector.js';
 import { startLocalDiskMeter } from './disk-local.js';
-import { guardSource, reportHandlers } from './reports.js';
+import { guardSource, overviewHandler, reportHandlers } from './reports.js';
 import { frameDocuments } from './frame-document.js';
 import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
@@ -451,6 +451,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       };
     },
     ...reportHandlers(() => guardSource({ ledger: host.ledger, sessions: host.sessions, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } } as never, (what, cause) => host.logger.warn('report read failed', { event: 'server.report_read_failed', source: what, error: (cause as Error).message }))),
+    ...overviewHandler(
+      () => guardSource({ ledger: host.ledger, resources: host.resources } as never, (what, cause) => host.logger.warn('overview read failed', { event: 'server.overview_read_failed', source: what, error: (cause as Error).message })) as never,
+      () => readCompanyGroups(host.configDir, (error) => host.logger.warn('overview.json could not be read; the company view shows nothing', { event: 'server.overview_settings_unreadable', error })),
+    ),
     async reportAttach(req, ctx) {
       const by = principalString(ctx.principal);
       const r = await attachReport({ home, ledger: host.ledger, by }, req);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ContractError } from '@kimbiseo/contracts';
+import { ContractError, serverContract } from '@kimbiseo/contracts';
 import type { ReportSource } from '@kimbiseo/reports';
-import { guardSource, reportHandlers } from '../src/reports.js';
+import { guardSource, overviewHandler, reportHandlers } from '../src/reports.js';
 
 const empty: ReportSource = {
   ledger: {
@@ -68,5 +68,24 @@ describe('the report queries of the server module', () => {
     await expect(src.ledger.waits({} as never)).rejects.toThrow('no such thing');
     expect(logged).toEqual(['ledger.asks: ENOENT: secret/path/db']);
     expect(await src.ledger.projects({} as never)).toEqual([]);
+  });
+});
+
+describe('server.overview', () => {
+  const NOW = new Date('2029-06-10T12:00:00.000Z');
+  const ask = (req: unknown, groups: () => string[] | null = () => null) => overviewHandler(() => empty as never, groups, () => NOW).overview(serverContract.queries.overview.req.parse(req), {} as never) as Promise<unknown>;
+
+  it('needs no time and no view: without them it is the whole overview of now', async () => {
+    for (const req of [undefined, {}]) expect(await ask(req)).toMatchObject({ schema: 'kim.overview/1', at: NOW.toISOString(), view: 'all', ready: true, decide: [], roadmaps: [], machines: [] });
+    expect(await ask({ at: '2029-06-09T00:00:00Z' })).toMatchObject({ at: '2029-06-09T00:00:00.000Z' });
+    await expect(ask({ at: 'yesterday' })).rejects.toThrow(ContractError);
+  });
+
+  it('reads the company groups at each call', async () => {
+    let groups: string[] | null = null;
+    const ready = async () => ((await ask({ company: true }, () => groups)) as { ready: boolean }).ready;
+    expect(await ready()).toBe(false);
+    groups = ['Work'];
+    expect(await ready()).toBe(true);
   });
 });

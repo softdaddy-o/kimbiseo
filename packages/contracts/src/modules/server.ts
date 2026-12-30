@@ -85,7 +85,7 @@ export type MediaUsage = z.infer<typeof MediaUsage>;
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.4.0',
+  version: '1.5.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
@@ -148,6 +148,8 @@ export const serverContract = defineContract({
     reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
     reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /** The document of `kim overview --json` (schema `kim.overview/1`, docs/architecture/overview-page.md). `company`: only company work, by the groups that `overview.json` of this server names. */
+    overview: { req: z.object({ at: ReportAt, company: z.boolean().default(false) }).default({ company: false }), res: ReportDocument },
     /** The owner cards of the open items of the owner, by item id (owner-card.md 6b); read-only, built on read. */
     ownerCards: { req: z.object({}).default({}), res: OwnerCardsDocument },
     /**

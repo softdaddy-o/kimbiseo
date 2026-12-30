@@ -6,10 +6,10 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { localTime, ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, AnswerStands, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, readCompanyGroups, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { callerOf, openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
 import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
@@ -36,7 +36,7 @@ import { registerAuditCommands } from './audit-commands.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
 import { lacksOperation, threadHeading, threadTail } from './thread-tail.js';
-import { readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import { overviewDocument, renderOneView, readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
@@ -2712,6 +2712,29 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         },
         { quiet: true, json: o.json ?? false },
       );
+    });
+
+  program
+    .command('overview')
+    .description('one page: what the owner decides, the active roadmaps with their current step, and who uses which machine (read-only)')
+    .option('--company', 'only company work: the roadmap groups that overview.json of the config folder names')
+    .option('--json', 'print one JSON document (schema kim.overview/1)')
+    .action(async (o: { company?: boolean; json?: boolean }) => {
+      const done = await withBackend(
+        io,
+        async (b) => {
+          const now = new Date();
+          const companyGroups = readCompanyGroups(loadConfig({ home: b.home }).configDir, (error) => io.err(`warning: overview.json could not be read: ${error}`));
+          const doc = await overviewDocument({ ledger: b.ledger, resources: b.resources }, { at: now.toISOString(), company: o.company === true, companyGroups });
+          emit(io, o.json, doc, () => {
+            for (const l of renderOneView(doc, localTime(now.getTime()))) io.out(l);
+          });
+          process.exitCode = reportExitCode(doc);
+          return true;
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+      if (done === undefined) process.exitCode = 1;
     });
 
   const reportCmd = program.command('report').description('reports: where the roadmaps stand (progress), what happened while away (away), and documents attached to a task (attach, list)');

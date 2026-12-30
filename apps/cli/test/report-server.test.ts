@@ -86,6 +86,30 @@ describe('the report documents: the command and the server say the same', { time
       const strip = (d: Record<string, unknown>) => ({ ...d, problems: ((d.problems as { rows: Array<{ id: string; level: string }> } | null | undefined)?.rows ?? []).map((p) => `${p.id}:${p.level}`) });
       expect(strip(awayServer)).toEqual(strip(awayDoc));
       expect(awayServer.schema).toBe('kim.report.away/1');
+
+      // the overview: one document for the command and the server, also with company work only, whose group is read at each call
+      const overview = async (...args: string[]) => {
+        const r = await kim(home, ['overview', ...args, '--json']);
+        return { code: r.code, doc: JSON.parse(r.stdout) as Record<string, unknown> & { at: string } };
+      };
+      const whole = await overview();
+      expect(whole.code).toBe(0);
+      expect(await server.overview({ at: whole.doc.at })).toEqual(whole.doc);
+      expect(whole.doc).toMatchObject({ decide: [{ title: 'a task with a question', project: { id: 'P-rep' } }], roadmaps: [{ id: 'P-rep' }], rowsLeftOut: false });
+      const unset = await overview('--company');
+      expect([unset.code, unset.doc.ready, unset.doc.decide]).toEqual([2, false, null]);
+      const settings = join(home.home, 'config', 'overview.json');
+      writeFileSync(settings, JSON.stringify({ companyGroups: ['Work'] }));
+      const other = await overview('--company');
+      expect([other.code, other.doc.decide, other.doc.roadmaps, other.doc.rowsLeftOut]).toEqual([0, [], [], true]);
+      expect(await server.overview({ at: other.doc.at, company: true })).toEqual(other.doc);
+      const listed = (await opened.backend.ledger.projects({})).find((p) => p.id === 'P-rep')!;
+      await opened.backend.ledger.putProject({ commandId: 'rp-p2', id: 'P-rep', title: listed.title, status: 'active', goal: { group: 'Work' } });
+      const mine = await overview('--company');
+      expect(mine.doc).toMatchObject({ ready: true, decide: [{ title: 'a task with a question' }], roadmaps: [{ id: 'P-rep' }], rowsLeftOut: false });
+      expect(await server.overview({ at: mine.doc.at, company: true })).toEqual(mine.doc);
+      writeFileSync(settings, '{ broken');
+      expect((await overview('--company')).doc.ready).toBe(false);
     } finally {
       await opened.backend.close();
     }

@@ -1,0 +1,287 @@
+import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle } from '@kimbiseo/contracts';
+import type { ActionItem, ContractClient, LeaseView, MachineView, MilestoneView, ProjectView, TaskView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import type { Warning } from './index.js';
+
+/**
+ * `kim overview` and `server.overview` (docs/architecture/overview-page.md): what the owner decides, the active roadmaps with their current step, and who uses which
+ * machine until when. One document, derived on every read; nothing is stored and nothing is answered here.
+ *
+ * With `company` only company work is in the document. The rule is one: a row is company work when its project is in a group that the installation names
+ * (`overview.json`). A row whose project is not known is personal. A read that fails leaves its part without data (null), never empty.
+ */
+
+const PAGE = 1000;
+const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
+
+type LedgerClient = ContractClient<typeof ledgerContract>;
+/** The reads of the overview; no command is among them. */
+export interface OverviewSource {
+  ledger: Pick<LedgerClient, 'todo' | 'projects' | 'milestones' | 'find' | 'get'>;
+  resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
+}
+
+export interface OverviewOptions {
+  at: string;
+  /** Only company work. */
+  company?: boolean;
+  /** The roadmap groups that are company work (`overview.json`); null: the installation names none. */
+  companyGroups?: readonly string[] | null;
+}
+
+export interface DecideRow {
+  /** The item of `kim todo`; it is answered there. */
+  id: string;
+  kind: ActionItem['kind'];
+  /** The one answer is the approval of a plan. A question of a specification that asks for values is not a plan to approve. */
+  plan: boolean;
+  /** What is decided: the sentence written for the owner, else the question itself; null for an item without words of its own. */
+  question: string | null;
+  title: string;
+  taskId: string | null;
+  project: { id: string; title: string } | null;
+  since: string;
+  dueAt: string | null;
+  overdue: boolean;
+}
+export interface RoadmapLine {
+  id: string;
+  title: string;
+  steps: { done: number; total: number };
+  /** The first step that is not finished. */
+  current: { id: string; title: string } | null;
+  /** A task of it is being worked on by a run, or holds a machine whose time is not over. Null: the tasks could not be read. */
+  running: boolean | null;
+  /** The last change of an open task of it; null when it has none or the tasks could not be read. */
+  changedAt: string | null;
+}
+export interface MachineUse {
+  taskId: string | null;
+  /** The title of the task; null when the reservation names none or the task is not known. */
+  title: string | null;
+  holder: string;
+  resources: string[];
+  /** The earliest end of its reservations; null when none was given. */
+  until: string | null;
+  overdue: boolean;
+}
+export interface MachineLine {
+  id: string;
+  uses: MachineUse[];
+  /** Requests that wait. */
+  waiting: number;
+  /** The machine has a reservation or a request that this view leaves out. */
+  more: boolean;
+}
+export interface OneViewDoc {
+  schema: 'kim.overview/1';
+  at: string;
+  view: 'all' | 'company';
+  /** False: only company work was asked for and the installation names no company group. Then no part has data. */
+  ready: boolean;
+  partial: boolean;
+  warnings: Warning[];
+  /** The view leaves rows out, because they are personal or their project is not known. No count is given. */
+  rowsLeftOut: boolean;
+  /** What the overview does not show yet. */
+  notShown: Array<'stopped-work' | 'work-without-roadmap'>;
+  /** null: not read. */
+  decide: DecideRow[] | null;
+  roadmaps: RoadmapLine[] | null;
+  machines: MachineLine[] | null;
+}
+
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+/** The group of a roadmap as `kim roadmap` shows it (roadmap-view.md 1). */
+const groupOf = (p: ProjectView): string => {
+  const g = (p.goal && typeof p.goal === 'object' ? p.goal : {}) as Record<string, unknown>;
+  return text(g.group) || text(g.track);
+};
+const isPlan = (i: ActionItem): boolean => i.kind === 'answer' && i.origin.source === 'ask' && i.origin.options.includes('accept-recommended');
+
+/** The project a roadmap request changes: its target is a project or a step of one (`<project>/<step>`). */
+const requestProject = (target: string): string => target.split('/')[0] as string;
+
+function questionOf(i: ActionItem): string | null {
+  const o = i.origin;
+  if (o.source === 'ask') return i.brief?.brief?.state === 'ready' ? i.brief.brief.what : text(o.question) || null;
+  if (o.source === 'decision') return text(o.question) || null;
+  if (o.source === 'change') return text(o.description) || null;
+  return null;
+}
+
+/** Decisions first, then what only the owner can do, then results to check; plans to approve last. */
+const KIND_ORDER: ReadonlyArray<ActionItem['kind']> = ['decide', 'act', 'answer', 'review', 'submit', 'request', 'read', 'work'];
+const rankOf = (r: DecideRow): number => {
+  if (r.plan) return KIND_ORDER.length + ACTION_KIND_NAMES.length;
+  const n = KIND_ORDER.indexOf(r.kind);
+  return n < 0 ? KIND_ORDER.length : n;
+};
+
+export async function overviewDocument(src: OverviewSource, o: OverviewOptions): Promise<OneViewDoc> {
+  const company = o.company === true;
+  const groups = new Set((o.companyGroups ?? []).map((g) => g.trim()).filter((g) => g !== ''));
+  const warnings: Warning[] = [];
+  const doc = (d: Partial<OneViewDoc>): OneViewDoc => ({
+    schema: 'kim.overview/1', at: o.at, view: company ? 'company' : 'all', ready: true, partial: warnings.length > 0, warnings, rowsLeftOut: false,
+    notShown: ['stopped-work', 'work-without-roadmap'], decide: null, roadmaps: null, machines: null, ...d,
+  });
+  if (company && groups.size === 0) {
+    warnings.push({ source: 'overview.json', message: 'no roadmap group is named as company work, so nothing can be shown' });
+    return doc({ ready: false, partial: true });
+  }
+  /** One read; a failure is a warning. In the company view its own words are left out: they can name personal work. */
+  const read = async <T>(source: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await fn();
+    } catch (e) {
+      warnings.push({ source, message: company ? 'could not be read' : e instanceof Error ? e.message : String(e) });
+      return undefined;
+    }
+  };
+  const cut = (source: string, n: number, what: string): void => {
+    // The number holds the personal rows too, so the company view does not give it.
+    if (n >= PAGE) warnings.push({ source, message: company ? 'the list was too long to be read in full' : `${PAGE} or more ${what}` });
+  };
+
+  const todo = await read('ledger.todo', () => src.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, limit: PAGE }));
+  cut('ledger.todo', todo?.length ?? 0, 'items wait for the owner');
+  const machines = await read('resources.machines', () => src.resources.machines({}));
+  cut('resources.machines', (machines ?? []).reduce((n, m) => n + m.held.length, 0), 'reservations');
+  cut('resources.machines', (machines ?? []).reduce((n, m) => n + m.queued.length, 0), 'waiting requests');
+  const open = await read('ledger.tasks', () => src.ledger.find({ states: [...OPEN_STATES], order: 'updated_desc', limit: PAGE, summary: true }));
+  cut('ledger.tasks', open?.length ?? 0, 'tasks are open; the order of the roadmaps can be wrong');
+  const taskOf = new Map((open ?? []).map((t) => [t.id, t]));
+  // The task of a reservation can be done, or older than the open ones that were read.
+  const leases = (machines ?? []).flatMap((m) => [...m.held, ...m.queued]);
+  for (const id of new Set(leases.flatMap((l) => (l.taskId !== null && !taskOf.has(l.taskId) ? [l.taskId] : [])))) {
+    const t = await read('ledger.tasks', () => src.ledger.get({ id }));
+    if (t) taskOf.set(id, t);
+  }
+  // The projects are read after the rows, so a row is judged by the group its project has now.
+  const projects = await read('ledger.projects', () => src.ledger.projects({}));
+  const projectOf = new Map((projects ?? []).map((p) => [p.id, p]));
+  if (company && !projects) return doc({}); // nothing can be judged, so nothing is shown
+  const mine = (projectId: string | null | undefined): boolean => {
+    if (!company) return true;
+    const p = projectId ? projectOf.get(projectId) : undefined;
+    return p !== undefined && groups.has(groupOf(p));
+  };
+  const active = (projects ?? []).filter((p) => p.status === 'active' && mine(p.id));
+  const steps = projects ? await read('ledger.milestones', async () => {
+    const out = new Map<string, MilestoneView[]>();
+    for (const p of active) out.set(p.id, await src.ledger.milestones({ projectId: p.id }));
+    return out;
+  }) : undefined;
+
+  const atMs = Date.parse(o.at);
+  const keep = (i: ActionItem): boolean => mine(i.projectId) && (i.origin.source !== 'request' || mine(requestProject(i.origin.target)));
+  const leaseIn = (l: LeaseView): boolean => mine(l.taskId === null ? null : taskOf.get(l.taskId)?.project);
+  return doc({
+    partial: warnings.length > 0,
+    rowsLeftOut: (todo ?? []).some((i) => !keep(i)) || leases.some((l) => !leaseIn(l)),
+    decide: todo ? decideRows(todo.filter(keep), projectOf, atMs) : null,
+    roadmaps: steps ? roadmapLines(active, steps, open, machines, taskOf, atMs) : null,
+    machines: machines ? machines.map((m) => machineLine(m, leaseIn, taskOf, atMs)) : null,
+  });
+}
+
+function decideRows(items: readonly ActionItem[], projectOf: ReadonlyMap<string, ProjectView>, atMs: number): DecideRow[] {
+  const nameOf = (id: string | null): DecideRow['project'] => (id === null ? null : { id, title: projectOf.get(id)?.title ?? id });
+  const rows = items.map((i): DecideRow => ({
+    id: i.id, kind: i.kind, plan: isPlan(i), question: questionOf(i),
+    title: i.origin.source === 'request' ? (nameOf(requestProject(i.origin.target))?.title ?? i.title) : i.title,
+    taskId: i.taskId, project: nameOf(i.projectId), since: i.since, dueAt: i.dueAt, overdue: i.dueAt !== null && Date.parse(i.dueAt) <= atMs,
+  }));
+  // The sort is stable: inside a kind the order of `kim todo` stays, with the overdue ones first.
+  return rows.sort((a, b) => rankOf(a) - rankOf(b) || Number(b.overdue) - Number(a.overdue));
+}
+
+function roadmapLines(
+  active: readonly ProjectView[], steps: ReadonlyMap<string, readonly MilestoneView[]>, open: readonly TaskView[] | undefined, machines: readonly MachineView[] | undefined,
+  taskOf: ReadonlyMap<string, TaskView>, atMs: number,
+): RoadmapLine[] {
+  const running = new Set<string>();
+  const changed = new Map<string, string>();
+  for (const t of open ?? []) {
+    if (!t.project) continue;
+    if (t.state === 'running') running.add(t.project);
+    const seen = changed.get(t.project);
+    if (seen === undefined || Date.parse(t.updatedAt) > Date.parse(seen)) changed.set(t.project, t.updatedAt);
+  }
+  for (const l of (machines ?? []).flatMap((m) => m.held)) {
+    const project = l.taskId === null ? null : taskOf.get(l.taskId)?.project;
+    if (project && !isOver(l.dueAt, atMs)) running.add(project);
+  }
+  const rows = active.map((p): RoadmapLine => {
+    const live = (steps.get(p.id) ?? []).filter((m) => m.status !== 'dropped').sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    const now = live.find((m) => m.status === 'pending' || m.status === 'active');
+    return {
+      id: p.id, title: p.title, steps: { done: live.filter((m) => m.status === 'done').length, total: live.length }, current: now ? { id: now.id, title: goalTitle(now.goal, now.id) } : null,
+      running: open ? running.has(p.id) : null, changedAt: changed.get(p.id) ?? null,
+    };
+  });
+  return rows.sort((a, b) => Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
+}
+
+const isOver = (dueAt: string | null, atMs: number): boolean => dueAt !== null && Date.parse(dueAt) < atMs;
+
+function machineLine(m: MachineView, leaseIn: (l: LeaseView) => boolean, taskOf: ReadonlyMap<string, TaskView>, atMs: number): MachineLine {
+  const uses = new Map<string, MachineUse>();
+  for (const l of m.held.filter(leaseIn)) {
+    // A task and a holder are never taken for one, also when they have the same name; two holders for one task are two uses, each with its own end.
+    const key = JSON.stringify([l.taskId, l.holder]);
+    const u = uses.get(key);
+    if (!u) {
+      uses.set(key, { taskId: l.taskId, title: l.taskId === null ? null : (taskOf.get(l.taskId)?.title ?? null), holder: l.holder, resources: [l.resourceId], until: l.dueAt, overdue: isOver(l.dueAt, atMs) });
+      continue;
+    }
+    u.resources.push(l.resourceId);
+    u.overdue ||= isOver(l.dueAt, atMs);
+    if (l.dueAt !== null && (u.until === null || Date.parse(l.dueAt) < Date.parse(u.until))) u.until = l.dueAt;
+  }
+  // A request for several resources waits with one lease for each; it is one request.
+  const waiting = new Set(m.queued.filter(leaseIn).map((l) => l.requestKey)).size;
+  const rows = [...uses.values()].sort((a, b) => compareTaskIds(a.taskId ?? '', b.taskId ?? '') || a.holder.localeCompare(b.holder));
+  return { id: m.id, uses: rows, waiting, more: [...m.held, ...m.queued].some((l) => !leaseIn(l)) };
+}
+
+// ---- the text --------------------------------------------------------------------------------------------------------------
+
+const NOT_READ = '  could not be read; see the warnings';
+const KIND_WORDS: Record<ActionItem['kind'], string> = {
+  decide: 'decision', answer: 'question', review: 'result to check', submit: 'change to submit', act: 'something to do by hand', read: 'notice', work: 'work', request: 'roadmap change to approve',
+};
+const NOT_SHOWN: Record<OneViewDoc['notShown'][number], string> = { 'stopped-work': 'work that has stopped', 'work-without-roadmap': 'work without a roadmap' };
+
+/** The text of `kim overview`: a rendering of the document; it reads nothing else. `time` writes a time for the reader. */
+export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (iso) => iso): string[] {
+  const out = [`Overview, ${time(doc.at)}${doc.view === 'company' ? ', company work only' : ''}`];
+  if (!doc.ready) return [...out, 'Company work is not set up: name the roadmap groups in overview.json of the config folder. Nothing is shown.'];
+  if (doc.partial) out.push('Something could not be read in full, so rows can be missing:', ...doc.warnings.map((w) => `  ${w.source}: ${w.message}`));
+  if (doc.rowsLeftOut) out.push('Some rows are not shown: they are personal, or their roadmap is not known.');
+
+  out.push('', `To decide${doc.decide ? `: ${doc.decide.length}` : ''}`);
+  if (!doc.decide) out.push(NOT_READ);
+  for (const r of doc.decide ?? []) {
+    out.push(`  ${r.plan ? 'plan to approve' : KIND_WORDS[r.kind]}: ${r.question ?? r.title}`);
+    out.push(`    ${r.question ? `${r.title}${r.taskId ? ` (#${r.taskId})` : ''}, ` : r.taskId ? `#${r.taskId}, ` : ''}since ${time(r.since)}${r.dueAt ? `, due ${time(r.dueAt)}${r.overdue ? ' (overdue)' : ''}` : ''}; kim todo show ${r.id}`);
+  }
+  out.push('', `Active roadmaps${doc.roadmaps ? `: ${doc.roadmaps.length}` : ''}`);
+  if (!doc.roadmaps) out.push(NOT_READ);
+  for (const r of doc.roadmaps ?? []) {
+    out.push(`  ${r.title} (${r.id})${r.running ? ', work is running' : ''}`, `    ${r.current ? `now: ${r.current.title}` : 'no open step'}; ${r.steps.done} of ${r.steps.total} steps done`);
+  }
+  out.push('', 'Machines');
+  if (!doc.machines) out.push(NOT_READ);
+  for (const m of doc.machines ?? []) {
+    if (m.uses.length === 0) out.push(`  ${m.id}: ${m.more ? 'only reservations or requests that are not shown here' : 'no KimBiseo reservation'}`);
+    for (const u of m.uses) {
+      const who = u.taskId === null ? u.holder : `${u.title ?? 'task'} (#${u.taskId}), ${u.holder}`;
+      out.push(`  ${m.id}: ${who}; ${u.resources.join(', ')}; ${u.until ? `until ${time(u.until)}${u.overdue ? ' (that time is over)' : ''}` : 'no end time was given'}`);
+    }
+    if (m.uses.length > 0 && m.more) out.push('    and more that is not shown here');
+    if (m.waiting > 0) out.push(`    ${m.waiting} waiting`);
+  }
+  out.push('', `Not shown yet: ${doc.notShown.map((k) => NOT_SHOWN[k]).join(', ')}.`);
+  return out;
+}
