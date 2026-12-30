@@ -113,10 +113,10 @@ const AWAY = {
   waiting: L({ id: '1', title: 'μιτα', state: 'waiting', waits: [{ kind: 'lease', label: 'νπωα', until: AT }] }), problems: L({ level: 'yellow', id: 'sig.one', value: null, unit: '%', note: null }),
 };
 const OVERVIEW = {
-  schema: 'kim.overview/1', at: AT, view: 'all', ready: true, partial: true, rowsLeftOut: false, unknownRoadmaps: true, notShown: ['stopped-work', 'work-without-roadmap'],
-  warnings: ['ledger.todo', 'ledger.tasks', 'ledger.projects', 'ledger.milestones', 'resources.machines'].map((source) => ({ source, message: 'x' })),
+  schema: 'kim.overview/1', at: AT, view: 'all', ready: true, partial: true, rowsLeftOut: false, unknownRoadmaps: true, activityRead: true, notShown: ['work-without-roadmap'],
+  warnings: ['ledger.todo', 'ledger.tasks', 'ledger.projects', 'ledger.milestones', 'resources.machines', 'ledger.thread', 'ledger.stateLabels'].map((source) => ({ source, message: 'x' })),
   decide: ACTION_KIND_NAMES.map((kind, i) => ({ id: 'ask:n', kind, fixed: ['plan', 'values', 'result', 'wait', null][i % 5], question: i % 2 ? null : 'δαγα', title: 'μιτα', taskId: '1', project: { id: 'P-1', title: 'αδμα' }, since: AT, dueAt: i ? AT : null, overdue: i === 1 })),
-  roadmaps: [true, false, null].map((running, i) => ({ id: 'P-1', title: 'αδμα', steps: { done: 1, total: 2 }, current: i === 1 ? null : { id: 'P-1/M1', title: 'υρλα' }, running, changedAt: AT, side: i ? 'company' : 'unknown' })),
+  roadmaps: [true, false, null].map((running, i) => ({ id: 'P-1', title: 'αδμα', steps: { done: 1, total: 2 }, current: i === 1 ? null : { id: 'P-1/M1', title: 'υρλα' }, running, quiet: i === 1, latest: i ? null : { taskId: '1', title: 'μιτα', at: AT, line: 'χηφα' }, stopped: LABELS.map((l) => ({ taskId: l.taskId, title: 'μιτα', words: l.words, text: l.text })), changedAt: AT, side: i ? 'company' : 'unknown' })),
   machines: [{ id: 'PC-2', waiting: 2, more: true, uses: [{ taskId: '1', title: 'μιτα', holder: 'worker:' + GUID, resources: ['PC-2'], until: AT, overdue: true }, { taskId: null, title: null, holder: 'session:' + GUID, resources: ['pc.editor'], until: null, overdue: false }] }, { id: 'PC-2', waiting: 0, more: false, uses: [] }],
 };
 const REPORT = { id: 'a1', taskId: '1', runId: null, kind: 'report', path: 'report:1/a.md', registeredAt: AT, meta: { title: 'γσχα', format: 'md', bytes: 2048, modifiedAt: AT } };

@@ -13,9 +13,10 @@ One document that answers three questions of the owner: what do I have to decide
 | `partial`, `warnings` | a source could not be read, or a list was cut |
 | `rowsLeftOut` | the company view leaves rows out. There is no count |
 | `unknownRoadmaps` | an active roadmap has a group that is in no list (section 3) |
-| `notShown` | what the overview does not show yet: `stopped-work`, `work-without-roadmap` |
+| `activityRead` | false: the threads could not be read, so no roadmap has its newest entry and no work is called stopped |
+| `notShown` | what the overview does not show: `work-without-roadmap` |
 | `decide` | the open items of the owner: the question, its kind, since when, and the item id of `kim todo`, where it is answered |
-| `roadmaps` | the active roadmaps: the first step that is not finished, and how many steps are done |
+| `roadmaps` | the active roadmaps: the first step that is not finished, how many steps are done, the newest entry (`latest`), and the work that has stopped (`stopped`) |
 | `machines` | each machine with its uses (task or holder, resources, earliest end) and the number of waiting requests |
 
 `decide`, `roadmaps` and `machines` are null when a source could not be read. Null is never shown as empty.
@@ -24,7 +25,10 @@ One document that answers three questions of the owner: what do I have to decide
 
 - A question is shown with the sentence written for the owner (question-brief.md), else with its own text. A question KimBiseo always asks in the same way has no text in the document but the name `fixed` (`plan`, `values`, `result`, `wait`), read from the properties of the question; the page and the command have their own words for it. It is `plan` only when `accept-recommended` is an answer; a question of a specification that asks for values is `values`.
 - Order of `decide`: decisions, what only the owner can do, questions, results to check, the rest, plans last. Overdue items come first inside a kind.
-- A roadmap is `running` when one of its tasks is in the state `running`, or holds a machine whose time is not over. Those come first; then the order is the last change of an open task. A session that works without a run and without a reservation is not seen.
+- A roadmap is `running` when one of its tasks is in the state `running`, or holds a machine whose time is not over. A session that works without a run and without a reservation is seen only by what it writes.
+- `latest` is the newest entry in a thread of the roadmap's tasks, finished ones too, of the last 7 days: its time and first line. Entries of the engine, and `system` and `note` entries (records of commands), do not count. The roadmaps are in the order of that time; after them those that run, then the last change of an open task.
+- `stopped`: a task that is held or waiting while nobody wrote in its thread for 24 hours, with its reason in the words of `ledger.stateLabels`. A held task that somebody writes about is worked on by a session outside KimBiseo's runs. A reason with words of the machinery (an id, a status name) is left out; the page of the task has it.
+- `quiet`: nothing runs and nobody wrote for 24 hours. Null when it is not known.
 - A task and a holder are never taken for one, also when they have the same name. Two holders for one task are two uses, each with its own end.
 
 ## 3. Company work only
@@ -41,11 +45,11 @@ One document that answers three questions of the owner: what do I have to decide
 
 ## 4. The page `#/overview`
 
-The first entry of the menu (`apps/server/src/web/overview-view.ts`). It shows the document and links to the page where something is answered, a roadmap or a task is read. It changes nothing. On a wide screen the three parts stand side by side, on a phone under each other.
+The first entry of the menu (`apps/server/src/web/overview-view.ts`). It shows the document and links to the page where something is answered, a roadmap or a task is read. It changes nothing. First what the owner decides and the machines, side by side on a wide screen; below them the roadmaps, in columns when there is room. A roadmap shows its step, its newest entry and a fold with its stopped work.
 
 - The choice between all work and company work only is kept in this browser (`kim.overviewView`). The server filters; the page never receives what it must not show. An answer that belongs to the other choice is not drawn.
 - With company work only, the page also takes off the screen what other parts of the page show from the unfiltered pages: the number in the menu, the box of unconfirmed answers, and the last message. An unconfirmed answer is named without its words. This holds on this page only.
 - The title of the browser tab has no number and no text of a task.
 - The document is read again at the refresh of the page, at most every 20 seconds. The last document stays while a new one is read; when the read fails, the page says so and shows no old rows.
-- Roadmaps that are `running` come first; the others are folded under one line with their number. When it is not known what runs, all are shown.
+- Roadmaps that are `quiet` and have no stopped work are folded under one line with their number.
 - The page names the parts that could not be read in full, without the words of the error.

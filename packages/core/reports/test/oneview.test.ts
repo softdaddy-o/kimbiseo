@@ -15,17 +15,19 @@ const item = (id: string, projectId: string | null, o: Any = {}): Any => ({
   id: `ask:${id}`, kind: 'decide', taskId: null, projectId, title: `Title ${id}`, since: h(-2), dueAt: null, brief: null, input: { type: 'choice', options: [] },
   origin: { source: 'ask', askId: id, askKind: 'direction', ownerKind: 'task', ownerId: null, question: `Question ${id}?`, options: ['a', 'b'] }, ...o,
 });
+const entry = (seq: number, taskId: string, hours: number, o: Any = {}): Any => ({ seq, taskId, at: h(hours), by: 'session:1', kind: 'comment', text: `Entry ${seq}`, runId: null, ref: null, ...o });
 const lease = (resourceId: string, taskId: string | null, o: Any = {}): Any => ({ id: `l-${resourceId}`, requestKey: `r-${resourceId}`, resourceId, taskId, holder: 'session:1', dueAt: h(2), ...o });
 const machine = (id: string, held: Any[] = [], queued: Any[] = []): Any => ({ id, resources: [], held, queued });
 
-function source(d: { todo?: Any[]; projects?: Any[]; steps?: Any[]; tasks?: Any[]; done?: Any[]; machines?: Any[] }, broken: Record<string, string> = {}): OverviewSource {
+function source(d: { todo?: Any[]; projects?: Any[]; steps?: Any[]; tasks?: Any[]; done?: Any[]; machines?: Any[]; thread?: Any[]; labels?: Any[] }, broken: Record<string, string> = {}): OverviewSource {
   const give = (name: string, rows: Any) => async (): Promise<Any> => {
     if (broken[name]) throw new Error(broken[name]);
     return rows;
   };
   return {
     ledger: {
-      todo: give('todo', d.todo ?? []), projects: give('projects', d.projects ?? []), find: give('find', d.tasks ?? []),
+      todo: give('todo', d.todo ?? []), projects: give('projects', d.projects ?? []), find: give('find', d.tasks ?? []), stateLabels: give('labels', d.labels ?? []),
+      threadSince: async (q: Any) => (await give('thread', d.thread ?? [])()).filter((e: Any) => e.at >= q.since && e.seq > q.afterSeq).slice(0, q.limit),
       milestones: async (q: Any) => (await give('milestones', d.steps ?? [])()).filter((m: Any) => m.projectId === q.projectId),
       get: async (q: Any) => (await give('get', d.done ?? [])()).find((t: Any) => t.id === q.id) ?? null,
     },
@@ -71,6 +73,41 @@ describe('the overview document', () => {
     expect(doc.roadmaps!.find((r) => r.id === 'run')).toMatchObject({ steps: { done: 1, total: 3 }, current: { id: 'run/M2', title: 'Step 2 of run' } });
   });
 
+  it('a roadmap shows the newest entry of its tasks, also of a finished one, and the order is by that time; records of the engine do not count', async () => {
+    const doc = await all({
+      projects: ['old', 'new', 'none', 'far'].map((id) => project(id, null)),
+      tasks: [task('1', 'old'), task('2', 'new'), task('4', 'none')], done: [task('3', 'new', { state: 'done' })],
+      thread: [entry(1, '4', -200), entry(2, '1', -30, { text: '\n## **Half** is done\nmore' }), entry(3, '2', -5), entry(4, '3', -3, { by: 'unknown' }), entry(5, '4', -1, { by: 'dispatcher' }), entry(6, '4', -1, { kind: 'note' }), entry(7, '4', -1, { kind: 'system' })],
+    });
+    expect(doc.roadmaps!.map((r) => [r.id, r.latest?.taskId ?? null, r.latest?.line ?? null, r.quiet])).toEqual([['new', '3', 'Entry 4', false], ['old', '1', 'Half is done', true], ['none', null, null, true], ['far', null, null, true]]);
+    expect(renderOneView(doc).join('\n')).toContain('no entry in 7 days');
+  });
+
+  it('work is stopped when it is held or waiting and nobody wrote about it for a day; a reason with words of the machinery is left out', async () => {
+    const label = (taskId: string, text: string): Any => ({ taskId, state: 'held', words: { key: text, vals: {} }, text });
+    const doc = await all({
+      projects: [project('p', null)], labels: [label('1', 'held'), label('3', 'answer to wait-expired:01MAMKE58546PCYV06YAZSS2QW')],
+      tasks: [task('1', 'p', { state: 'held' }), task('2', 'p', { state: 'held' }), task('3', 'p', { state: 'waiting' }), task('4', 'p')], thread: [entry(1, '1', -30), entry(2, '2', -2)],
+    });
+    expect(doc.roadmaps![0]!.stopped!.map((s) => [s.taskId, s.text])).toEqual([['1', 'held'], ['3', null]]);
+  });
+
+  it('threads that cannot be read: no newest entry, nothing called quiet or stopped, and a warning', async () => {
+    const doc = await overviewDocument(source({ projects: [project('p', null)], tasks: [task('1', 'p', { state: 'held' })] }, { thread: 'boom' }), { at: AT });
+    expect(doc).toMatchObject({ activityRead: false, partial: true, roadmaps: [{ latest: null, quiet: null, stopped: null }] });
+    expect(doc.warnings.map((w) => w.source)).toEqual(['ledger.thread']);
+  });
+
+  it('the threads are read page by page to their end; when they are longer than the limit, they count as not read', async () => {
+    const thread = Array.from({ length: 20_000 }, (_x, i) => entry(i + 1, '1', -30 + i / 1000));
+    const d = { projects: [project('p', null)], tasks: [task('1', 'p')] };
+    const near = await all({ ...d, thread: thread.slice(0, 19_999) });
+    expect([near.activityRead, near.warnings, near.roadmaps![0]!.latest!.line]).toEqual([true, [], 'Entry 19999']);
+    const over = await all({ ...d, thread });
+    expect([over.activityRead, over.roadmaps![0]!.latest, over.roadmaps![0]!.quiet, over.roadmaps![0]!.stopped]).toEqual([false, null, null, null]);
+    expect(over.warnings.map((w) => w.source)).toEqual(['ledger.thread']);
+  });
+
   it('a task and a holder of the same name are two uses, and two holders for one task are two uses, each with its earliest end', async () => {
     const doc = await all({
       tasks: [task('7', null)],
@@ -95,7 +132,7 @@ describe('the overview document', () => {
   it('says what it does not show yet, and a list that is cut', async () => {
     const doc = await all({ projects: [project('p', null)], todo: Array.from({ length: 1000 }, (_x, i) => item(String(i), 'p')) });
     expect(doc.warnings).toEqual([{ source: 'ledger.todo', message: '1000 or more items wait for the owner' }]);
-    expect(renderOneView(doc).at(-1)).toBe('Not shown yet: work that has stopped, work without a roadmap.');
+    expect(renderOneView(doc).at(-1)).toBe('Not shown: work without a roadmap.');
   });
 });
 
@@ -130,6 +167,17 @@ describe('the company view', () => {
     expect(renderOneView(work).join('\n')).toContain('An active roadmap has a group that is not known to be company or personal work');
     expect((await company({ projects: [project('w', 'Work'), project('priv', 'Home'), project('old', null, { status: 'parked' })] })).unknownRoadmaps).toBe(false);
     expect((await all(mixed)).roadmaps!.every((r) => r.side === null)).toBe(true);
+  });
+
+  it('the newest entries and the stopped work of personal or unknown roadmaps are left out, and the company roadmaps keep their order by the newest entry', async () => {
+    const thread = [entry(1, 'w1', -5), entry(2, 'v1', -2), entry(3, 'h1', -1, { text: 'Secret entry' }), entry(4, 'u1', -1, { text: 'Secret entry' })];
+    const doc = await company({
+      projects: [project('w', 'Work'), project('v', 'Work'), project('home', 'Home', { title: 'Secret roadmap' }), project('typo', 'Wrok', { title: 'Secret roadmap' })],
+      tasks: [task('w1', 'w'), task('v1', 'v'), task('h1', 'home'), task('u1', 'typo'), task('w2', 'w', { state: 'held' }), task('h2', 'home', { state: 'held', title: 'Secret task' })],
+      thread, labels: [{ taskId: 'h2', text: 'Secret reason', words: { key: 'Secret reason' } }],
+    });
+    expect(doc.roadmaps!.map((r) => [r.id, r.latest!.line, r.stopped!.map((s) => s.taskId)])).toEqual([['v', 'Entry 2', []], ['w', 'Entry 1', ['w2']]]);
+    expect(JSON.stringify(doc) + renderOneView(doc).join('\n')).not.toContain('Secret');
   });
 
   it('a project that became personal while the document was read is left out', async () => {

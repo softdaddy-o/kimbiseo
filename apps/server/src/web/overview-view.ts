@@ -8,7 +8,7 @@ export const OVERVIEW_VIEW_SCRIPT = `
   // ---- the overview page: what kim overview shows ----
   var ovCompany = store.get('kim.overviewView') === 'company';
   var ovDrawn = ''; // what the page shows now; '' when it shows nothing of a document
-  var ovOpen = false; // the fold of the other roadmaps
+  var ovOpen = {}; // the folds that are open, by their name: a redraw keeps them
   PG.setOverviewCompany(ovCompany);
   function ovOnPage() { var r = route(); return r.name === 'page' && r.key === 'overview'; }
   function ovCompanyOnly() { return ovCompany && ovOnPage(); }
@@ -69,27 +69,43 @@ export const OVERVIEW_VIEW_SCRIPT = `
     });
     return s;
   }
+  function ovFold(name, words) {
+    var d = el('details', 'kw-ov-fold'); d.open = ovOpen[name] === true;
+    d.appendChild(el('summary', '', words));
+    d.addEventListener('toggle', function () { ovOpen[name] = d.open; });
+    return d;
+  }
   function ovRoad(r) {
     var row = el('div', 'kw-ov-row');
     var line = el('div', 'kw-ov-line'); line.appendChild(ovLink('#/roadmap/' + encodeURIComponent(r.id), r.title));
     if (r.running) line.appendChild(UI.badge(T('Work is running'), 'state-running'));
     if (r.side === 'unknown') line.appendChild(UI.badge(T('Group unknown'), 'warn'));
     row.appendChild(line);
-    row.appendChild(el('span', '', r.current ? T('Now: {t}', { t: r.current.title }) : T('No open step')));
-    if (r.steps.total > 0) row.appendChild(el('span', 'meta', T('{a} of {b} steps done', { a: r.steps.done, b: r.steps.total })));
+    row.appendChild(ovMeta([r.current ? T('Now: {t}', { t: r.current.title }) : T('No open step'), r.steps.total > 0 ? T('{a} of {b} steps done', { a: r.steps.done, b: r.steps.total }) : '']));
+    if (r.latest) {
+      var now = ovLink('#/item/' + encodeURIComponent(r.latest.taskId), ''); now.className = 'kw-ov-new';
+      now.appendChild(el('span', 'kw-ov-new__line', r.latest.line || r.latest.title)); now.appendChild(el('span', 'meta', T('Newest entry {t}', { t: W.ago(r.latest.at) }))); row.appendChild(now);
+    }
+    if (r.stopped && r.stopped.length > 0) {
+      var f = ovFold('stopped ' + r.id, T('Stopped work: {n}', { n: r.stopped.length })); f.classList.add('kw-ov-stopped');
+      r.stopped.forEach(function (x) {
+        var st = el('div', 'kw-ov-use'); st.appendChild(ovLink('#/item/' + encodeURIComponent(x.taskId), x.title));
+        st.appendChild(el('span', 'meta', x.words ? statusText(x.words) : T('The reason is on the page of the task.'))); f.appendChild(st);
+      });
+      row.appendChild(f);
+    }
     return row;
   }
   function ovRoads(rows) {
-    var s = ovPane(T('Active roadmaps'), rows);
+    var s = ovPane(T('Active roadmaps'), rows); s.classList.add('kw-ov-wide');
     if (!rows) return s;
     if (rows.length === 0) s.appendChild(el('p', 'kw-ov-row meta', T('No active roadmap.')));
-    var rest = rows.filter(function (r) { return r.running === false; });
-    rows.forEach(function (r) { if (r.running !== false) s.appendChild(ovRoad(r)); }); // when it is not known what runs, every one is shown
+    var folded = function (r) { return r.quiet === true && (r.stopped || []).length === 0; }; // when it is not known, or something stands still, it is shown
+    var rest = rows.filter(folded);
+    var list = el('div', 'kw-ov-roads'); rows.forEach(function (r) { if (!folded(r)) list.appendChild(ovRoad(r)); }); s.appendChild(list);
     if (rest.length > 0) {
-      var d = el('details', 'kw-ov-rest'); d.open = ovOpen;
-      d.appendChild(el('summary', '', T('{n} roadmaps without a recorded run or reservation now', { n: rest.length })));
-      rest.forEach(function (r) { d.appendChild(ovRoad(r)); });
-      d.addEventListener('toggle', function () { ovOpen = d.open; });
+      var d = ovFold('rest', T('{n} roadmaps without work or a new entry for a day', { n: rest.length })); d.classList.add('kw-ov-rest');
+      var more = el('div', 'kw-ov-roads'); rest.forEach(function (r) { more.appendChild(ovRoad(r)); }); d.appendChild(more);
       s.appendChild(d);
     }
     return s;
@@ -120,7 +136,7 @@ export const OVERVIEW_VIEW_SCRIPT = `
   }
 
   /** What could not be read, by the part it belongs to. The words of an error are for the command line. */
-  var OV_SOURCES = { 'ledger.todo': T('what you decide'), 'ledger.tasks': T('the tasks'), 'ledger.projects': T('the roadmaps'), 'ledger.milestones': T('the steps of the roadmaps'), 'resources.machines': T('the machines') };
+  var OV_SOURCES = { 'ledger.todo': T('what you decide'), 'ledger.tasks': T('the tasks'), 'ledger.projects': T('the roadmaps'), 'ledger.milestones': T('the steps of the roadmaps'), 'ledger.thread': T('the newest entries'), 'ledger.stateLabels': T('why work has stopped'), 'resources.machines': T('the machines') };
   function ovNotes(doc) {
     var out = [];
     function say(text, bad) { out.push(el('p', bad ? 'kw-ov-note bad' : 'kw-ov-note', text)); }
@@ -141,7 +157,7 @@ export const OVERVIEW_VIEW_SCRIPT = `
     var doc = data.doc;
     if (doc && (doc.view === 'company') !== ovCompany) return; // the other choice: never drawn
     var box = $('page');
-    var sig = JSON.stringify([data.pageError ? 'failed' : [doc.ready, doc.partial, doc.warnings, doc.rowsLeftOut, doc.unknownRoadmaps, doc.decide, doc.roadmaps, doc.machines], ovCompany, !!$('answers-open').firstChild, Math.floor(Date.now() / 60000)]);
+    var sig = JSON.stringify([data.pageError ? 'failed' : [doc.ready, doc.partial, doc.warnings, doc.rowsLeftOut, doc.unknownRoadmaps, doc.activityRead, doc.decide, doc.roadmaps, doc.machines], ovCompany, !!$('answers-open').firstChild, Math.floor(Date.now() / 60000)]);
     if (sig === ovDrawn && $('page-updated')) { if (doc) $('page-updated').textContent = T('Updated {t}', { t: W.clock(doc.at) }); return; }
     var links = function () { return Array.prototype.slice.call(box.querySelectorAll('a, button, summary')); };
     var at = links().indexOf(document.activeElement); var was = at < 0 ? '' : document.activeElement.textContent; var top = root.scrollY;
@@ -152,9 +168,9 @@ export const OVERVIEW_VIEW_SCRIPT = `
       ovNotes(doc).forEach(function (n) { box.appendChild(n); });
       if (doc.ready) {
         var grid = el('div', 'kw-ov-grid');
-        grid.appendChild(ovDecide(doc.decide)); grid.appendChild(ovRoads(doc.roadmaps)); grid.appendChild(ovMachines(doc.machines));
+        grid.appendChild(ovDecide(doc.decide)); grid.appendChild(ovMachines(doc.machines)); grid.appendChild(ovRoads(doc.roadmaps));
         box.appendChild(grid);
-        box.appendChild(el('p', 'meta', T('Not shown here yet: work that has stopped, and work without a roadmap.')));
+        box.appendChild(el('p', 'meta', T('Not shown here: work without an active roadmap.')));
       }
     }
     box.appendChild(UI.cliLine(T('Same in the CLI:'), [ovCompany ? 'kim overview --company' : 'kim overview']));

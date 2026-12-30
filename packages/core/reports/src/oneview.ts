@@ -1,5 +1,5 @@
-import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle } from '@kimbiseo/contracts';
-import type { ActionItem, ContractClient, LeaseView, MachineView, MilestoneView, OverviewSettings, ProjectView, TaskView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle, hasMachineWord } from '@kimbiseo/contracts';
+import type { ActionItem, ContractClient, LabelPart, LeaseView, MachineView, MilestoneView, OverviewSettings, ProjectView, TaskView, ThreadView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import type { Warning } from './index.js';
 
 /**
@@ -11,12 +11,17 @@ import type { Warning } from './index.js';
  */
 
 const PAGE = 1000;
+const HOUR = 3_600_000;
+/** How far back the threads are read for the newest entry of a roadmap, and after how long without one its work counts as quiet. */
+export const ACTIVITY_DAYS = 7;
+export const QUIET_HOURS = 24;
+const ACTIVITY_PAGES = 20;
 const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
 
 type LedgerClient = ContractClient<typeof ledgerContract>;
 /** The reads of the overview; no command is among them. */
 export interface OverviewSource {
-  ledger: Pick<LedgerClient, 'todo' | 'projects' | 'milestones' | 'find' | 'get'>;
+  ledger: Pick<LedgerClient, 'todo' | 'projects' | 'milestones' | 'find' | 'get' | 'threadSince' | 'stateLabels'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
 }
 
@@ -45,6 +50,20 @@ export interface DecideRow {
   dueAt: string | null;
   overdue: boolean;
 }
+export interface LatestEntry {
+  taskId: string;
+  title: string;
+  at: string;
+  /** The first line of the entry, cut to one short line. */
+  line: string;
+}
+export interface StoppedTask {
+  taskId: string;
+  title: string;
+  /** Why it stands still, as everywhere (`ledger.stateLabels`): the parts for a translated surface and the English text. Null: it could not be read, or it holds words of the machinery; the page of the task has it. */
+  words: LabelPart | null;
+  text: string | null;
+}
 export interface RoadmapLine {
   id: string;
   title: string;
@@ -53,6 +72,12 @@ export interface RoadmapLine {
   current: { id: string; title: string } | null;
   /** A task of it is being worked on by a run, or holds a machine whose time is not over. Null: the tasks could not be read. */
   running: boolean | null;
+  /** The newest entry that a person or an agent wrote in a thread of its tasks in the last `ACTIVITY_DAYS`; null when there is none, or when the threads could not be read (`OneViewDoc.activityRead`). */
+  latest: LatestEntry | null;
+  /** Nothing runs and nobody wrote for `QUIET_HOURS`. Null: not known. */
+  quiet: boolean | null;
+  /** Its tasks that are held or waiting while nobody wrote in their threads for `QUIET_HOURS`. A held task that somebody writes about is worked on outside KimBiseo's runs. Null: not known. */
+  stopped: StoppedTask[] | null;
   /** The last change of an open task of it; null when it has none or the tasks could not be read. */
   changedAt: string | null;
   /** Whose work it is, by its group. `unknown`: the installation names its group in no list. Null: the installation has no lists. */
@@ -88,8 +113,10 @@ export interface OneViewDoc {
   rowsLeftOut: boolean;
   /** An active roadmap has a group that is in no list of the installation. The company view leaves it out; the whole view shows which one it is (`side`). */
   unknownRoadmaps: boolean;
-  /** What the overview does not show yet. */
-  notShown: Array<'stopped-work' | 'work-without-roadmap'>;
+  /** False: the threads could not be read, so no roadmap has its newest entry and no work is called stopped. */
+  activityRead: boolean;
+  /** What the overview does not show. */
+  notShown: Array<'work-without-roadmap'>;
   /** null: not read. */
   decide: DecideRow[] | null;
   roadmaps: RoadmapLine[] | null;
@@ -134,7 +161,7 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
   const warnings: Warning[] = [];
   const doc = (d: Partial<OneViewDoc>): OneViewDoc => ({
     schema: 'kim.overview/1', at: o.at, view: company ? 'company' : 'all', ready: true, partial: warnings.length > 0, warnings, rowsLeftOut: false, unknownRoadmaps: false,
-    notShown: ['stopped-work', 'work-without-roadmap'], decide: null, roadmaps: null, machines: null, ...d,
+    activityRead: true, notShown: ['work-without-roadmap'], decide: null, roadmaps: null, machines: null, ...d,
   });
   if (company && !settings) {
     warnings.push({ source: 'overview.json', message: 'no roadmap group is named as company work, so nothing can be shown' });
@@ -154,6 +181,7 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
     if (n >= PAGE) warnings.push({ source, message: company ? 'the list was too long to be read in full' : `${PAGE} or more ${what}` });
   };
 
+  const atMs = Date.parse(o.at);
   const todo = await read('ledger.todo', () => src.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, limit: PAGE }));
   cut('ledger.todo', todo?.length ?? 0, 'items wait for the owner');
   const machines = await read('resources.machines', () => src.resources.machines({}));
@@ -168,6 +196,19 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
     const t = await read('ledger.tasks', () => src.ledger.get({ id }));
     if (t) taskOf.set(id, t);
   }
+  const entries = await read('ledger.thread', () => newestEntries(src, new Date(atMs - ACTIVITY_DAYS * 24 * HOUR).toISOString()));
+  for (const id of entries?.keys() ?? []) {
+    if (taskOf.has(id)) continue; // a task that is done
+    const t = await read('ledger.tasks', () => src.ledger.get({ id }));
+    if (t) taskOf.set(id, t);
+  }
+  const still = entries && open ? open.filter((t) => t.project !== null && (t.state === 'held' || t.state === 'waiting') && !isFresh(entries.get(t.id)?.at, atMs)) : undefined;
+  const labels = still?.length ? await read('ledger.stateLabels', () => src.ledger.stateLabels({ taskIds: still.map((t) => t.id) })) : [];
+  const labelOf = new Map((labels ?? []).filter((l) => !hasMachineWord(l.text)).map((l) => [l.taskId, l]));
+  const activity: Activity = {
+    entries,
+    stopped: still?.map((t) => ({ project: t.project as string, row: { taskId: t.id, title: t.title, words: labelOf.get(t.id)?.words ?? null, text: labelOf.get(t.id)?.text ?? null } })),
+  };
   // The projects are read after the rows, so a row is judged by the group its project has now.
   const projects = await read('ledger.projects', () => src.ledger.projects({}));
   const projectOf = new Map((projects ?? []).map((p) => [p.id, p]));
@@ -186,15 +227,14 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
     return out;
   }) : undefined;
 
-  const atMs = Date.parse(o.at);
   const keep = (i: ActionItem): boolean => mine(i.projectId) && (i.origin.source !== 'request' || mine(requestProject(i.origin.target)));
   const leaseIn = (l: LeaseView): boolean => mine(l.taskId === null ? null : taskOf.get(l.taskId)?.project);
   return doc({
-    partial: warnings.length > 0,
+    partial: warnings.length > 0, activityRead: entries !== undefined,
     rowsLeftOut: (todo ?? []).some((i) => !keep(i)) || leases.some((l) => !leaseIn(l)),
     unknownRoadmaps: (projects ?? []).some((p) => p.status === 'active' && sideOf(p) === 'unknown'),
     decide: todo ? decideRows(todo.filter(keep), projectOf, atMs) : null,
-    roadmaps: steps ? roadmapLines(active, sideOf, steps, open, machines, taskOf, atMs) : null,
+    roadmaps: steps ? roadmapLines(active, sideOf, steps, open, machines, taskOf, activity, atMs) : null,
     machines: machines ? machines.map((m) => machineLine(m, leaseIn, taskOf, atMs)) : null,
   });
 }
@@ -212,8 +252,14 @@ function decideRows(items: readonly ActionItem[], projectOf: ReadonlyMap<string,
 
 function roadmapLines(
   active: readonly ProjectView[], sideOf: (p: ProjectView) => RoadmapLine['side'], steps: ReadonlyMap<string, readonly MilestoneView[]>, open: readonly TaskView[] | undefined, machines: readonly MachineView[] | undefined,
-  taskOf: ReadonlyMap<string, TaskView>, atMs: number,
+  taskOf: ReadonlyMap<string, TaskView>, activity: Activity, atMs: number,
 ): RoadmapLine[] {
+  const latest = new Map<string, LatestEntry>();
+  for (const [taskId, e] of activity.entries ?? []) {
+    const t = taskOf.get(taskId);
+    const seen = t?.project ? latest.get(t.project) : undefined;
+    if (t?.project && (!seen || Date.parse(e.at) > Date.parse(seen.at))) latest.set(t.project, { taskId, title: t.title, at: e.at, line: firstLine(e.text) });
+  }
   const running = new Set<string>();
   const changed = new Map<string, string>();
   for (const t of open ?? []) {
@@ -229,12 +275,46 @@ function roadmapLines(
   const rows = active.map((p): RoadmapLine => {
     const live = (steps.get(p.id) ?? []).filter((m) => m.status !== 'dropped').sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     const now = live.find((m) => m.status === 'pending' || m.status === 'active');
+    const works = open ? running.has(p.id) : null;
+    const newest = latest.get(p.id) ?? null;
     return {
+      latest: newest, quiet: isFresh(newest?.at, atMs) || works === true ? false : activity.entries && open ? true : null,
+      stopped: activity.stopped?.filter((s) => s.project === p.id).map((s) => s.row) ?? null,
       id: p.id, title: p.title, steps: { done: live.filter((m) => m.status === 'done').length, total: live.length }, current: now ? { id: now.id, title: goalTitle(now.goal, now.id) } : null,
-      running: open ? running.has(p.id) : null, changedAt: changed.get(p.id) ?? null, side: sideOf(p),
+      running: works, changedAt: changed.get(p.id) ?? null, side: sideOf(p),
     };
   });
-  return rows.sort((a, b) => Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
+  const when = (r: RoadmapLine): number => (r.latest ? Date.parse(r.latest.at) : 0);
+  return rows.sort((a, b) => when(b) - when(a) || Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
+}
+
+interface Activity {
+  /** The newest entry of each task; undefined: the threads could not be read. */
+  entries: ReadonlyMap<string, ThreadView> | undefined;
+  stopped: Array<{ project: string; row: StoppedTask }> | undefined;
+}
+/** Authors that are parts of KimBiseo: what they write is a record of the engine, not work. */
+const ENGINE: ReadonlySet<string> = new Set(['dispatcher', 'audit', 'ledger', 'server', 'system']);
+/** `system` and `note` entries are records of commands (a file attached, a field changed). */
+const isWork = (e: ThreadView): boolean => e.kind !== 'system' && e.kind !== 'note' && !ENGINE.has(e.by);
+async function newestEntries(src: OverviewSource, since: string): Promise<Map<string, ThreadView>> {
+  const out = new Map<string, ThreadView>();
+  let seq = 0;
+  for (let page = 0; page < ACTIVITY_PAGES; page++) {
+    const rows = await src.ledger.threadSince({ since, afterSeq: seq, limit: PAGE });
+    for (const e of rows) {
+      seq = Math.max(seq, e.seq);
+      if (isWork(e)) out.set(e.taskId, e);
+    }
+    if (rows.length < PAGE) return out;
+  }
+  throw new Error(`more than ${ACTIVITY_PAGES * PAGE} thread entries since ${since}`);
+}
+const isFresh = (at: string | undefined, atMs: number): boolean => at !== undefined && atMs - Date.parse(at) < QUIET_HOURS * HOUR;
+/** The first line with words, without the marks of a heading, a list or bold text. */
+function firstLine(text: string): string {
+  const line = text.split('\n').map((l) => l.replace(/^[\s#>*-]+/, '').replace(/\*\*/g, '').trim()).find((l) => l !== '') ?? '';
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
 }
 
 const isOver = (dueAt: string | null, atMs: number): boolean => dueAt !== null && Date.parse(dueAt) < atMs;
@@ -266,7 +346,7 @@ const FIXED_WORDS: Record<FixedQuestion, string> = { plan: 'plan to approve', va
 const KIND_WORDS: Record<ActionItem['kind'], string> = {
   decide: 'decision', answer: 'question', review: 'result to check', submit: 'change to submit', act: 'something to do by hand', read: 'notice', work: 'work', request: 'roadmap change to approve',
 };
-const NOT_SHOWN: Record<OneViewDoc['notShown'][number], string> = { 'stopped-work': 'work that has stopped', 'work-without-roadmap': 'work without a roadmap' };
+const NOT_SHOWN: Record<OneViewDoc['notShown'][number], string> = { 'work-without-roadmap': 'work without a roadmap' };
 
 /** The text of `kim overview`: a rendering of the document; it reads nothing else. `time` writes a time for the reader. */
 export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (iso) => iso): string[] {
@@ -286,6 +366,9 @@ export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (
   if (!doc.roadmaps) out.push(NOT_READ);
   for (const r of doc.roadmaps ?? []) {
     out.push(`  ${r.title} (${r.id})${r.running ? ', work is running' : ''}${r.side === 'unknown' ? ', group unknown' : ''}`, `    ${r.current ? `now: ${r.current.title}` : 'no open step'}; ${r.steps.done} of ${r.steps.total} steps done`);
+    if (r.latest) out.push(`    newest entry ${time(r.latest.at)}, #${r.latest.taskId}: ${r.latest.line}`);
+    else if (doc.activityRead) out.push(`    no entry in ${ACTIVITY_DAYS} days`);
+    for (const s of r.stopped ?? []) out.push(`    stopped: ${s.title} (#${s.taskId}): ${s.text ?? 'see the task for the reason'}`);
   }
   out.push('', 'Machines');
   if (!doc.machines) out.push(NOT_READ);
@@ -298,6 +381,6 @@ export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (
     if (m.uses.length > 0 && m.more) out.push('    and more that is not shown here');
     if (m.waiting > 0) out.push(`    ${m.waiting} waiting`);
   }
-  out.push('', `Not shown yet: ${doc.notShown.map((k) => NOT_SHOWN[k]).join(', ')}.`);
+  out.push('', `Not shown: ${doc.notShown.map((k) => NOT_SHOWN[k]).join(', ')}.`);
   return out;
 }

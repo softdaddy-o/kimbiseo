@@ -9,11 +9,11 @@ type Any = any;
 const NOW = Date.now();
 const at = (hours: number): string => new Date(NOW + hours * 3_600_000).toISOString();
 const decide = (id: string, o: Any = {}): Any => ({ id: `ask:${id}`, kind: 'decide', fixed: null, question: `Question ${id}?`, title: `Title ${id}`, taskId: '5', project: { id: 'w', title: 'Roadmap w' }, since: at(-3), dueAt: null, overdue: false, ...o });
-const road = (id: string, o: Any = {}): Any => ({ id, title: `Roadmap ${id}`, steps: { done: 1, total: 4 }, current: { id: `${id}/M2`, title: `Step of ${id}` }, running: false, changedAt: at(-1), side: 'company', ...o });
+const road = (id: string, o: Any = {}): Any => ({ id, title: `Roadmap ${id}`, steps: { done: 1, total: 4 }, current: { id: `${id}/M2`, title: `Step of ${id}` }, running: false, latest: null, quiet: o.running !== true, stopped: [], changedAt: at(-1), side: 'company', ...o });
 const use = (o: Any = {}): Any => ({ taskId: '7', title: 'Bake the light', holder: 'session:0f8fad5b-d9cb', resources: ['pc.editor'], until: at(2), overdue: false, ...o });
 const machine = (id: string, o: Any = {}): Any => ({ id, uses: [], waiting: 0, more: false, ...o });
 const document_ = (company: boolean, o: Any = {}): Any => ({
-  schema: 'kim.overview/1', at: new Date().toISOString(), view: company ? 'company' : 'all', ready: true, partial: false, warnings: [], rowsLeftOut: company, unknownRoadmaps: false, notShown: ['stopped-work', 'work-without-roadmap'],
+  schema: 'kim.overview/1', at: new Date().toISOString(), view: company ? 'company' : 'all', ready: true, partial: false, warnings: [], rowsLeftOut: company, unknownRoadmaps: false, activityRead: true, notShown: ['work-without-roadmap'],
   decide: company ? [decide('1')] : [decide('1'), decide('2', { question: 'Secret question?', title: 'Secret title' })],
   roadmaps: company ? [road('w', { running: true })] : [road('w', { running: true }), road('home', { title: 'Secret roadmap', side: 'personal' })],
   machines: [machine('pc', { uses: [use()], more: company }), machine('mac')], ...o,
@@ -78,17 +78,17 @@ describe('the overview page', () => {
   it('shows what is decided, the roadmaps and the machines, each with its link, and has nothing to answer or type', async () => {
     const p = await open(plain);
     const text = p.page().textContent!;
-    for (const x of ['Question 1?', 'Decision', 'Roadmap w', 'Work is running', 'Now: Step of w', '1 of 4 steps done', 'Bake the light', 'editor', 'No KimBiseo reservation', 'Not shown here yet: work that has stopped, and work without a roadmap.']) expect(text).toContain(x);
-    expect(p.hrefs()).toEqual(['#/todo/ask%3A1', '#/todo/ask%3A2', '#/roadmap/w', '#/roadmap/home', '#/item/7']);
+    for (const x of ['Question 1?', 'Decision', 'Roadmap w', 'Work is running', 'Now: Step of w', '1 of 4 steps done', 'Bake the light', 'editor', 'No KimBiseo reservation', 'Not shown here: work without an active roadmap.']) expect(text).toContain(x);
+    expect(p.hrefs()).toEqual(['#/todo/ask%3A1', '#/todo/ask%3A2', '#/item/7', '#/roadmap/w', '#/roadmap/home']);
     expect(p.page().querySelectorAll('input, textarea, form')).toHaveLength(0);
     expect([...p.page().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['All work', 'Company work only']);
-    expect(p.page().querySelector('details.kw-ov-rest summary')!.textContent).toBe('1 roadmaps without a recorded run or reservation now');
+    expect(p.page().querySelector('details.kw-ov-rest summary')!.textContent).toBe('1 roadmaps without work or a new entry for a day');
   });
 
   it('a question for values is not called a plan to approve; an unknown group and a time that is over are named', async () => {
     const p = await open({ overview: (c) => document_(c, {
       decide: [decide('v', { kind: 'answer', fixed: 'values', question: null }), decide('p', { kind: 'answer', fixed: 'plan', question: null }), decide('late', { dueAt: at(-1), overdue: true })],
-      roadmaps: [road('x', { running: null, side: 'unknown', current: null })],
+      roadmaps: [road('x', { running: null, quiet: null, stopped: null, side: 'unknown', current: null })],
       machines: [machine('pc', { uses: [use({ taskId: null, title: null, holder: 'person:anna', resources: ['pc', 'pc.editor'], overdue: true, until: at(-1) })], waiting: 2 })],
     }) });
     const rows = [...p.page().querySelectorAll('.kw-ov-row')].map((r) => r.textContent!);
@@ -98,10 +98,35 @@ describe('the overview page', () => {
     expect(rows[1]).toContain('Title p');
     expect(rows[1]).toContain('Plan to approve');
     expect(rows[2]).toContain('Was due');
-    expect(rows[3]).toContain('Group unknown');
-    expect(rows[3]).toContain('No open step');
+    expect(rows[4]).toContain('Group unknown');
+    expect(rows[4]).toContain('No open step');
     expect(p.page().querySelector('details.kw-ov-rest')).toBeNull(); // what runs is not known: nothing is folded away as not running
-    for (const x of ['anna', 'the whole machine', 'Should have ended', '2 requests wait for it']) expect(rows[4]).toContain(x);
+    for (const x of ['anna', 'the whole machine', 'Should have ended', '2 requests wait for it']) expect(rows[3]).toContain(x);
+  });
+
+  it('the newest entry and the stopped work of a roadmap are shown with their reason; such a roadmap is not folded away', async () => {
+    const p = await open({ overview: (c) => document_(c, { roadmaps: [
+      road('a', { quiet: false, latest: { taskId: '8', title: 'Write the guide', at: at(-2), line: 'Draft two is ready' } }),
+      road('b', { stopped: [{ taskId: '9', title: 'Old test', words: { key: 'waiting — {what}', vals: { what: 'the lab' } }, text: 'x' }, { taskId: '10', title: 'Other', words: null, text: null }] }),
+      road('c'),
+    ] }) });
+    const text = p.page().textContent!;
+    for (const x of ['Draft two is ready', 'Newest entry 2 h ago', 'Stopped work: 2', 'Old test', 'the lab', 'The reason is on the page of the task.', '1 roadmaps without work or a new entry for a day']) expect(text).toContain(x);
+    expect(p.hrefs()).toEqual(expect.arrayContaining(['#/item/8', '#/item/9', '#/item/10']));
+    expect(p.page().querySelector('details.kw-ov-rest')!.textContent).toContain('Roadmap c');
+    expect(p.page().querySelector('details.kw-ov-rest')!.textContent).not.toContain('Roadmap b');
+  });
+
+  it('the roadmaps stand in the order of the document, and with company work only no entry of a personal one is on the screen', async () => {
+    const wrote = (id: string, hours: number, line: string, o: Any = {}) => road(id, { quiet: false, latest: { taskId: id, title: id, at: at(hours), line }, ...o });
+    const rows = [wrote('home', -1, 'Secret entry', { title: 'Secret roadmap', side: 'personal' }), wrote('v', -2, 'Second entry'), wrote('w', -5, 'First entry')];
+    const p = await open({ overview: (c) => document_(c, { roadmaps: c ? rows.slice(1) : rows }) });
+    const shown = () => [...p.page().querySelectorAll('.kw-ov-new__line')].map((x) => x.textContent);
+    expect(shown()).toEqual(['Secret entry', 'Second entry', 'First entry']);
+    p.press('Company work only');
+    await tick();
+    expect(shown()).toEqual(['Second entry', 'First entry']);
+    expect(p.seen()).not.toContain('Secret');
   });
 
   it('a part that could not be read says so and is not shown as empty', async () => {
