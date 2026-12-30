@@ -7,7 +7,7 @@ import { originDescription, attentionOf, attentionText, stepText, checkWorkflow,
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
 import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, decisionFieldsMissing, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta, readDecisionReply, sameAnswer } from '@kimbiseo/contracts';
-import type { AnswerStands, DecisionAnswer } from '@kimbiseo/contracts';
+import type { AnswerStands, DecisionAnswer, ResultKind } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide, wordsAskId } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
@@ -2578,7 +2578,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         status: task.state as string,
         assignees: [],
         ...(a && a.decision ? { openAsk: { decision: a.decision as string, question: a.question as string, options: a.options as string[], ...(a.recommend ? { recommended: { option: a.recommend as string } } : {}) } } : {}),
-        ...(a?.conclusion ? { resultKind: (a.conclusion as { resultKind: 'done' | 'progress' | 'blocked' }).resultKind } : {}),
+        ...(a?.conclusion ? { resultKind: (a.conclusion as { resultKind: ResultKind }).resultKind } : {}),
         since: String((a ?? task).createdAt ?? task.updatedAt ?? ''),
       });
       const heldBack = a ? await heldBackOf(a) : null;

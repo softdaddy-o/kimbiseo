@@ -41,7 +41,7 @@ describe('ledger.todo', () => {
     const t = await mk(h, { title: 'to check', ack: 'user' } as never);
     const runId = await start(h, t.id);
     const art = await artifact(h, t.id, 'result');
-    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'done' }));
     const items = await h.c.todo({});
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: 'review', taskId: t.id, origin: { source: 'ask', askKind: 'result_review' }, input: { type: 'choice' } });

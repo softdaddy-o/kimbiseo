@@ -667,7 +667,7 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     await end(waits, 'run-end:wait', { wait: { label: 'w', kind: 'judgment', on: { question: 'is it fixed?' }, until: '2030-01-01T01:00:00.000Z' } });
     // A result that waits for the owner's word: a question opened by code, which nobody has read for yet.
     const art = await w.c.registerArtifact({ commandId: 'art', taskId: asks, runId: `run-${asks}`, kind: 'result', path: 'out/r.md', meta: {} } as never);
-    await end(asks, 'run-end:result', { artifactId: (art as unknown as { id: string }).id });
+    await end(asks, 'run-end:result', { artifactId: (art as unknown as { id: string }).id, resultKind: 'done' });
     await w.c.putMilestone({ commandId: 'ms', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } } as never);
     await w.c.addThread({ commandId: 't', taskId: talked, by: 'user', kind: 'comment', text: 'a word' } as never);
     await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });

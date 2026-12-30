@@ -76,7 +76,8 @@ if (prompt.includes('[fail]') || prompt.includes('[rate]')) {
 }
 
 // A prompt that asks for the verdict line gets it, as a real worker would.
-const verdict = prompt.includes('KIM-OUTCOME:') ? '\nKIM-OUTCOME: done' : '';
+// `[notdone]` states the opposite and `[noverdict]` forgets the line.
+const verdict = !prompt.includes('KIM-OUTCOME:') || prompt.includes('[noverdict]') ? '' : `\nKIM-OUTCOME: ${prompt.includes('[notdone]') ? 'not-done' : 'done'}`;
 emit({
   type: 'result',
   subtype: 'success',

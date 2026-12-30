@@ -146,6 +146,28 @@ DecisionView = { id: string, options: Array<{ id: string, route: string, consequ
 
 The fixed `result_review` question goes. `result.kind` (`done`, `progress`, `blocked`) is a property of the result artifact, written when the run's result is registered. This is a **contract change** to the run result schema and the CLI (`--kind`), and it replaces the `result_review` branching in reports, CLI, web, chat page and notifier. The default keeps today's behaviour: a `done` result with ack `user` leaves the task in `running` with a `need: decide, decision: accept-result` ask (options: approve to `done`, request changes to `ready`, that is V14 approve and V14:changes, which gets a row of its own). The reviewer-run flow (V7r, V7c, `requireReview`) is a separate path and stays. A `progress` result takes the default route V7p (#1998): `run-end:result` with `result.kind = progress` on a work step ends in `ready` with the result summary as the next step and no question, for any `ack` and with or without `requireReview` (a progress result is not a deliverable, so nobody is asked to accept it; accepting one would close an unfinished task). A `blocked` result always takes V5 (whatever `ack` and `requireReview` say, so it is never finished by V6 and never sent to review): the question carries the kind as its conclusion and has no recommendation. A `done` result with ack `user` keeps V5 with the recommendation `approve`. The next step of V7p is the result summary (`--summary`, else the first line of the result); the full text stays on the run. `blocked` is not added to the default; routing a blocked result to a wait or decision is not expressible by routes (the run-end deciders choose wait or ask from what the run outputs, not from `result.kind`); if wanted it is a new decider branch, a code change.
 
+**Who states the kind, and what a missing one means.** The kind is a statement of the worker. Code never fills in `done` for a worker that said nothing: a missing statement is the fourth value, `unstated`.
+
+| Source of the result | Stored kind |
+|---|---|
+| `kim submit --kind done\|progress\|blocked` | the given kind |
+| `kim submit --result` without `--kind` | refused by the command before anything is attached or stored; the message shows the command to repeat once per kind (a review with `--verdict` needs no kind) |
+| `dispatcher.submit` without `resultKind` (an older client) | `unstated` |
+| own run, last line `KIM-OUTCOME: done` | `done` |
+| own run, last line `KIM-OUTCOME: not-done`, or no such line although the prompt asks for it | no result (`fail`, `invalid`) |
+| own run that says it lacks a tool its profile has | `blocked` |
+| own run whose prompt does not ask for the line | `unstated` |
+
+| Kind of a work result | Task | Question | Recommendation |
+|---|---|---|---|
+| `done`, `ack=auto` | `done` (V6), or a review step (V7r) | none | none |
+| `done`, `ack=user` | `running` (V5), or a review step (V7r) | `accept-result` | `approve` |
+| `progress` | `ready` (V7p) | none | none |
+| `blocked` | `running` (V5), any `ack` and `requireReview` | `accept-result` | none |
+| `unstated` | `running` (V5), any `ack` and `requireReview` | `accept-result` | none |
+
+So only a stated `done` can close a task without a person or be recommended for acceptance. An approved review counts as `done`: only a `done` result reaches a review step. Questions and artifacts stored before this rule keep the kind they were stored with: an old `done` may be an omitted kind, and nothing in the store tells the two apart.
+
 ### 5.5 Rendering
 
 One renderer per surface takes `Attention` and a locale and produces text from translation keys and properties; status `labelKey`s replace `stateLabel`/`STATE_LABEL`. The ask type becomes a property (`decision`), replacing `ask.kind === 'result_review'` and the `vcs-conflict:` subject prefix that `decide.ts` branches on today. `subject` keeps its role as a key (V9 earlier-answer lookup, V29a prefix count). Open `result_review` asks already stored are migrated by one ledger migration that sets their `decision` to `accept-result`.

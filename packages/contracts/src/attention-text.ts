@@ -19,6 +19,7 @@ const CONCLUSION: Record<string, string> = {
   done: 'The run says its work is finished.',
   progress: 'The run reports progress.',
   blocked: 'The run reports it is blocked.',
+  unstated: 'The run does not say whether its work is finished.',
 };
 export const OPTION_LABELS: Record<string, string> = {
   approve: 'Finish as is',

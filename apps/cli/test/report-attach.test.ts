@@ -92,11 +92,11 @@ describe('kim report attach / list', () => {
     expect((await kim(h, ['task', 'executor', id, 'external'])).code).toBe(0);
     expect((await kim(h, ['claim', id, '--for', 'person:min'])).code).toBe(0);
     const result = file(h, 'result.md', 'what landed');
-    const stop = await kim(h, ['submit', id, '--result', result, '--report', file(h, 'x.exe', 'no')]);
+    const stop = await kim(h, ['submit', id, '--result', result, '--kind', 'done', '--report', file(h, 'x.exe', 'no')]);
     expect(stop.code).toBe(2);
     expect(stop.stderr).toContain('nothing was submitted');
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('running');
-    const ok = await kim(h, ['submit', id, '--result', result, '--report', file(h, 'note.md', '# Notes\n'), '--report', file(h, 'raw.txt', 'plain')]);
+    const ok = await kim(h, ['submit', id, '--result', result, '--kind', 'done', '--report', file(h, 'note.md', '# Notes\n'), '--report', file(h, 'raw.txt', 'plain')]);
     expect(ok.code, ok.stderr).toBe(0);
     expect(JSON.parse((await kim(h, ['report', 'list', id, '--json'])).stdout).map((r: { title: string }) => r.title).sort()).toEqual(['Notes', 'plain']);
   });

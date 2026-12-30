@@ -28,7 +28,7 @@ describe('kim list', () => {
       const t2 = await opened.backend.ledger.get({ id: b });
       const art = await opened.backend.ledger.registerArtifact({ commandId: 'ls-art', taskId: b, kind: 'result', path: 'out/result.md', meta: {} });
       if (!art.ok) throw new Error('artifact refused: ' + art.reason);
-      const ended = await opened.backend.ledger.transition({ commandId: 'ls-end', taskId: b, event: 'run-end:result', rev: t2!.rev, actor: 'dispatcher', evidence: { runId: 'run-ls', artifactId: art.id } });
+      const ended = await opened.backend.ledger.transition({ commandId: 'ls-end', taskId: b, event: 'run-end:result', rev: t2!.rev, actor: 'dispatcher', evidence: { runId: 'run-ls', artifactId: art.id, resultKind: 'done' } });
       if (!ended.ok) throw new Error(`run-end refused: ${ended.reason}`);
     } finally {
       await opened.backend.close();

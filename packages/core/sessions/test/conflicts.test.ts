@@ -231,10 +231,25 @@ describe('a run that claims a conflict', () => {
     const run = await reserve('[nocap] hi');
     await sessions.start({ commandId: 's', runId: run.id });
     const done = await until(run.id, finished);
-    expect(done).toMatchObject({ outcome: 'result', result: { abilities: ['shell', 'jk'], summary: 'cannot run jk' } });
+    expect(done).toMatchObject({ outcome: 'result', result: { abilities: ['shell', 'jk'], summary: 'cannot run jk', kind: 'blocked' } });
     const bad = await reserve('[nocap=bad] hi');
     await sessions.start({ commandId: 's2', runId: bad.id });
     expect(await until(bad.id, finished)).toMatchObject({ outcome: 'invalid', result: { retryable: true } });
+  });
+
+  it('a run keeps the kind it stated: done only from its own outcome line, unstated when nobody asked for it, no result when it says not done or forgets the line', async () => {
+    const said = await reserve('hi, end with KIM-OUTCOME: <word>');
+    await sessions.start({ commandId: 's', runId: said.id });
+    expect(await until(said.id, finished)).toMatchObject({ outcome: 'result', result: { kind: 'done' } });
+    const silent = await reserve('hi');
+    await sessions.start({ commandId: 's2', runId: silent.id });
+    expect(await until(silent.id, finished)).toMatchObject({ outcome: 'result', result: { kind: 'unstated' } });
+    const not = await reserve('[notdone] hi, end with KIM-OUTCOME: <word>');
+    await sessions.start({ commandId: 's3', runId: not.id });
+    expect(await until(not.id, finished)).toMatchObject({ outcome: 'fail', result: { retryable: false } });
+    const forgot = await reserve('[noverdict] hi, end with KIM-OUTCOME: <word>');
+    await sessions.start({ commandId: 's4', runId: forgot.id });
+    expect(await until(forgot.id, finished)).toMatchObject({ outcome: 'invalid', result: { retryable: true } });
   });
 
   it('a plugin without inspect cannot confirm: the claim is unconfirmed', async () => {

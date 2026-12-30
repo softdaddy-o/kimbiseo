@@ -430,6 +430,7 @@ export const WEB_STRING_KEYS: readonly string[] = [
   'The report is too large to show.',
   'The round passed the task over.',
   'The run did not start.',
+  'The run does not say whether its work is finished.',
   'The run reports it is blocked.',
   'The run reports progress.',
   'The run says its work is finished.',

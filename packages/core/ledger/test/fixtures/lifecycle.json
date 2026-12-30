@@ -256,7 +256,8 @@
         "evidence": {
           "runId": "run-3",
           "artifactId": "task-0001",
-          "summary": "hello"
+          "summary": "hello",
+          "resultKind": "done"
         }
       },
       "res": {
@@ -345,7 +346,8 @@
           "evidence": {
             "runId": "run-3",
             "artifactId": "task-0001",
-            "summary": "hello"
+            "summary": "hello",
+            "resultKind": "done"
           },
           "commandId": "t5",
           "at": "2030-01-01T00:00:00.000Z"

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Assignees } from '../actors.js';
 import { ExecutorInput } from './ledger.js';
 import { RunView, WorkerKind } from './sessions.js';
+import { ResultKindSchema } from '../result-kind.js';
 import { defineContract } from '../contract.js';
 import { UnitType } from '../vcs-conflicts.js';
 import { traceOutboxOps } from '../trace.js';
@@ -121,7 +122,7 @@ export const dispatcherContract = defineContract({
         summary: z.string().default(''),
         ack: z.enum(['user', 'auto']).default('auto'),
         /** What the result concludes: `done`, `progress` or `blocked` (default `done`). */
-        resultKind: z.enum(['done', 'progress', 'blocked']).default('done'),
+        resultKind: ResultKindSchema.default('unstated'),
         /** Required for a review step, refused for a work step. */
         verdict: z.enum(['approve', 'changes']).nullable().default(null),
         usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),

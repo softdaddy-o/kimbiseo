@@ -155,7 +155,7 @@ describe('the owner message is derived from the stored ask and the default defin
     const h = await boot();
     const { id, runId } = await (async () => { const t = await mk(h, { ack: 'user' }); return { id: t.id, runId: await start(h, t.id) }; })();
     const art = await artifact(h, id, 'result');
-    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'done' }));
     const { ask, items } = await task(h, id);
     expect(ask).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'done' } });
     expect(items).toHaveLength(1);

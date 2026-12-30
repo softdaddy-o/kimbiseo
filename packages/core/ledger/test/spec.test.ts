@@ -323,7 +323,7 @@ describe('spec_gap questions: I10 and I11', () => {
     const u = await mk(h, { project: 'alpha' });
     await gap(h, 'g2', { taskId: u.id, ownerKind: 'task', ownerId: u.id });
     const runId = await start(h, u.id);
-    await ok(tr(h, u.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, u.id, 'result') }));
+    await ok(tr(h, u.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, u.id, 'result'), resultKind: 'done' }));
     expect((await get(h, u.id)).state).toBe('done');
     expect((await h.c.asks({ taskId: u.id }))[0]).toMatchObject({ status: 'cancelled' });
   });

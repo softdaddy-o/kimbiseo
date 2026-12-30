@@ -1665,7 +1665,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--report <file>', 'attach this document to the task as a report before the result is submitted (repeat it for more files)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--media <file>', 'attach this picture or clip to the task before the result is submitted (repeat it for more files)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
-    .option('--kind <kind>', 'what the result concludes: done (default), progress (the task goes on and nobody is asked to accept it; --summary, else the first line of the result, is the next step) or blocked (the owner is asked, whatever the ack of the task is)')
+    .option('--kind <kind>', 'what the result concludes, required with --result unless --verdict is given: done, progress (the task goes on and nobody is asked to accept it; --summary, else the first line of the result, is the next step) or blocked (the owner is asked, whatever the ack of the task is)')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
     .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
@@ -1681,6 +1681,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       }
       if (o.verdict !== undefined && o.verdict !== 'approve' && o.verdict !== 'changes') {
         io.err('error: --verdict must be approve or changes');
+        process.exitCode = 2;
+        return;
+      }
+      // The kind is the worker's own statement (workflow-config.md 5.4): it is asked for, never guessed, and before anything is read, attached or stored.
+      if (o.result !== undefined && o.kind === undefined && o.verdict === undefined) {
+        const rest = [...(o.report ?? []).map((f) => ` --report ${q(f)}`), ...(o.media ?? []).map((f) => ` --media ${q(f)}`)].join('') + flags(o, [['summary', '--summary'], ['keepGrants', '--keep-grants'], ['usage', '--usage'], ['transcript', '--transcript'], ['json', '--json']]);
+        io.err('refused: --kind is missing, so the result does not say whether the work is finished; nothing was submitted');
+        sayInstead([['done', 'the work is finished'], ['progress', 'the task goes on, nobody is asked'], ['blocked', 'the work cannot go on, the owner is asked']].map(([k, what]) => `kim submit ${taskId.replace(/^#/, '')} --result ${q(o.result!)} --kind ${k}${rest}  # ${what}`));
         process.exitCode = 2;
         return;
       }
@@ -1733,7 +1741,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               return;
             }
           }
-          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage, keepGrants: o.keepGrants ?? false });
+          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (o.kind as 'done' | 'progress' | 'blocked' | undefined) ?? 'unstated', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage, keepGrants: o.keepGrants ?? false });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
           const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => actionKindOfAsk(a.kind) === 'review'); // any assignee: the kind of act comes from the one table // only the wording depends on it: a failed read must not fail an accepted submit
           emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));

@@ -22,7 +22,7 @@ describe('words alone on a question of a task', () => {
     const h = await boot();
     const t = await mk(h, { ack: 'user' });
     const runId = await start(h, t.id);
-    const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result') }));
+    const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result'), resultKind: 'done' }));
     expect(await say(h, r.askId as string)).toMatchObject({ ok: true, state: 'ready' });
     expect(await askRow(h, r.askId as string)).toMatchObject({ status: 'answered', answer: { text: WORDS } });
     expect((await lastTransition(h, t.id)).event).toBe('answer');

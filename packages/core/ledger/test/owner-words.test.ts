@@ -11,7 +11,7 @@ async function review(h: H) {
   const t = await mk(h, { ack: 'user' });
   const runId = await start(h, t.id);
   const art = await artifact(h, t.id, 'result');
-  const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+  const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'done' }));
   return { id: t.id, itemId: `ask:${r.askId as string}` };
 }
 

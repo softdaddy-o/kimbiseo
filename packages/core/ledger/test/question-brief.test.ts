@@ -48,7 +48,7 @@ async function review(h: H) {
   const t = await mk(h, { ack: 'user' });
   const runId = await start(h, t.id);
   const art = await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, runId, kind: 'result', path: 'out/r.md', meta: {} }));
-  const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art.id as string }));
+  const r = await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art.id, resultKind: 'done' as string }));
   return { id: t.id, askId: r.askId as string };
 }
 

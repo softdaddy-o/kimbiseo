@@ -1,7 +1,8 @@
 // Decides one task transition from the table in model.ts. It reads the ledger's own rows through the
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 // abilities (abilities.md)
-import type { Ability } from '@kimbiseo/contracts';
+import { ResultKindSchema } from '@kimbiseo/contracts';
+import type { Ability, ResultKind } from '@kimbiseo/contracts';
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
 import { DEFAULT_OWNERS, wantsBrief, abilitiesOf, abilitiesUnion, askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
@@ -772,14 +773,15 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   // V7p (#1998): a progress result does not answer "is it finished?". The task goes on with the summary as its next step and nobody is asked
   // to accept it (an accepted progress result would close an unfinished task). A review run's result is never progress.
   const workResult = step === 'work' && expected === 'work' && art.kind !== 'review' && evidence !== 'waiting_only' && evidence !== 'blocked';
-  if (ev.resultKind === 'progress' && workResult) {
+  const kind = statedKind(ev);
+  if (kind === 'progress' && workResult) {
     const text = typeof ev.summary === 'string' && ev.summary.trim() !== '' ? ev.summary.trim().slice(0, 4000) : stepText('result-progress');
     return plan('V7p', 'V7p', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
   }
 
-  // V5 for a blocked result, whatever ack and requireReview say: a result that says the work could not go on is neither finished (V6) nor a deliverable to review
-  // (V7r); the owner is asked, and the question carries the kind and no recommendation.
-  if (ev.resultKind === 'blocked' && workResult) return finish(env, task, ev, {}, true);
+  // V5 for every other work result that does not state `done`, whatever ack and requireReview say: a blocked result, and one that says nothing about its state, is
+  // neither finished (V6) nor a deliverable to review (V7r); the owner is asked, and the question carries the kind and no recommendation.
+  if (kind !== 'done' && workResult) return finish(env, task, ev, {}, true);
 
   const notice = (project?.settings as Rec | undefined)?.noticeOnDone === true ? await noticeOnDone(env, task, ev) : null;
   if (!requireReview) {
@@ -813,6 +815,12 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id }, false, notice);
 }
 
+/** What the worker stated. Absent or unknown is `unstated`, never `done` (workflow-config.md 5.4). */
+const statedKind = (ev: Rec): ResultKind => {
+  const r = ResultKindSchema.safeParse(ev.resultKind);
+  return r.success ? r.data : 'unstated';
+};
+
 /** The notice a finished task leaves for the owners (N1a): none when the run has no summary or when its key is spent already (any status). */
 async function noticeOnDone(env: Env, task: TaskView, ev: Rec): Promise<Rec | null> {
   const summary = typeof ev.summary === 'string' ? ev.summary.trim() : '';
@@ -831,6 +839,8 @@ async function noticeOnDone(env: Env, task: TaskView, ev: Rec): Promise<Rec | nu
 function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false, notice: Rec | null = null): Plan {
   if (task.ack === 'auto' && !ask) return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence, ...(notice ? { newNotice: notice, events: [{ type: 'notice.opened', payload: { askId: notice.id, noticeKey: notice.noticeKey } }] } : {}) });
   const askId = env.ids();
+  // An approved review stands for the `done` result it approved: no other kind reaches a review step.
+  const kind = 'reviewArtifact' in logEvidence ? 'done' : statedKind(ev);
   return plan('V5', 'V5', 'running', { runId: null, nextRunAt: null, nextStep: null }, {
     logEvidence,
     newAsk: {
@@ -838,11 +848,11 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false
       taskId: task.id,
       kind: 'result_review',
       decision: 'accept-result',
-      conclusion: { resultKind: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? ev.resultKind : 'done' },
+      conclusion: { resultKind: kind },
       subject: `result-review:${String(ev.runId)}`,
       question: questionText('accept-result'),
       options: ['approve', 'changes', 'continue'],
-      recommend: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? null : 'approve',
+      recommend: kind === 'done' ? 'approve' : null,
       reversible: true,
       status: 'open',
       createdAt: iso(env.now),

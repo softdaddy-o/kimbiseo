@@ -51,7 +51,7 @@ async function world(chans: OpenChannel[], questionBriefs: 'off' | 'on' = 'off')
     await run(id);
     const a = await c.registerArtifact({ commandId: cid(), taskId: id, runId: `r-${id}`, kind: 'result', path: 'out.md' });
     if (!a.ok) throw new Error(a.reason);
-    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:result', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, artifactId: a.id, summary: 's' } });
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:result', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, artifactId: a.id, resultKind: 'done', summary: 's' } });
     if (!r.ok) throw new Error(r.reason);
   }
   async function ask(id: string, brief?: unknown) {

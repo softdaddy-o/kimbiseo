@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ResultKindSchema } from './result-kind.js';
 import type { Logger, Clock } from './util.js';
 import type { Storage } from './storage.js';
 import { TrackerManifestSchema } from './tracker.js';
@@ -245,7 +246,7 @@ export const RunResultSchema = z.object({
   artifact: z.string().nullable().default(null),
   ack: z.enum(['user', 'auto']).default('auto'),
   /** What the run concludes, as a normalized kind (workflow-config.md 5.4); the owner's message is rendered from it. */
-  kind: z.enum(['done', 'progress', 'blocked']).default('done'),
+  kind: ResultKindSchema.default('unstated'),
   /** The abilities the run said it lacked (abilities.md); the dispatcher turns a claim that its profile cannot explain back into an ordinary result. */
   abilities: z.array(AbilitySchema).optional(),
   /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */

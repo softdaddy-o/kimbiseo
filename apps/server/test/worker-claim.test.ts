@@ -91,7 +91,7 @@ async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boole
     return r.id;
   };
   const claim = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).claim({ commandId: cid(), taskId, actor: 'user', ...over } as never);
-  const submit = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).submit({ commandId: cid(), taskId, actor: 'user', outcome: 'result', text: 'done it', ...over } as never);
+  const submit = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).submit({ commandId: cid(), taskId, actor: 'user', outcome: 'result', resultKind: 'done', text: 'done it', ...over } as never);
   const handover = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handover({ commandId: cid(), taskId, actor: 'user', ...over } as never);
   const handback = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handback({ commandId: cid(), taskId, actor: 'user', ...over } as never);
   return { l, s, d, clock, mk, claim, submit, handback, handover, cid, call };
@@ -265,7 +265,7 @@ describe('submit', () => {
     expect(await h.submit(USER, p)).toMatchObject({ ok: true, state: 'done' });
   });
 
-  it('the kind a worker gives its result reaches the owner question as its conclusion; the default is done; progress asks nobody', async () => {
+  it('the kind a worker gives its result reaches the owner question as its conclusion; no kind is unstated, never done; progress asks nobody', async () => {
     const h = await boot();
     const a = await h.mk('core', 'user');
     await h.claim(S1, a);
@@ -274,9 +274,13 @@ describe('submit', () => {
     expect((await h.l.asks({ taskId: a, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'blocked' }, recommend: null });
     const b = await h.mk('core', 'user');
     await h.claim(S1, b);
-    await h.submit(S1, b, { ack: 'user' });
+    await h.submit(S1, b, { ack: 'user', resultKind: 'done' });
     expect((await h.l.asks({ taskId: b, status: 'open' }))[0]).toMatchObject({ conclusion: { resultKind: 'done' }, recommend: 'approve' });
     for (const ack of ['user', 'auto'] as const) {
+      const u = await h.mk('core', ack);
+      await h.claim(S1, u);
+      expect(await h.submit(S1, u, { ack, resultKind: undefined })).toMatchObject({ ok: true, state: 'running' });
+      expect((await h.l.asks({ taskId: u, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'unstated' }, recommend: null });
       const c = await h.mk('core', ack);
       await h.claim(S1, c);
       expect(await h.submit(S1, c, { ack, resultKind: 'progress' })).toMatchObject({ ok: true, state: 'ready' });

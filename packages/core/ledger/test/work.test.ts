@@ -10,7 +10,7 @@ describe('the work source', () => {
       const t = await mk(h, { title: workEvidence });
       const runId = await start(h, t.id);
       const art = await artifact(h, t.id, 'result');
-      await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, workEvidence, summary: 'still waiting' }));
+      await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'done', workEvidence, summary: 'still waiting' }));
       expect((await h.c.get({ id: t.id }))!.state).toBe('waiting');
     }
   });
@@ -51,7 +51,7 @@ describe('the work source', () => {
     await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: { assignees: ['person:carol'] } }));
     expect((await h.c.todo({ actor: 'person:carol' }))[0]).toMatchObject({ id: `work:${t.id}`, origin: { state: 'running' } });
     const art = await artifact(h, t.id, 'result');
-    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'done' }));
     expect(await h.c.todo({ actor: 'person:carol' })).toEqual([]);
     const backlog = await mk(h, { title: 'not yet', state: 'backlog', project: 'alpha' });
     expect(backlog.id).toBeTruthy();

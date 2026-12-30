@@ -7,6 +7,7 @@ export * from './contract.js';
 export * from './principal.js';
 export * from './trace.js';
 export * from './provider.js';
+export * from './result-kind.js';
 export * from './profile.js';
 export * from './vcs-conflicts.js';
 export * from './abilities.js';

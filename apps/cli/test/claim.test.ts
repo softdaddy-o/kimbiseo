@@ -48,13 +48,18 @@ describe('kim claim / submit / handback', () => {
     expect((await kim(h, ['claim', id, '--for', 'person:min'])).code).toBe(0);
     const file = join(h.home, 'result.md');
     writeFileSync(file, 'what landed');
-    const s = await kim(h, ['submit', id, '--result', file]);
+    // no kind: refused with a command to repeat per kind, nothing is stored, the claim goes on
+    const bare = await kim(h, ['submit', id, '--result', file, '--summary', "it's in", '--keep-grants']);
+    expect(bare.code).toBe(2);
+    for (const k of ['done', 'progress', 'blocked']) expect(bare.stderr).toContain(`kim submit ${id} --result '${file}' --kind ${k} --summary 'it'\\''s in' --keep-grants  # `);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout)).toMatchObject({ openAsks: [] });
+    const s = await kim(h, ['submit', id, '--result', file, '--kind', 'done']);
     expect(s.code).toBe(0);
     expect(s.stdout).toContain(`submitted #${id}: the result waits for the owner's review`);
     expect((JSON.parse((await kim(h, ['show', id, '--json'])).stdout).openAsks as Array<{ kind: string }>).map((a) => a.kind)).toEqual(['result_review']);
     const auto = await externalReady(h, 'outside work taken at once');
     expect((await kim(h, ['claim', auto, '--for', 'person:min'])).code).toBe(0);
-    expect((await kim(h, ['submit', auto, '--result', file])).stdout).toContain(`submitted #${auto}: the task is now done`);
+    expect((await kim(h, ['submit', auto, '--result', file, '--kind', 'done'])).stdout).toContain(`submitted #${auto}: the task is now done`);
   });
 
   it('handback ends the claim; claiming a task the dispatcher owns is refused', async () => {

@@ -146,13 +146,13 @@ describe('kim media', () => {
     writeFileSync(wrong, png(3));
     const state = async () => (JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { state: string } }).task.state;
 
-    const refused = await kim(h, ['submit', id, '--result', result, '--media', wrong]);
+    const refused = await kim(h, ['submit', id, '--result', result, '--kind', 'done', '--media', wrong]);
     expect(refused.code).toBe(2);
     expect(refused.stderr).toContain('type-mismatch');
     expect(refused.stderr).toContain('nothing was submitted');
     expect(await state()).toBe('running');
 
-    expect((await kim(h, ['submit', id, '--result', result, '--media', good])).code).toBe(0);
+    expect((await kim(h, ['submit', id, '--result', result, '--kind', 'done', '--media', good])).code).toBe(0);
     expect(await state()).toBe('done');
     expect(JSON.parse((await kim(h, ['media', 'list', id, '--json'])).stdout)).toMatchObject([{ title: 'after.png', state: 'stored' }]);
   });

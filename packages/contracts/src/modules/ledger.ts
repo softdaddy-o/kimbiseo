@@ -5,6 +5,7 @@ import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
 import { AskBrief, SearchedThread } from '../brief.js';
+import { ResultKindSchema } from '../result-kind.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
@@ -156,7 +157,7 @@ export const AskView = z.object({
   /** The decision this question puts to the owner (workflow-config.md 5.3): `accept-result`, `escalation`, `vcs-conflict`, `run-question` or `spec-gap`. What the owner sees is rendered from it and the stored properties below, never from `question`. */
   decision: z.string().nullable().default(null),
   /** What the producer concluded (a normalized kind, e.g. the result kind of a run that finished); null when it has no conclusion. */
-  conclusion: z.object({ resultKind: z.enum(['done', 'progress', 'blocked']) }).nullable().default(null),
+  conclusion: z.object({ resultKind: ResultKindSchema }).nullable().default(null),
   /** AI-3 (action-items.md 2.1): the one actor the question is for; null means the audience the workflow gives (the owners). */
   assignee: z.string().nullable().default(null),
   /** What the question is about besides its task (a change list, a report, an artifact). */

@@ -3,6 +3,7 @@
 // Deciders, invariants and actor checks stay code; a definition routes and permits (core NOD 29, README P1).
 import { z } from 'zod';
 import type { TaskState } from './modules/ledger.js';
+import type { ResultKind } from './result-kind.js';
 
 export const WORKFLOW_CATEGORIES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'] as const;
 export const Category = z.enum(WORKFLOW_CATEGORIES);
@@ -442,7 +443,7 @@ export interface AttentionTask {
   openAsk?: { decision: string; question?: string; options: readonly string[]; specGap?: boolean; recommended?: { option: string; reasonKey?: string } };
   hasOpenWait?: boolean;
   /** Normalized kind of the last result artifact, if any. */
-  resultKind?: 'done' | 'progress' | 'blocked';
+  resultKind?: ResultKind;
   ack?: string;
   since: string;
 }

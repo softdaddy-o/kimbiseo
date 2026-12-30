@@ -15,7 +15,7 @@ const met = async (h: H, id: string) => tr(h, id, 'wait-met', 'dispatcher', { wa
 async function done(h: H) {
   const t = await mk(h, { ack: 'auto' });
   const runId = await start(h, t.id);
-  await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result') }));
+  await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result'), resultKind: 'done' }));
   return t.id;
 }
 

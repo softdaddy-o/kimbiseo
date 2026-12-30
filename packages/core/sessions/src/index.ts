@@ -40,7 +40,7 @@ import {
   traceOutboxSchema,
   withoutNames,
 } from '@kimbiseo/contracts';
-import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunLanding, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, ResultKind, RunLanding, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { runActivity } from './activity.js';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
@@ -775,8 +775,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else {
       outcome = 'result';
       result = capRead.kind === 'claim'
-        ? { summary: firstLine(capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`, 300), text: (capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`).slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto', abilities: capRead.claim.missing }
-        : { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
+        ? { summary: firstLine(capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`, 300), text: (capRead.claim.note || `no tool for: ${capRead.claim.missing.join(', ')}`).slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto', kind: 'blocked' satisfies ResultKind, abilities: capRead.claim.missing }
+        : { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto', kind: (verdict?.verdict === 'done' ? 'done' : 'unstated') satisfies ResultKind };
     }
 
     const last = parsed?.usage ?? null;
