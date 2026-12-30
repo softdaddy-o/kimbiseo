@@ -61,7 +61,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     var id = m[1] ? decodeURIComponent(m[1]) : null;
     return { itemId: id };
   }
-  function routeOf(itemId) { return itemId && itemId.indexOf('decision:') === 0 ? '#/decision/' + encodeURIComponent(itemId.slice(9)) : itemId ? '#/todo/' + encodeURIComponent(itemId) : '#/todo'; }
+  function routeOf(itemId) { return itemId && itemId.indexOf('feedback:') === 0 ? '#/feedback/' + encodeURIComponent(itemId.slice(9)) : itemId && itemId.indexOf('decision:') === 0 ? '#/decision/' + encodeURIComponent(itemId.slice(9)) : itemId ? '#/todo/' + encodeURIComponent(itemId) : '#/todo'; }
 
   /**
    * What an item lets the owner do, from its data alone: a choice has one button per option (the recommended one marked), a value question has one field per

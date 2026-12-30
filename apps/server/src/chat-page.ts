@@ -8,6 +8,8 @@ import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { OVERVIEW_VIEW_SCRIPT } from './web/overview-view.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
+import { FEEDBACK_LOGIC_SCRIPT } from './web/feedback-logic.js';
+import { FEEDBACK_VIEW_SCRIPT } from './web/feedback-view.js';
 import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
 import { REQUESTS_SCRIPT } from './web/requests.js';
 import { REQUESTS_VIEW_SCRIPT } from './web/requests-view.js';
@@ -454,6 +456,8 @@ ${PAGES_VIEW_SCRIPT}
 ${OVERVIEW_VIEW_SCRIPT}
 ${REQUESTS_VIEW_SCRIPT}
 ${TODO_VIEW_SCRIPT}
+${FEEDBACK_LOGIC_SCRIPT}
+${FEEDBACK_VIEW_SCRIPT}
   /** The task whose title form was opened (its id); a form that has words is open too. */
   var titleEdit = null;
   function titleItem(t) { return Object.assign(entryItem('title', t.id, T('Title of {task}', { task: ref(t.id) + ' ' + t.title })), { base: t.title }); }
@@ -737,6 +741,8 @@ ${TODO_VIEW_SCRIPT}
     if (td) { try { return { name: 'page', key: 'todo', arg: td[1] ? decodeURIComponent(td[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var dc = /^#\\/decision\\/(.+)$/.exec(h);
     if (dc) { try { return { name: 'page', key: 'todo', arg: 'decision:' + decodeURIComponent(dc[1]) }; } catch (e) { return { name: 'board' }; } }
+    var fr = /^#\\/feedback\\/([^/]+)$/.exec(h);
+    if (fr) { try { return { name: 'page', key: 'feedback', arg: decodeURIComponent(fr[1]) }; } catch (e) { return { name: 'board' }; } }
     var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
     if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
     var pg = /^#\\/(overview|resources|sessions|dispatcher|health|tokens)$/.exec(h);
@@ -750,7 +756,7 @@ ${TODO_VIEW_SCRIPT}
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     drawAnswerBox(); // at once, also without a connection
     ovEnter();
-    var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
+    var on = r.name === 'page' ? (r.key === 'feedback' ? 'todo' : r.key) : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
     // The tab title: a task or a report names itself when it is drawn; its number stands until then.
     if (r.name === 'item' || r.name === 'doc') { if (titledHash !== location.hash) { titledHash = location.hash; setTitle(ref(r.id)); } }
@@ -875,7 +881,7 @@ ${TODO_VIEW_SCRIPT}
     shownDoc = null; docCache = null; $('doc').textContent = '';
     clearMedia(); // the players of the last account go too // the text of the last account's report goes too
     clearTimeout(timer);
-    if (forgetToken === true) { store.del('kim.token'); answers.forgetStorage(); }
+    if (forgetToken === true) { store.del('kim.token'); answers.forgetStorage(); fbForget(); }
     todoLeave(); // a first tap is over
     $('app').hidden = true;
     $('login').hidden = false;

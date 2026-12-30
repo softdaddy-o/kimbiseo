@@ -13,7 +13,7 @@ import { BriefStanding, recommendOf } from './brief.js';
 /** The owner report lists an item under one of these; a kind with no bucket is not listed there. */
 export type OwnerBucket = 'submit' | 'review' | 'decide' | 'act';
 
-export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work', 'request'] as const;
+export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work', 'request', 'feedback'] as const;
 export type ActionKind = (typeof ACTION_KIND_NAMES)[number];
 
 /** The stored kinds of a question. Here, not in the ledger module, so the response schema of `todo` can name them without a circular value import; `AskKind` there is built from it. */
@@ -52,6 +52,8 @@ export const ACTION_KINDS = {
   work: { labelKey: 'todo.kind.work', label: 'To work on', completion: 'observed', input: 'none', bucket: null },
   /** A worker's request for a roadmap write (write-requests.md): it ends when its state is no longer `open` (applied, rejected or withdrawn), which code observes. Not listed in the owner report: that list reads questions. */
   request: { labelKey: 'todo.kind.request', label: 'Roadmap write request', completion: 'observed', input: 'none', bucket: null },
+  /** A list of documents the owner writes about (feedback-requests.md): it ends when every document has a sent text or the request is closed, which code observes. */
+  feedback: { labelKey: 'todo.kind.feedback', label: 'Your feedback', completion: 'observed', input: 'none', bucket: 'act' },
 } as const satisfies Record<ActionKind, ActionKindRow>;
 
 /** The kind of act each stored kind of question asks for. A `Record` over `AskKind`: a new `AskKind` without a row here is a compile error. */
@@ -134,6 +136,8 @@ export const ActionOrigin = z.discriminatedUnion('source', [
   z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string() }),
   /** A decision a session filed for the owner (decision-requests.md 2): the question and the lettered options, so a surface shows them without a second read. */
   z.object({ source: z.literal('decision'), decisionId: z.string(), by: z.string(), question: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })), recommend: z.string().nullable() }),
+  /** A feedback request (feedback-requests.md): what it asks for and how many of its documents have a sent text or a draft. */
+  z.object({ source: z.literal('feedback'), feedbackId: z.string(), by: z.string(), title: z.string(), items: z.number().int(), written: z.number().int(), drafts: z.number().int() }),
 ]);
 export type ActionOrigin = z.infer<typeof ActionOrigin>;
 
@@ -185,6 +189,8 @@ export interface TodoInput {
   requests?: ReadonlyArray<{ id: string; taskId: string; op: RequestOp; by: string; target: string; since: string }>;
   /** The `open` decisions (artifacts of kind `decision`). The `decide` items of source `decision` come from these, always for the owners of the task's project. */
   decisions?: ReadonlyArray<{ id: string; taskId: string; by: string; question: string; options: ReadonlyArray<{ id: string; label: string }>; recommend: string | null; reversible: boolean; since: string }>;
+  /** The open feedback requests whose turn is the owner's (artifacts of kind `feedback`), one item each. */
+  feedbacks?: ReadonlyArray<{ id: string; taskId: string; by: string; title: string; items: number; written: number; drafts: number; since: string }>;
 }
 
 /** The title a goal object carries, else `fallback`. The one copy; reports use it too. */
@@ -350,6 +356,33 @@ export function todoOf(input: TodoInput): ActionItem[] {
         onDue: null,
         defaultOption: null,
         reversible: d.reversible,
+        projectId, brief: null,
+      });
+    }
+    rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    out.push(...rows);
+  }
+  if (input.feedbacks) {
+    const rows: ActionItem[] = [];
+    for (const f of input.feedbacks) {
+      const projectId = projectOfTask.get(f.taskId) ?? null;
+      const actors = actorsOf({ audience: 'owner' }, settingsOf(projectId));
+      if (!mine(actors)) continue;
+      rows.push({
+        id: `feedback:${f.id}`,
+        kind: 'feedback',
+        actors: [...actors],
+        taskId: f.taskId,
+        title: f.title,
+        targets: [{ type: 'artifact', ref: f.id }],
+        input: { type: 'none' },
+        since: f.since,
+        priority: priorityOf.get(f.taskId) ?? 0,
+        origin: { source: 'feedback', feedbackId: f.id, by: f.by, title: f.title, items: f.items, written: f.written, drafts: f.drafts },
+        dueAt: null,
+        onDue: null,
+        defaultOption: null,
+        reversible: true,
         projectId, brief: null,
       });
     }

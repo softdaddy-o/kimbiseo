@@ -20,7 +20,7 @@ export const WORDS_SCRIPT = `
     act: ${ACTS},
     due: { escalate: 'then it goes on to the next person', 'default': 'then the default answer counts', cancel: 'then the question is withdrawn' },
     target: { change: 'Change list', report: 'Report', artifact: 'File', ask: 'Question', task: 'Task', link: 'Link' },
-    file: { result: 'Result', report: 'Report', evidence: 'Evidence', change: 'Change list', review: 'Review', request: 'Roadmap write request', decision: 'Decision', media: 'Media' },
+    file: { result: 'Result', report: 'Report', evidence: 'Evidence', change: 'Change list', review: 'Review', request: 'Roadmap write request', decision: 'Decision', media: 'Media', feedback: 'Feedback request' },
     entry: { comment: 'Comment', note: 'Note', system: 'Record', decision: 'Decision', question: 'Question', answer: 'Answer', result: 'Result' },
     origin: { inbox: 'from a request', create: 'made directly' },
     op: { 'milestone.add': 'add a milestone', 'milestone.set': 'change a milestone', 'project.goal.set': 'change the goal of a project' },

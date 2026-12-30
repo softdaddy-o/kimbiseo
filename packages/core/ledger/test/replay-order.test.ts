@@ -131,6 +131,15 @@ const rows: Row[] = [
     setup: async (h) => ({ taskId: (await mk(h)).id }),
     call: (c, id, x) => c.fileDecision({ commandId: id, taskId: x.taskId as string, by: 'user', decision: decisionBody } as never),
   },
+  ...(['sendFeedback', 'closeFeedback', 'withdrawFeedback'] as const).map((op): Row => ({
+    name: op,
+    allowed: USER,
+    refused: op === 'sendFeedback' ? [session, declared, unknown, coordinator] : [session2, unknown, coordinator],
+    refusal: 'not-owner',
+    setup: async (h) => ({ feedbackId: ((await h.as(session).fileFeedback({ commandId: h.cid(), taskId: (await mk(h)).id, by: 'user', feedback: { title: 'Read', items: [{ title: 'A' }] } })) as { id: string }).id }),
+    call: (c, id, x) => (op === 'sendFeedback' ? c.sendFeedback({ commandId: id, id: x.feedbackId as string, by: 'user', items: [{ item: '1', text: 'w', rev: 0 }] }) : c[op]({ commandId: id, id: x.feedbackId as string, by: 'user' })),
+  })),
+  { name: 'fileFeedback by an unnamed caller after the owner filed', allowed: USER, refused: [unknown], refusal: 'identity-required', setup: async (h) => ({ taskId: (await mk(h)).id }), call: (c, id, x) => c.fileFeedback({ commandId: id, taskId: x.taskId as string, by: 'user', feedback: { title: 'Read', items: [{ title: 'A' }] } }) },
   { name: 'fileRequest by an unnamed caller after the owner filed', allowed: USER, refused: [unknown], refusal: 'identity-required', setup: async (h) => ({ taskId: (await mk(h)).id }), call: (c, id, x) => c.fileRequest({ commandId: id, taskId: x.taskId as string, by: 'user', op: 'milestone.set', args: { id: 'p/M1', set: { goal: 'filed goal' }, expect: { goal: 'g' } } } as never) },
 ];
 

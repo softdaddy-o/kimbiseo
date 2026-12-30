@@ -22,6 +22,7 @@ import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, 
 import { effectiveOf, evaluateTaskGate, gateSpecOf, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, INTAKE_START, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import { mediaHandlers } from './media.js';
+import { feedbackHandlers, feedbackTodo, sharedFeedbackMeta } from './feedback.js';
 import type { EventName, Exhaustion, IntakeGateRefused, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -255,6 +256,13 @@ export const MIGRATIONS = [
     name: 'brief of a question',
     run: async () => {},
   },
+  {
+    // Feedback requests (feedback-requests.md 2): `artifacts.kind` takes `feedback`. `define` replaces the enum CHECK; no row has the new kind, so nothing is rewritten.
+    from: 21,
+    to: 22,
+    name: 'feedback artifact kind',
+    run: async () => {},
+  },
 ];
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
 const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
@@ -305,6 +313,7 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
   }
 }
 type MediaOp = 'mediaReserve' | 'mediaCommit' | 'mediaAbort' | 'mediaEvict' | 'mediaRemoved' | 'mediaDelete' | 'mediaPin' | 'mediaRows' | 'mediaStatus';
+type FeedbackOp = 'fileFeedback' | 'draftFeedback' | 'sendFeedback' | 'closeFeedback' | 'withdrawFeedback' | 'feedback';
 
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -369,7 +378,7 @@ const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerI
 /** An action of a judgment run that puts a brief on a question decides who sees it: only the host, the owner or a coordinator may send one (question-brief.md B3). */
 const mayBrief = (ctx: CallContext | undefined): boolean => !ctx || ctx.principal.kind === 'system' || isOwnerActor(principalString(ctx.principal));
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
-const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
+const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null, ...(r.kind === 'feedback' ? { meta: sharedFeedbackMeta(r.meta) } : {}) });
 /** The row of a media upload that did not end is not an artifact to any reader. */
 const shownArtifact = (r: Rec): boolean => !(r.kind === 'media' && (r.meta as Rec).state === 'aborted');
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
@@ -1488,6 +1497,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       judgedThenReplayed,
       remember,
     }) as unknown as Pick<Ledger['handlers'], MediaOp>),
+    ...(feedbackHandlers({
+      storage,
+      now: () => clock.now(),
+      ids,
+      eventVersion: ROW_V,
+      callerOf,
+      judgedThenReplayed,
+      remember,
+      reopenForOwner: (tx, taskId, text, commandId) => reopenForOwner(tx, mkEnv(tx), taskId, text, commandId),
+      markRead: (tx, seq, at) => putJudgmentMark(tx, { key: `thread:${seq}`, state: 'done', attempts: 0, runFailures: 0 }, at),
+    }) as unknown as Pick<Ledger['handlers'], FeedbackOp>),
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
       const out = await storage.transaction(async (tx): Promise<Out> => {
@@ -1864,7 +1884,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
         if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
         // A request and a decision have their own commands: filing one through here would skip their rules (who files, the bounds, the open one per task).
-        if (req.kind === 'request' || req.kind === 'decision' || req.kind === 'media') return bad('kind-has-its-own-command');
+        if (req.kind === 'request' || req.kind === 'decision' || req.kind === 'media' || req.kind === 'feedback') return bad('kind-has-its-own-command');
         if (req.origin !== undefined && req.kind !== 'report') return bad('origin-needs-report');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
@@ -3036,7 +3056,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const m = DecisionMeta.safeParse(r.meta);
           return m.success && m.data.state === 'open' ? [{ id: r.id as string, taskId: r.taskId as string, by: m.data.by, question: m.data.question, options: m.data.options.map((o) => ({ id: o.id, label: o.label })), recommend: m.data.recommend, reversible: m.data.reversible, since: String(r.registeredAt) }] : [];
         });
+        const feedbacks = await feedbackTodo(tx);
         const ownTasks = new Set<string>();
+        for (const f of feedbacks) ownTasks.add(f.taskId);
         for (const w of works) ownTasks.add(w.taskId);
         for (const r of requests) ownTasks.add(r.taskId);
         for (const d of decisions) ownTasks.add(d.taskId);
@@ -3067,7 +3089,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const standing = await standingFor(tx, a);
           if (standing) standings[a.id as string] = standing;
         }
-        return { standings, asks, submits, works, requests, decisions, tasks: [...tasks.values()], milestones, projectSettings };
+        return { standings, asks, submits, works, requests, decisions, feedbacks, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
@@ -3079,6 +3101,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         works: data.works,
         requests: data.requests,
         decisions: data.decisions,
+        feedbacks: data.feedbacks,
         submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
       });
       return items.filter((i) => (taskId === undefined || i.taskId === taskId) && (kinds === undefined || kinds.includes(i.kind))).slice(0, limit) as never;

@@ -6,7 +6,7 @@ import { grantRunArgv } from './grant-run-argv.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { localTime, ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { localTime, ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, FeedbackState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, AnswerStands, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, readOverviewSettings, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -29,6 +29,7 @@ import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished }
 import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
 import { FILE_HELP, addTextFileOptions, textFrom } from './text-input.js';
+import { feedbackAnswers, feedbackLine, feedbackLink, feedbackRefusedText, renderAnswers, renderFeedback } from './feedback-view.js';
 import { webBaseOf, decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
 import { bareChatArgv, registerChat, unknownWord } from './chat.js';
 import { registerOps } from './ext.js';
@@ -1346,6 +1347,105 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  const feedbackCmd = program.command('feedback').description('ask the owner to write about a list of documents, and read what was written (docs/architecture/feedback-requests.md)');
+  feedbackCmd
+    .command('file')
+    .requiredOption('--task <taskId>', 'the task the request belongs to (123 or #123)')
+    .requiredOption('--from <file>', 'a JSON file with title, intro and items [{title, summary, link (a full web address), questions}] (- reads standard input)')
+    .option('--json', 'print one JSON document')
+    .description('ask the owner for feedback; prints the id and the link to give the owner. Nothing is stored when refused')
+    .action(async (o: { task: string; from: string; json?: boolean }) => {
+      let feedback: Record<string, unknown>;
+      try {
+        feedback = JSON.parse((o.from === '-' ? readFileSync(0, 'utf8') : readFileSync(o.from, 'utf8')).replace(/^\uFEFF/, ''));
+      } catch (e) {
+        io.err(`error: --from is not a readable JSON file: ${(e as Error).message}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.fileFeedback({ commandId: newCommandId('fbf'), taskId: await resolveTaskId(b, o.task), by: 'user', feedback });
+          emit(io, o.json, r, () => {
+            if (!r.ok) return io.err(feedbackRefusedText(r));
+            io.out(`filed feedback request ${r.id}`);
+            io.out(`link for the owner: ${feedbackLink(r.id, webBase())}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  const readFeedback = (name: 'show' | 'answers', description: string) =>
+    feedbackCmd
+      .command(name)
+      .argument('<id>', 'the id of the feedback request')
+      .option('--json', 'print one JSON document')
+      .description(description)
+      .action(async (id: string, o: { json?: boolean }) => {
+        await withBackend(
+          io,
+          async (b) => {
+            const r = await b.ledger.feedback({ id });
+            if (!r) {
+              emit(io, o.json, { ok: false, reason: 'unknown' }, () => io.err(feedbackRefusedText({ reason: 'unknown' })));
+              process.exitCode = 2;
+              return;
+            }
+            const doc = name === 'show' ? r : feedbackAnswers(r);
+            emit(io, o.json, doc, () => (name === 'show' ? renderFeedback(r, webBase()) : renderAnswers(feedbackAnswers(r))).forEach((l) => io.out(l)));
+          },
+          { quiet: true, json: o.json ?? false },
+        );
+      });
+  readFeedback('show', 'one feedback request: its documents, what was sent about each, and whose turn it is');
+  readFeedback('answers', 'only what the owner sent, by document, for the session that asked');
+  feedbackCmd
+    .command('list')
+    .option('--state <state>', 'open, closed, withdrawn or all (the default)')
+    .option('--task <taskId>', 'only the requests of this task')
+    .option('--json', 'print one JSON document')
+    .description('the feedback requests, oldest first')
+    .action(async (o: { state?: string; task?: string; json?: boolean }) => {
+      if (o.state !== undefined && o.state !== 'all' && !FeedbackState.safeParse(o.state).success) {
+        io.err(`error: --state is one of ${[...FeedbackState.options, 'all'].join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
+          const rows = (await b.ledger.artifactsList({ kind: 'feedback', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || o.state === 'all' || (r.meta as { state?: string }).state === o.state);
+          emit(io, o.json, rows, () => (rows.length === 0 ? io.out('no feedback requests') : rows.forEach((r) => io.out(feedbackLine(r)))));
+        },
+        { quiet: true, readOnly: true, json: o.json ?? false },
+      );
+    });
+  for (const [name, description] of [
+    ['close', 'end a request: the owner says that this is all, or the requester has read everything'],
+    ['withdraw', 'take back an open request (the requester), or dismiss it (the owner); what was written stays readable'],
+  ] as const) {
+    feedbackCmd
+      .command(name)
+      .argument('<id>', 'the id of the feedback request')
+      .option('--reason <text>', 'why (up to 200 characters)')
+      .option('--json', 'print one JSON document')
+      .description(description)
+      .action(async (id: string, o: { json?: boolean; reason?: string }) => {
+        await withBackend(
+          io,
+          async (b) => {
+            const req = { commandId: newCommandId('fbe'), id, by: 'user', ...(o.reason !== undefined ? { reason: o.reason } : {}) };
+            const r = name === 'close' ? await b.ledger.closeFeedback(req) : await b.ledger.withdrawFeedback(req);
+            emit(io, o.json, r, () => (r.ok ? io.out(`${name === 'close' ? 'closed' : 'withdrew'} feedback request ${id}`) : io.err(feedbackRefusedText(r))));
+            if (!r.ok) process.exitCode = 2;
+          },
+          { quiet: true, json: o.json ?? false },
+        );
+      });
+  }
   const requestCmd = program.command('request').description('ask for a roadmap write you may not make, and answer such requests (docs/architecture/write-requests.md)');
   requestCmd
     .command('file')

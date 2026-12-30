@@ -313,6 +313,21 @@ a.kw-row__id[href]:focus-visible, a.kw-row__meta[href]:focus-visible { outline: 
 }
 /* the overview page (overview-view.ts): decisions and machines side by side, the roadmaps below in columns; on a narrow screen one under the other */
 .kw-company #nav-badge, .kw-company #answers-open, .kw-company #flash { display: none !important; }
+.kw-fb { max-width: var(--measure); }
+.kw-fb-list { list-style: none; padding: 0; }
+.kw-fb .kw-card-list { list-style: disc; }
+.kw-fb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-25) 0; cursor: pointer; }
+.kw-fb-head::before { content: '+'; font-weight: var(--fw-bold); }
+details[open] > .kw-fb-head::before { content: '-'; }
+.kw-fb-head > .q { flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere; }
+.kw-fb-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kw-fb-link { display: inline-block; padding: var(--sp-25) 0; font-weight: var(--fw-strong); }
+.kw-fb-sent { padding: var(--sp-2) var(--sp-3); background: var(--surface-2); border-radius: var(--r-md); }
+.kw-fb-field { min-height: 11rem; max-height: 60vh; field-sizing: content; }
+.kw-fb-other { padding: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); border: 1px solid var(--warn); border-radius: var(--r-md); }
+.kw-fb-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) 0; background: var(--bg); border-top: 1px solid var(--line); }
+.kw-fb-bar > strong { flex: 1 1 auto; }
+.kw-fb-bar > p { flex: 1 1 100%; margin: 0; }
 .kw-ov-grid { display: grid; gap: var(--sp-4); align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: var(--sp-3) 0; }
 @media (max-width: 899px) { .kw-ov-grid { grid-template-columns: minmax(0, 1fr); } }
 .kw-ov-pane { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); }

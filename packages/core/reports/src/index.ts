@@ -492,7 +492,7 @@ export function buildOwner(data: BaseData, limit: number, isNew: ((time: string)
   if (!data.todo) return out;
   const items = data.todo;
   const buckets = ownerBuckets(items);
-  // The owner buckets hold the items of two origins: a question of the ledger (`ask`) and a decision request (`decision`, its options are `{id, label}`). Any other origin is not an owner question and gives no row.
+  // The owner buckets hold the items of two origins: a question of the ledger (`ask`) and a decision request (`decision`, its options are `{id, label}`), and a feedback request (`feedback`, no options). Any other origin is not an owner question and gives no row.
   const askRows = (list_: ActionItem[]): AskRow[] =>
     list_.flatMap((i): AskRow[] => {
       const o = i.origin;
@@ -500,6 +500,7 @@ export function buildOwner(data: BaseData, limit: number, isNew: ((time: string)
       const withCard = (r: AskRow): AskRow => (card ? { ...r, card } : r);
       if (o.source === 'ask') return [mark<AskRow>(withCard({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }), i.since)];
       if (o.source === 'decision') return [mark<AskRow>(withCard({ askId: o.decisionId, taskId: i.taskId, ownerKind: null, ownerId: null, title: i.title, kind: 'decision', question: o.question, options: o.options.map((x) => x.label), createdAt: i.since }), i.since)];
+      if (o.source === 'feedback') return [mark<AskRow>({ askId: o.feedbackId, taskId: i.taskId, ownerKind: null, ownerId: null, title: i.title, kind: 'feedback', question: o.title, options: [], createdAt: i.since }, i.since)];
       return [];
     });
   out.submit = list(buckets.submit.map((i) => {

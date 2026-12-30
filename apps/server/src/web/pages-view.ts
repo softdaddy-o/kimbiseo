@@ -498,6 +498,7 @@ export const PAGES_VIEW_SCRIPT = `
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data, arg) {
     if (key === 'overview') { renderOverview(data); return; } // its own redraw rule (overview-view.ts)
+    if (key === 'feedback') { pageShown = { key: 'feedback', arg: arg || '', sig: '' }; renderFeedback(data, arg); return; } // its parts are changed in place (feedback-view.ts)
     if (key === 'todo') { pageShown = { key: 'todo', arg: arg || '', sig: '' }; renderTodo(data, arg); return; } // its own state table and redraw rule (todo-view.ts)
     var box = $('page');
     if (key === 'roadmap' && !arg && !data.pageError) { renderRoadmapList(data); return; }

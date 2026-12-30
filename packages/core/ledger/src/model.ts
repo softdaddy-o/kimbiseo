@@ -220,7 +220,7 @@ export const ledgerSchema: CollectionSchema[] = [
       taskId: { type: 'intid', nullable: true },
       projectId: { type: 'string', nullable: true },
       runId: { type: 'string', nullable: true },
-      kind: { type: 'string', enum: ['result', 'report', 'evidence', 'change', 'review', 'request', 'decision', 'media'] },
+      kind: { type: 'string', enum: ['result', 'report', 'evidence', 'change', 'review', 'request', 'decision', 'media', 'feedback'] },
       path: { type: 'string' },
       hash: { type: 'string' },
       meta: { type: 'json' },

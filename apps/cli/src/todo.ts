@@ -12,7 +12,7 @@ export const isOverdue = (i: ActionItem, nowMs: number): boolean => i.dueAt !== 
 /** One line per item, as the doc's example: the task tag, what it is, the options, since and due. */
 export function itemLine(i: ActionItem, nowMs: number): string {
   const tag = i.taskId !== null ? `#${i.taskId} ` : '';
-  const what = i.origin.source === 'ask' ? `${i.title}: ${i.origin.question}` : i.origin.source === 'task' ? `${i.title} (${i.origin.state})` : i.origin.source === 'request' ? `${i.title} (asked by ${i.origin.by})` : i.origin.source === 'decision' ? `${i.title}: ${i.origin.question}` : `change ${i.origin.ref}  ${i.origin.description}`;
+  const what = i.origin.source === 'ask' ? `${i.title}: ${i.origin.question}` : i.origin.source === 'task' ? `${i.title} (${i.origin.state})` : i.origin.source === 'request' ? `${i.title} (asked by ${i.origin.by})` : i.origin.source === 'decision' ? `${i.title}: ${i.origin.question}` : i.origin.source === 'feedback' ? `${i.title} (${i.origin.written} of ${i.origin.items} written${i.origin.drafts > 0 ? `, ${i.origin.drafts} not sent` : ''})` : `change ${i.origin.ref}  ${i.origin.description}`;
   const opts = optionText(i);
   const due = i.dueAt === null ? '' : `   due ${when(i.dueAt)}${i.onDue === 'default' && i.defaultOption ? `, then default: ${i.defaultOption}` : i.onDue ? `, then ${i.onDue}` : ''}${isOverdue(i, nowMs) ? ' (overdue)' : ''}`;
   return `  ${i.id}  ${tag}${what}${opts ? `  ${opts}` : ''}   since ${when(i.since)}${due}`;
@@ -40,6 +40,7 @@ export function renderItem(i: ActionItem, nowMs: number, card?: OwnerCard | null
   else if (i.origin.source === 'task') out.push(`task: ${i.origin.state}, waits for work by ${i.actors.join(', ')}`);
   else if (i.origin.source === 'request') out.push(`request: ${i.origin.op} ${i.origin.target}, asked by ${i.origin.by} (kim request show ${i.origin.requestId})`);
   else if (i.origin.source === 'decision') out.push(`decision: ${i.origin.question} (asked by ${i.origin.by}; kim decision show ${i.origin.decisionId})`);
+  else if (i.origin.source === 'feedback') out.push(`feedback: ${i.origin.written} of ${i.origin.items} written, ${i.origin.drafts} not sent (asked by ${i.origin.by}; kim feedback show ${i.origin.feedbackId})`);
   else out.push(`change: ${i.origin.ref}  ${i.origin.description}`);
   if (!card && i.input.type === 'choice') out.push(`options: ${optionText(i)}`);
   if (!card && i.input.type === 'value') out.push('input: values (answer with --value <path>=<value> or --accept-recommended)');

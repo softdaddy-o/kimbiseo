@@ -10,6 +10,7 @@
     "apps/cli/test/decision-cli.test.ts",
     "apps/cli/test/e2e.test.ts",
     "apps/cli/test/edit-cli.test.ts",
+    "apps/cli/test/feedback-cli.test.ts",
     "apps/cli/test/grant-run-process.test.ts",
     "apps/cli/test/grant.test.ts",
     "apps/cli/test/hold.test.ts",

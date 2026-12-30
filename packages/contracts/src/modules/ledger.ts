@@ -6,6 +6,7 @@ import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
 import { AskBrief, SearchedThread } from '../brief.js';
 import { ResultKindSchema } from '../result-kind.js';
+import { FeedbackMeta } from '../feedback.js';
 import { RequestOp } from '../request.js';
 import { ABILITIES, AbilitySchema } from '../abilities.js';
 import { MEDIA_STORE_ID, MediaMimeSchema, MediaState } from '../media.js';
@@ -320,7 +321,7 @@ export const MilestoneView = z.object({
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
-export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request', 'decision', 'media']);
+export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request', 'decision', 'media', 'feedback']);
 export const ArtifactView = z.object({
   id: z.string(),
   /** The task the artifact belongs to. Exactly one of `taskId` and `projectId` is set (invariant I12); `projectId` is only for a `report`. */
@@ -725,7 +726,7 @@ export type ThreadPage = z.infer<typeof ThreadPage>;
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.38.0',
+  version: '2.39.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -1024,6 +1025,34 @@ export const ledgerContract = defineContract({
       req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().trim().min(1).max(200).optional() }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
     },
+    /**
+     * F1 (feedback-requests.md 3): a session asks the owner to write about a list of documents on a task. `feedback` is checked by `FeedbackInput` in the ledger; `detail` says what does not
+     * match. A second one while one is open on the task answers `open-feedback-exists` with it in `existing`.
+     */
+    fileFeedback: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), feedback: json }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ existing: z.string().optional(), detail: z.array(z.string()).optional() })]),
+    },
+    /** F2: the owner's unsent words of one item, kept as typed; blank ends the draft. `rev`: the one of the item the words were typed on, else `stale` with what stands in `current`. */
+    draftFeedback: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), item: z.string(), text: z.string(), rev: z.number().int().min(0) }),
+      res: z.union([z.object({ ok: z.literal(true), rev: z.number().int(), at: z.string().nullable() }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** F3: the owner sends the texts of one or more items, all or none. A text is added to what was sent before. `turn`: whose turn it is then. */
+    sendFeedback: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), items: z.array(z.object({ item: z.string(), text: z.string(), rev: z.number().int().min(0) })).min(1).max(40) }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), seq: z.number().int(), turn: z.enum(['owner', 'requester']), revs: z.record(z.string(), z.number().int()) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** F4: the owner says that this is all, or the requester that it has read everything. Refused while a draft is not sent (`draft-not-sent`), and to the requester in the owner's turn (`owner-turn`). */
+    closeFeedback: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().trim().min(1).max(200).optional() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** F5: the requester takes the request back, or the owner dismisses it. What was written stays readable. */
+    withdrawFeedback: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().trim().min(1).max(200).optional() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
+    },
     /** The requester, the owner or a coordinator withdraws an `open` request (R4). */
     withdrawRequest: {
       req: z.object({ commandId: z.string(), id: z.string(), by: z.string() }),
@@ -1264,6 +1293,11 @@ export const ledgerContract = defineContract({
     },
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
+    /** One feedback request (feedback-requests.md 4): its list, the sent texts, whose turn it is and how much is written. The drafts are in it for the owner only. */
+    feedback: {
+      req: z.object({ id: z.string() }),
+      res: z.object({ id: z.string(), taskId: z.string(), at: ts, turn: z.enum(['owner', 'requester']).nullable(), items: z.number().int(), written: z.number().int(), drafts: z.number().int(), request: FeedbackMeta }).nullable(),
+    },
     projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
     /**
      * The milestones whose specification is a draft that a judgment run may fill in (J4): per project the active ones, or the first open one when none is active, `draft`,

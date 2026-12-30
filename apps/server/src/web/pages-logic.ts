@@ -7,6 +7,7 @@
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
 //   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.counts: the list (#/roadmap) and one project (#/roadmap/<id>)
+//   feedback    kim feedback show <id>            ledger.feedback: one feedback request (#/feedback/<id>)
 //   report      kim report progress, kim report away  server.reportProgress, server.reportAway: the document of the command (#/report, #/report/away)
 //   resources   kim machines (= the Machines part of kim report away), kim grant directives
 //               resources.machines, resources.directives
@@ -227,6 +228,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
+    if (key === 'feedback') return { feedback: await call('ledger', 'feedback', { id: arg }) };
     if (key === 'todo') {
       // The page of one item is the owner's: a question or a decision is answered there also while the work open to any person is the chosen list.
       var who = arg && todoActor === ANY_PERSON ? 'me' : todoActor;

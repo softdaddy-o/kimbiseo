@@ -92,6 +92,7 @@ export const TODO_VIEW_SCRIPT = `
     if (o.source === 'ask') return o.question;
     if (o.source === 'task') return T('Waiting for work ({state})', { state: W.word('task', o.state) });
     if (o.source === 'decision') return o.question;
+    if (o.source === 'feedback') return T('{a} of {b} documents have a sent text; {c} are typed and not sent', { a: o.written, b: o.items, c: o.drafts });
     if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: W.word('op', o.op), target: o.target, by: W.person(o.by) });
     return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
   }

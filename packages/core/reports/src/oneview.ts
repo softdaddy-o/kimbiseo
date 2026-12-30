@@ -148,7 +148,7 @@ function questionOf(i: ActionItem): string | null {
 }
 
 /** Decisions first, then what only the owner can do, then results to check; plans to approve last. */
-const KIND_ORDER: ReadonlyArray<ActionItem['kind']> = ['decide', 'act', 'answer', 'review', 'submit', 'request', 'read', 'work'];
+const KIND_ORDER: ReadonlyArray<ActionItem['kind']> = ['decide', 'act', 'feedback', 'answer', 'review', 'submit', 'request', 'read', 'work'];
 const rankOf = (r: DecideRow): number => {
   if (r.fixed === 'plan') return KIND_ORDER.length + ACTION_KIND_NAMES.length;
   const n = KIND_ORDER.indexOf(r.kind);
@@ -344,7 +344,7 @@ function machineLine(m: MachineView, leaseIn: (l: LeaseView) => boolean, taskOf:
 const NOT_READ = '  could not be read; see the warnings';
 const FIXED_WORDS: Record<FixedQuestion, string> = { plan: 'plan to approve', values: 'plan that needs answers', result: 'result to accept', wait: 'a wait did not end as planned; what should happen' };
 const KIND_WORDS: Record<ActionItem['kind'], string> = {
-  decide: 'decision', answer: 'question', review: 'result to check', submit: 'change to submit', act: 'something to do by hand', read: 'notice', work: 'work', request: 'roadmap change to approve',
+  decide: 'decision', answer: 'question', review: 'result to check', submit: 'change to submit', act: 'something to do by hand', read: 'notice', work: 'work', request: 'roadmap change to approve', feedback: 'documents to write about',
 };
 const NOT_SHOWN: Record<OneViewDoc['notShown'][number], string> = { 'work-without-roadmap': 'work without a roadmap' };
 

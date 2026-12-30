@@ -69,7 +69,10 @@ const ITEMS = [
   item('request:1', { kind: 'request', onDue: 'cancel', origin: { source: 'request', requestId: '1', op: 'milestone.add', by: 'worker:01MABMM3VDHNNM72KTS3AGQCNG', target: 'P-1' } }),
   item('work:1', { kind: 'work', onDue: 'escalate', origin: { source: 'task', taskId: '1', state: 'ready' } }),
   item('decision:d', { origin: { source: 'decision', decisionId: 'd', by: 'session:' + GUID, question: 'δαγα', options: [{ id: 'A', label: 'σγαα' }], recommend: 'A' } }),
+  item('feedback:f', { kind: 'feedback', input: { type: 'none' }, origin: { source: 'feedback', feedbackId: 'f', by: 'session:' + GUID, title: 'μιτα', items: 2, written: 1, drafts: 1 } }),
 ];
+const FEEDBACK = (state: string) => ({ id: state, taskId: '1', at: AT, turn: state === 'open' ? 'owner' : null, items: 2, written: 1, drafts: 1, request: { v: 1, by: 'session:' + GUID, state, title: 'μιτα', intro: 'τκζα', closedAt: AT, closedBy: 'user', closeReason: null,
+  items: [{ id: '1', title: 'σγαα', summary: 'δαγα', link: 'https://x.invalid/1', questions: ['οζκα'], draft: 'χηφα', draftAt: AT, rev: 2, texts: [{ text: 'χηφα', at: AT }] }, { id: '2', title: 'φωπα', summary: null, link: null, questions: [], draft: null, draftAt: null, rev: 0, texts: [] }] } });
 const CARDS = {
   'ask:n': ownerCardOfAsk(ITEMS[0] as any, askOf('n', 'notice', { options: ['seen'] }) as any),
   'ask:rv': ownerCardOfReview(ITEMS[1] as any, askOf('rv', 'result_review', { options: ['approve'], recommend: 'approve' }) as any, null, ['2', '3'], optionTexts, [{ state: 'fetched', sha: 'abcdef12', ref: 'ref/x', reasons: [] }, { state: 'rejected', sha: null, ref: null, reasons: ['οζκα'] }, { state: 'unknown', sha: null, ref: 'ref/x', reasons: ['οζκα'] }]),
@@ -131,6 +134,7 @@ const ANSWERS: Record<string, unknown> = {
   'ledger.projects': ProjectStatus.options.map((status) => ({ id: 'P-1', title: 'αδμα', status, goal: { text: 'χηφα', group: 'ζονα', tags: [], order: 1 }, settings: {} })),
   'ledger.milestones': ['pending', 'active', 'done', 'dropped'].map((status, i) => ({ id: 'P-1/M' + (i + 1), projectId: 'P-1', order: i, status, goal: { title: 'υρλα', goal: 'χηφα', deliverable: 'χηφα', success: 'χηφα' }, dependsOn: i ? ['P-1/M1'] : [] })),
   'sessions.active': [run({}), run({ taskId: '3', workerKind: 'person', workerId: 'person:owner' })], 'sessions.byTask': [run({ status: 'ended', outcome: 'policy' }), run({ status: 'lost' })], 'sessions.pendingLandings': [{ runId: 'r', state: 'fetched', sha: 'abcdef12', ref: 'ref/x', reasons: [] }],
+  'ledger.feedback': (r: any) => FEEDBACK(r.id),
   'server.ownerCards': { cards: CARDS, notes: [] }, 'server.reportProgress': PROGRESS, 'server.reportAway': AWAY, 'server.overview': OVERVIEW,
   'server.reportDocument': { ok: true, taskId: '1', artifactId: 'a1', title: 'γσχα', name: 'a.md', format: 'txt', bytes: 2048, text: 'χηφα', hashOk: false, registeredAt: AT, by: 'coordinator:' + GUID },
   'server.info': { pid: 42, version: '0.0.0', startedAt: AT, rounds: 5, roundErrors: 0, lastRoundMs: 100, roundP95Ms: 200, draining: true },
@@ -186,7 +190,7 @@ function shown(d: Document): string[] {
 const utc = AT.slice(0, 16).replace('T', ' ');
 
 describe('no page shows a stored value as it is stored', () => {
-  const PAGES = ['#/overview', '#/board', '#/chat', '#/item/1', '#/doc/1/a1', '#/todo', ...ITEMS.map((i) => '#/todo/' + encodeURIComponent(i.id)), '#/report', '#/report/away', '#/roadmap', '#/roadmap/P-1', '#/resources', '#/sessions', '#/dispatcher', '#/health', '#/tokens'];
+  const PAGES = ['#/overview', '#/board', '#/chat', '#/item/1', '#/doc/1/a1', '#/todo', ...ITEMS.map((i) => '#/todo/' + encodeURIComponent(i.id)), '#/feedback/open', '#/feedback/closed', '#/feedback/withdrawn', '#/report', '#/report/away', '#/roadmap', '#/roadmap/P-1', '#/resources', '#/sessions', '#/dispatcher', '#/health', '#/tokens'];
   for (const hash of PAGES) it(decodeURIComponent(hash), async () => {
     const d = await open(hash);
     const texts = shown(d);

@@ -93,6 +93,7 @@ What is built is the `ActionItem` interface in `packages/contracts/src/action-it
 | kind | Meaning | `input` | `completion` | Source today | `ask.kind` it comes from |
 |---|---|---|---|---|---|
 | `decide` | choose one option | `choice` | `answered` | ask | `direction`, `decision` |
+| `feedback` | write about a list of documents (feedback-requests.md) | `none` | `observed` | feedback request | none |
 | `answer` | give values for open items | `value` | `answered` | ask | `spec_gap` (`items`) |
 | `review` | check a result and accept or ask for changes | `choice` | `answered` | ask | `result_review` |
 | `submit` | hand a deliverable into a shared system | `none` | `observed` (`change-state` is `submitted`) | change artifact | none (derived) |
