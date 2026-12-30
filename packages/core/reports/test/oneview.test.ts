@@ -5,6 +5,7 @@ import type { OverviewSource } from '@kimbiseo/reports';
 // The overview (docs/architecture/overview-page.md): what the owner decides, the active roadmaps and the machines; and what the company view leaves out.
 
 type Any = any;
+const SETTINGS = { companyGroups: ['Work'], personalGroups: ['Home'] };
 const AT = '2029-06-10T12:00:00.000Z';
 const h = (hours: number): string => new Date(Date.parse(AT) + hours * 3_600_000).toISOString();
 const project = (id: string, group: string | null, o: Any = {}): Any => ({ id, title: `Roadmap ${id}`, status: 'active', goal: group === null ? {} : { group }, settings: {}, ...o });
@@ -32,7 +33,7 @@ function source(d: { todo?: Any[]; projects?: Any[]; steps?: Any[]; tasks?: Any[
   } as Any;
 }
 const all = (d: Parameters<typeof source>[0], broken?: Record<string, string>) => overviewDocument(source(d, broken), { at: AT });
-const company = (d: Parameters<typeof source>[0], broken?: Record<string, string>) => overviewDocument(source(d, broken), { at: AT, company: true, companyGroups: ['Work'] });
+const company = (d: Parameters<typeof source>[0], broken?: Record<string, string>) => overviewDocument(source(d, broken), { at: AT, company: true, settings: SETTINGS });
 
 describe('the overview document', () => {
   it('a question says what is decided: the sentence written for the owner, else the question itself', async () => {
@@ -42,12 +43,20 @@ describe('the overview document', () => {
   });
 
   it('a question that asks for values is not a plan to approve; a plan comes last, and the overdue ones first inside a kind', async () => {
-    const spec = (id: string, options: string[]) => item(id, 'p', { kind: 'answer', origin: { ...item(id, 'p').origin, askKind: 'spec_gap', options } });
+    const spec = (id: string, options: string[]) => item(id, 'p', { kind: 'answer', origin: { ...item(id, 'p').origin, askKind: 'spec_gap', words: 'spec', options } });
     const doc = await all({ projects: [project('p', 'Work')], todo: [spec('plan', ['accept-recommended']), spec('values', []), item('late', 'p', { dueAt: h(-1) }), item('a', 'p')].reverse() });
-    expect(doc.decide!.map((r) => [r.id, r.plan, r.overdue])).toEqual([['ask:late', false, true], ['ask:a', false, false], ['ask:values', false, false], ['ask:plan', true, false]]);
+    expect(doc.decide!.map((r) => [r.id, r.fixed, r.overdue])).toEqual([['ask:late', null, true], ['ask:a', null, false], ['ask:values', 'values', false], ['ask:plan', 'plan', false]]);
     const text = renderOneView(doc).join('\n');
-    expect(text).toContain('plan to approve: Question plan?');
-    expect(text).toContain('question: Question values?');
+    expect(text).toContain('plan to approve: Title plan');
+    expect(text).toContain('plan that needs answers: Title values');
+  });
+
+  it('a question KimBiseo always asks is named by its kind, without its stored sentence; the sentence written for the owner still comes first', async () => {
+    const asked = (id: string, words: string, o = {}) => item(id, 'p', { origin: { ...item(id, 'p').origin, words }, ...o });
+    const brief = { gaps: [], rereadSince: null, brief: { state: 'ready', what: 'Go on without it?', options: [], recommend: 'a' } };
+    const doc = await all({ projects: [project('p', 'Work')], todo: [asked('own', 'question'), asked('w', 'wait'), asked('b', 'wait', { brief }), asked('r', 'review', { kind: 'review' })] });
+    expect(doc.decide!.map((r) => [r.id, r.fixed, r.question])).toEqual([['ask:own', null, 'Question own?'], ['ask:w', 'wait', null], ['ask:b', 'wait', 'Go on without it?'], ['ask:r', 'result', null]]);
+    expect(renderOneView(doc).join('\n')).toContain('result to accept: Title r');
   });
 
   it('active roadmaps with the first step that is not finished; those with running work first, then the last change', async () => {
@@ -112,19 +121,30 @@ describe('the company view', () => {
     expect((await all(mixed)).rowsLeftOut).toBe(false);
   });
 
+  it('a group in no list is unknown: the whole view says it at the roadmap, the company view says only that there is one', async () => {
+    const whole = await overviewDocument(source(mixed), { at: AT, settings: SETTINGS });
+    expect(Object.fromEntries(whole.roadmaps!.map((r) => [r.id, r.side]))).toEqual({ w: 'company', priv: 'personal', typo: 'unknown', none: 'unknown', track: 'company' });
+    expect(renderOneView(whole).join('\n')).toContain('Roadmap typo (typo), group unknown');
+    const work = await company(mixed);
+    expect(work.unknownRoadmaps).toBe(true);
+    expect(renderOneView(work).join('\n')).toContain('An active roadmap has a group that is not known to be company or personal work');
+    expect((await company({ projects: [project('w', 'Work'), project('priv', 'Home'), project('old', null, { status: 'parked' })] })).unknownRoadmaps).toBe(false);
+    expect((await all(mixed)).roadmaps!.every((r) => r.side === null)).toBe(true);
+  });
+
   it('a project that became personal while the document was read is left out', async () => {
     const src = source(mixed);
     let group = 'Work';
     const todo = src.ledger.todo;
     (src.ledger as Any).todo = async (q: Any) => { const r = await todo(q); group = 'Home'; return r; };
     (src.ledger as Any).projects = async () => [project('w', group)];
-    const doc = await overviewDocument(src, { at: AT, company: true, companyGroups: ['Work'] });
+    const doc = await overviewDocument(src, { at: AT, company: true, settings: SETTINGS });
     expect([doc.decide, doc.roadmaps]).toEqual([[], []]);
   });
 
   it('without a named group, or when the projects cannot be read, it shows nothing and says so', async () => {
-    for (const companyGroups of [null, [], [' ']]) {
-      const doc = await overviewDocument(source(mixed), { at: AT, company: true, companyGroups });
+    for (const settings of [null, undefined]) {
+      const doc = await overviewDocument(source(mixed), { at: AT, company: true, settings });
       expect([doc.ready, doc.partial, doc.decide, doc.roadmaps, doc.machines]).toEqual([false, true, null, null, null]);
       expect(renderOneView(doc).join('\n')).toContain('Company work is not set up');
     }

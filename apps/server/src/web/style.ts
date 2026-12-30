@@ -311,5 +311,17 @@ a.kw-row__id[href]:focus-visible, a.kw-row__meta[href]:focus-visible { outline: 
   .kw-who { padding-right: var(--sp-0); }
   .kw-sub { padding: var(--sp-3) var(--sp-3) var(--sp-1); }
 }
+/* the overview page (overview-view.ts): three blocks side by side, on a narrow screen one under the other */
+.kw-company #nav-badge, .kw-company #answers-open, .kw-company #flash { display: none !important; }
+.kw-ov-grid { display: grid; gap: var(--sp-4); align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr); margin: var(--sp-3) 0; }
+@media (max-width: 899px) { .kw-ov-grid { grid-template-columns: minmax(0, 1fr); } }
+.kw-ov-pane { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); }
+.kw-ov-pane > h3 { margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-2); color: var(--fg); font-size: var(--fs-lg); }
+.kw-ov-row { display: grid; gap: var(--sp-1); margin: 0; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.kw-ov-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.kw-ov-link { display: inline-block; padding: var(--sp-25) 0; margin: calc(-1 * var(--sp-15)) 0; min-width: 0; font-weight: var(--fw-strong); overflow-wrap: anywhere; }
+.kw-ov-use { display: grid; gap: var(--sp-0); justify-items: start; }
+.kw-ov-rest > summary { padding: var(--sp-25) var(--sp-3); border-top: 1px solid var(--line); cursor: pointer; }
+.kw-ov-note { margin: var(--sp-2) 0 0; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 `;

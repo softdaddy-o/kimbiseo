@@ -5,6 +5,7 @@ import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
 import { MARKDOWN_SCRIPT } from './web/markdown.js';
 import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
+import { OVERVIEW_VIEW_SCRIPT } from './web/overview-view.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
 import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
@@ -450,6 +451,7 @@ ${REQUESTS_SCRIPT}
 
 ${BOARD_VIEW_SCRIPT}
 ${PAGES_VIEW_SCRIPT}
+${OVERVIEW_VIEW_SCRIPT}
 ${REQUESTS_VIEW_SCRIPT}
 ${TODO_VIEW_SCRIPT}
   /** The task whose title form was opened (its id); a form that has words is open too. */
@@ -737,16 +739,17 @@ ${TODO_VIEW_SCRIPT}
     if (dc) { try { return { name: 'page', key: 'todo', arg: 'decision:' + decodeURIComponent(dc[1]) }; } catch (e) { return { name: 'board' }; } }
     var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
     if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
-    var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
+    var pg = /^#\\/(overview|resources|sessions|dispatcher|health|tokens)$/.exec(h);
     if (pg) return { name: 'page', key: pg[1], arg: '' };
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
-  var NAVS = ['board', 'todo', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
+  var NAVS = ['overview', 'board', 'todo', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
     if (!(r.name === 'page' && r.key === 'todo')) todoLeave(); // the todo page's arm and timer end when it is left
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     drawAnswerBox(); // at once, also without a connection
+    ovEnter();
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
     // The tab title: a task or a report names itself when it is drawn; its number stands until then.
@@ -816,7 +819,7 @@ ${TODO_VIEW_SCRIPT}
       $('status').className = 'ok';
     }, function (e) {
       if (ticket !== seq) return;
-      $('status').textContent = e.message;
+      $('status').textContent = ovCompanyOnly() ? T('The server could not be read.') : e.message; // an error can name personal work
       $('status').className = 'bad';
       if (/Unauthorized|bearer token/.test(e.message)) {
         var forget = forgetOnUnauthorized;
@@ -826,7 +829,7 @@ ${TODO_VIEW_SCRIPT}
     }).catch(function (e) {
       // a page that failed to draw: say so instead of keeping "Connected"
       if (ticket !== seq) return;
-      $('status').textContent = e.message;
+      $('status').textContent = ovCompanyOnly() ? T('The server could not be read.') : e.message; // an error can name personal work
       $('status').className = 'bad';
     });
   }
@@ -865,6 +868,7 @@ ${TODO_VIEW_SCRIPT}
   }
   function signOut(message, forgetToken) {
     core = null;
+    if (pageShown.key === 'overview') { pageShown = { key: null, arg: '', sig: '' }; $('page').textContent = ''; } // what the last account saw goes too
     resetBoardOwner();
     root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
     shownItem = null;
@@ -911,7 +915,7 @@ ${TODO_VIEW_SCRIPT}
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-todo" class="navlink" href="#/todo">To do</a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-overview" class="navlink" href="#/overview">Overview</a><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-todo" class="navlink" href="#/todo">To do</a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>Sign in</h2>

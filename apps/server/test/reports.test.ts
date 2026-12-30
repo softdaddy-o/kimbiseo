@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ContractError, serverContract } from '@kimbiseo/contracts';
+import type { OverviewSettings } from '@kimbiseo/contracts';
 import type { ReportSource } from '@kimbiseo/reports';
 import { guardSource, overviewHandler, reportHandlers } from '../src/reports.js';
 
@@ -73,7 +74,7 @@ describe('the report queries of the server module', () => {
 
 describe('server.overview', () => {
   const NOW = new Date('2029-06-10T12:00:00.000Z');
-  const ask = (req: unknown, groups: () => string[] | null = () => null) => overviewHandler(() => empty as never, groups, () => NOW).overview(serverContract.queries.overview.req.parse(req), {} as never) as Promise<unknown>;
+  const ask = (req: unknown, groups: () => OverviewSettings | null = () => null) => overviewHandler(() => empty as never, groups, () => NOW).overview(serverContract.queries.overview.req.parse(req), {} as never) as Promise<unknown>;
 
   it('needs no time and no view: without them it is the whole overview of now', async () => {
     for (const req of [undefined, {}]) expect(await ask(req)).toMatchObject({ schema: 'kim.overview/1', at: NOW.toISOString(), view: 'all', ready: true, decide: [], roadmaps: [], machines: [] });
@@ -82,10 +83,10 @@ describe('server.overview', () => {
   });
 
   it('reads the company groups at each call', async () => {
-    let groups: string[] | null = null;
+    let groups: OverviewSettings | null = null;
     const ready = async () => ((await ask({ company: true }, () => groups)) as { ready: boolean }).ready;
     expect(await ready()).toBe(false);
-    groups = ['Work'];
+    groups = { companyGroups: ['Work'], personalGroups: [] };
     expect(await ready()).toBe(true);
   });
 });

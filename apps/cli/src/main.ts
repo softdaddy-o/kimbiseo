@@ -9,7 +9,7 @@ import { Command } from 'commander';
 import { localTime, ALL_ACTORS, ANY_PERSON, DEFAULT_OWNERS, COORDINATOR_ACTOR, askIdOfItem, principalString, reportSlots, ownerCardOfItem, renderOwnerCard, landingLine, ABILITIES, AbilitySchema, abilitiesOf, DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { Ability, AnswerStands, HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, readCompanyGroups, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, queuedBy, readOverviewSettings, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { callerOf, openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
 import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
@@ -2724,8 +2724,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const now = new Date();
-          const companyGroups = readCompanyGroups(loadConfig({ home: b.home }).configDir, (error) => io.err(`warning: overview.json could not be read: ${error}`));
-          const doc = await overviewDocument({ ledger: b.ledger, resources: b.resources }, { at: now.toISOString(), company: o.company === true, companyGroups });
+          const settings = readOverviewSettings(loadConfig({ home: b.home }).configDir, (error) => io.err(`warning: overview.json could not be read: ${error}`));
+          const doc = await overviewDocument({ ledger: b.ledger, resources: b.resources }, { at: now.toISOString(), company: o.company === true, settings });
           emit(io, o.json, doc, () => {
             for (const l of renderOneView(doc, localTime(now.getTime()))) io.out(l);
           });

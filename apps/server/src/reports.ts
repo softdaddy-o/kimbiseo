@@ -1,5 +1,5 @@
 import { ContractError, DEFAULT_OWNERS } from '@kimbiseo/contracts';
-import type { Handlers, serverContract } from '@kimbiseo/contracts';
+import type { Handlers, OverviewSettings, serverContract } from '@kimbiseo/contracts';
 import { awayDocument, overviewDocument, parseReportSince, parseSince, progressDocument, readOwnerCards } from '@kimbiseo/reports';
 import type { RunReader } from '@kimbiseo/reports';
 import type { OverviewSource, ReportSource } from '@kimbiseo/reports';
@@ -70,13 +70,13 @@ export function reportHandlers(source: () => ReportSource, now: () => Date = () 
   };
 }
 
-/** The query `server.overview`: the document of `kim overview`. `companyGroups` is read at each call, so a change of `overview.json` needs no restart. */
-export function overviewHandler(source: () => OverviewSource, companyGroups: () => readonly string[] | null, now: () => Date = () => new Date()): Pick<Handlers<typeof serverContract>, 'overview'> {
+/** The query `server.overview`: the document of `kim overview`. `settings` is read at each call, so a change of `overview.json` needs no restart. */
+export function overviewHandler(source: () => OverviewSource, settings: () => OverviewSettings | null, now: () => Date = () => new Date()): Pick<Handlers<typeof serverContract>, 'overview'> {
   return {
     async overview(req) {
       const at = req.at === undefined ? now().toISOString() : parseSince(req.at);
       if (at === null) throw new ContractError('at is not an ISO time with a zone');
-      return (await overviewDocument(source(), { at, company: req.company, companyGroups: companyGroups() })) as never;
+      return (await overviewDocument(source(), { at, company: req.company, settings: settings() })) as never;
     },
   };
 }

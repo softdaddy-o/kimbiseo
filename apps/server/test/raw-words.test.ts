@@ -112,6 +112,13 @@ const AWAY = {
   stalled: L(...[{ reason: 'no-run' }, { reason: 'silent', silentMin: 4 }, { reason: 'held', heldFrom: 'ready', note: 'λβξα' }, { reason: 'x', row: 'vanished', taskId: '1', runId: '2', ageSec: 5 }].map((x) => ({ id: '1', title: 'μιτα', state: 'held', ...x }))),
   waiting: L({ id: '1', title: 'μιτα', state: 'waiting', waits: [{ kind: 'lease', label: 'νπωα', until: AT }] }), problems: L({ level: 'yellow', id: 'sig.one', value: null, unit: '%', note: null }),
 };
+const OVERVIEW = {
+  schema: 'kim.overview/1', at: AT, view: 'all', ready: true, partial: true, rowsLeftOut: false, unknownRoadmaps: true, notShown: ['stopped-work', 'work-without-roadmap'],
+  warnings: ['ledger.todo', 'ledger.tasks', 'ledger.projects', 'ledger.milestones', 'resources.machines'].map((source) => ({ source, message: 'x' })),
+  decide: ACTION_KIND_NAMES.map((kind, i) => ({ id: 'ask:n', kind, fixed: ['plan', 'values', 'result', 'wait', null][i % 5], question: i % 2 ? null : 'δαγα', title: 'μιτα', taskId: '1', project: { id: 'P-1', title: 'αδμα' }, since: AT, dueAt: i ? AT : null, overdue: i === 1 })),
+  roadmaps: [true, false, null].map((running, i) => ({ id: 'P-1', title: 'αδμα', steps: { done: 1, total: 2 }, current: i === 1 ? null : { id: 'P-1/M1', title: 'υρλα' }, running, changedAt: AT, side: i ? 'company' : 'unknown' })),
+  machines: [{ id: 'PC-2', waiting: 2, more: true, uses: [{ taskId: '1', title: 'μιτα', holder: 'worker:' + GUID, resources: ['PC-2'], until: AT, overdue: true }, { taskId: null, title: null, holder: 'session:' + GUID, resources: ['pc.editor'], until: null, overdue: false }] }, { id: 'PC-2', waiting: 0, more: false, uses: [] }],
+};
 const REPORT = { id: 'a1', taskId: '1', runId: null, kind: 'report', path: 'report:1/a.md', registeredAt: AT, meta: { title: 'γσχα', format: 'md', bytes: 2048, modifiedAt: AT } };
 const ANSWERS: Record<string, unknown> = {
   'ledger.asks': [{ ...askOf('q', 'decision', { options: ['σγαα', 'φωπα'], recommend: 'σγαα' }), taskId: '1', decision: null, status: 'open', subject: 's' }, { ...askOf('rv', 'result_review', { options: ['approve', 'changes'] }), taskId: '1', decision: 'accept-result', status: 'open', subject: 'result-review:run-000001' }, { ...askOf('fr', 'direction'), taskId: '1', decision: 'escalation', status: 'open', subject: 's' }],
@@ -124,7 +131,7 @@ const ANSWERS: Record<string, unknown> = {
   'ledger.projects': ProjectStatus.options.map((status) => ({ id: 'P-1', title: 'αδμα', status, goal: { text: 'χηφα', group: 'ζονα', tags: [], order: 1 }, settings: {} })),
   'ledger.milestones': ['pending', 'active', 'done', 'dropped'].map((status, i) => ({ id: 'P-1/M' + (i + 1), projectId: 'P-1', order: i, status, goal: { title: 'υρλα', goal: 'χηφα', deliverable: 'χηφα', success: 'χηφα' }, dependsOn: i ? ['P-1/M1'] : [] })),
   'sessions.active': [run({}), run({ taskId: '3', workerKind: 'person', workerId: 'person:owner' })], 'sessions.byTask': [run({ status: 'ended', outcome: 'policy' }), run({ status: 'lost' })], 'sessions.pendingLandings': [{ runId: 'r', state: 'fetched', sha: 'abcdef12', ref: 'ref/x', reasons: [] }],
-  'server.ownerCards': { cards: CARDS, notes: [] }, 'server.reportProgress': PROGRESS, 'server.reportAway': AWAY,
+  'server.ownerCards': { cards: CARDS, notes: [] }, 'server.reportProgress': PROGRESS, 'server.reportAway': AWAY, 'server.overview': OVERVIEW,
   'server.reportDocument': { ok: true, taskId: '1', artifactId: 'a1', title: 'γσχα', name: 'a.md', format: 'txt', bytes: 2048, text: 'χηφα', hashOk: false, registeredAt: AT, by: 'coordinator:' + GUID },
   'server.info': { pid: 42, version: '0.0.0', startedAt: AT, rounds: 5, roundErrors: 0, lastRoundMs: 100, roundP95Ms: 200, draining: true },
   'dispatcher.status': { activeRuns: 1, ready: 2, running: 3, inconsistencies: [{ row: 'S2-unapplied', taskId: '9', runId: null, ageSec: 12.4, assignmentId: null }] },
@@ -179,7 +186,7 @@ function shown(d: Document): string[] {
 const utc = AT.slice(0, 16).replace('T', ' ');
 
 describe('no page shows a stored value as it is stored', () => {
-  const PAGES = ['#/board', '#/chat', '#/item/1', '#/doc/1/a1', '#/todo', ...ITEMS.map((i) => '#/todo/' + encodeURIComponent(i.id)), '#/report', '#/report/away', '#/roadmap', '#/roadmap/P-1', '#/resources', '#/sessions', '#/dispatcher', '#/health', '#/tokens'];
+  const PAGES = ['#/overview', '#/board', '#/chat', '#/item/1', '#/doc/1/a1', '#/todo', ...ITEMS.map((i) => '#/todo/' + encodeURIComponent(i.id)), '#/report', '#/report/away', '#/roadmap', '#/roadmap/P-1', '#/resources', '#/sessions', '#/dispatcher', '#/health', '#/tokens'];
   for (const hash of PAGES) it(decodeURIComponent(hash), async () => {
     const d = await open(hash);
     const texts = shown(d);

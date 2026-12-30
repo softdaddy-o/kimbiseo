@@ -102,7 +102,7 @@ export * from './server-file.js';
 export * from './credentials.js';
 export * from './secrets-file.js';
 export * from './installation.js';
-export { readCompanyGroups } from './overview-settings.js';
+export { readOverviewSettings } from './overview-settings.js';
 export * from './media-store.js';
 export * from './media-host.js';
 export { BACKGROUND_PROBE_MS, PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';

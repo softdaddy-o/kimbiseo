@@ -1,6 +1,7 @@
 // The module pages of the web (#1969): what each page reads and how rows are shaped. No DOM. Every page shows the same content as one CLI command
 // (`cli` lists them; the page prints that line), and reads only contract queries that the CLI also reads, so the web adds no state and no function of its own:
 //
+//   overview    kim overview                      server.overview: the document of the command (#/overview)
 //   sessions    kim sessions                      sessions.active
 //   dispatcher  kim status, kim placement         dispatcher.status, dispatcher.placement, server.info, ledger.counts
 //   health      kim health                        health.report
@@ -22,6 +23,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var STATES = ['backlog', 'ready', 'running', 'waiting', 'held'];
   var TASK_STATES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'];
   var PAGES = [
+    { key: 'overview', title: 'Overview', cli: ['kim overview'] },
     { key: 'todo', title: 'To do', cli: ['kim todo'] },
     { key: 'roadmap', title: 'Roadmap', cli: ['kim roadmap'] },
     { key: 'report', title: 'Report', cli: ['kim report progress', 'kim report away'] },
@@ -145,7 +147,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   function setReportSince(v) { reportSince = String(v || '').trim(); reportNotice = ''; reportCache = { key: '', at: 0, doc: null }; }
   // bumped at sign-out: an answer asked before it (still on its way) is not written into the caches after it
   var cacheGen = 0;
-  function resetRoadmapCache() { cacheGen++; reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
+  function resetRoadmapCache() { cacheGen++; resetOverview(); reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
   var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
 
@@ -163,10 +165,22 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var OPEN_WORK = { actor: ANY_PERSON, kinds: ['work'], limit: 1000 };
   function setTodoActor(a) { todoActor = a === 'all' || a === ANY_PERSON ? a : 'me'; }
 
+  /** The overview: whose work it shows, and the last document. Building one reads every active roadmap, so it is used for 20 seconds; leaving the page or another choice drops it. */
+  var overview = { company: false, at: 0, doc: null, gen: 0 };
+  function resetOverview() { overview = { company: overview.company, at: 0, doc: null, gen: overview.gen + 1 }; }
+  function setOverviewCompany(on) { overview.company = on === true; resetOverview(); }
+
   /** Reads what a page shows. call(module, op, request) answers like a contract query. A part that cannot be read is null, so one failing query does not blank the page. */
   async function load(key, call, arg) {
     var gen = cacheGen;
     function soft(p) { return p.then(function (v) { return v; }, function () { return null; }); }
+    if (key === 'overview') {
+      var mine = overview;
+      if (mine.doc && Date.now() - mine.at < 20000) return { doc: mine.doc };
+      var got = await call('server', 'overview', { company: mine.company });
+      if (overview.gen === mine.gen) { overview.doc = got; overview.at = Date.now(); }
+      return { doc: got };
+    }
     if (key === 'roadmap') {
       // the same three queries as kim roadmap show; the roadmap changes rarely, so an answer is reused for 15 seconds (one refresh costs a query pair per project)
       var ck = key + ':' + (arg || '');
@@ -256,7 +270,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
-  root.KimPages = { ANY_PERSON: ANY_PERSON, setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
+  root.KimPages = { resetOverview: resetOverview, setOverviewCompany: setOverviewCompany, ANY_PERSON: ANY_PERSON, setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
 

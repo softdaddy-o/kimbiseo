@@ -1,5 +1,5 @@
 import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle } from '@kimbiseo/contracts';
-import type { ActionItem, ContractClient, LeaseView, MachineView, MilestoneView, ProjectView, TaskView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import type { ActionItem, ContractClient, LeaseView, MachineView, MilestoneView, OverviewSettings, ProjectView, TaskView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import type { Warning } from './index.js';
 
 /**
@@ -24,17 +24,19 @@ export interface OverviewOptions {
   at: string;
   /** Only company work. */
   company?: boolean;
-  /** The roadmap groups that are company work (`overview.json`); null: the installation names none. */
-  companyGroups?: readonly string[] | null;
+  /** Which roadmap groups are company work and which are personal (`overview.json`); null: the installation does not say. */
+  settings?: OverviewSettings | null;
 }
 
+/** `plan`: approve a plan, nothing else is open in it. `values`: a plan that needs answers first. `result`: accept a result. `wait`: a task whose wait did not end as planned. */
+export type FixedQuestion = 'plan' | 'values' | 'result' | 'wait';
 export interface DecideRow {
   /** The item of `kim todo`; it is answered there. */
   id: string;
   kind: ActionItem['kind'];
-  /** The one answer is the approval of a plan. A question of a specification that asks for values is not a plan to approve. */
-  plan: boolean;
-  /** What is decided: the sentence written for the owner, else the question itself; null for an item without words of its own. */
+  /** A question KimBiseo itself asks, always the same one: each surface has its own words for it. Null: somebody's own question, or no question. */
+  fixed: FixedQuestion | null;
+  /** What is decided: the sentence written for the owner, else the asker's own question; null for an item without such words. */
   question: string | null;
   title: string;
   taskId: string | null;
@@ -53,6 +55,8 @@ export interface RoadmapLine {
   running: boolean | null;
   /** The last change of an open task of it; null when it has none or the tasks could not be read. */
   changedAt: string | null;
+  /** Whose work it is, by its group. `unknown`: the installation names its group in no list. Null: the installation has no lists. */
+  side: 'company' | 'personal' | 'unknown' | null;
 }
 export interface MachineUse {
   taskId: string | null;
@@ -82,6 +86,8 @@ export interface OneViewDoc {
   warnings: Warning[];
   /** The view leaves rows out, because they are personal or their project is not known. No count is given. */
   rowsLeftOut: boolean;
+  /** An active roadmap has a group that is in no list of the installation. The company view leaves it out; the whole view shows which one it is (`side`). */
+  unknownRoadmaps: boolean;
   /** What the overview does not show yet. */
   notShown: Array<'stopped-work' | 'work-without-roadmap'>;
   /** null: not read. */
@@ -96,14 +102,19 @@ const groupOf = (p: ProjectView): string => {
   const g = (p.goal && typeof p.goal === 'object' ? p.goal : {}) as Record<string, unknown>;
   return text(g.group) || text(g.track);
 };
-const isPlan = (i: ActionItem): boolean => i.kind === 'answer' && i.origin.source === 'ask' && i.origin.options.includes('accept-recommended');
+/** Read from the properties of the question, never from its text (`words`: action-items.md 3.1). */
+function fixedOf(i: ActionItem): FixedQuestion | null {
+  if (i.origin.source !== 'ask') return null;
+  if (i.kind === 'answer' && i.origin.options.includes('accept-recommended')) return 'plan';
+  return i.origin.words === 'spec' ? 'values' : i.origin.words === 'review' ? 'result' : i.origin.words === 'wait' ? 'wait' : null;
+}
 
 /** The project a roadmap request changes: its target is a project or a step of one (`<project>/<step>`). */
 const requestProject = (target: string): string => target.split('/')[0] as string;
 
 function questionOf(i: ActionItem): string | null {
   const o = i.origin;
-  if (o.source === 'ask') return i.brief?.brief?.state === 'ready' ? i.brief.brief.what : text(o.question) || null;
+  if (o.source === 'ask') return i.brief?.brief?.state === 'ready' ? i.brief.brief.what : fixedOf(i) ? null : text(o.question) || null;
   if (o.source === 'decision') return text(o.question) || null;
   if (o.source === 'change') return text(o.description) || null;
   return null;
@@ -112,20 +123,20 @@ function questionOf(i: ActionItem): string | null {
 /** Decisions first, then what only the owner can do, then results to check; plans to approve last. */
 const KIND_ORDER: ReadonlyArray<ActionItem['kind']> = ['decide', 'act', 'answer', 'review', 'submit', 'request', 'read', 'work'];
 const rankOf = (r: DecideRow): number => {
-  if (r.plan) return KIND_ORDER.length + ACTION_KIND_NAMES.length;
+  if (r.fixed === 'plan') return KIND_ORDER.length + ACTION_KIND_NAMES.length;
   const n = KIND_ORDER.indexOf(r.kind);
   return n < 0 ? KIND_ORDER.length : n;
 };
 
 export async function overviewDocument(src: OverviewSource, o: OverviewOptions): Promise<OneViewDoc> {
   const company = o.company === true;
-  const groups = new Set((o.companyGroups ?? []).map((g) => g.trim()).filter((g) => g !== ''));
+  const settings = o.settings ?? null;
   const warnings: Warning[] = [];
   const doc = (d: Partial<OneViewDoc>): OneViewDoc => ({
-    schema: 'kim.overview/1', at: o.at, view: company ? 'company' : 'all', ready: true, partial: warnings.length > 0, warnings, rowsLeftOut: false,
+    schema: 'kim.overview/1', at: o.at, view: company ? 'company' : 'all', ready: true, partial: warnings.length > 0, warnings, rowsLeftOut: false, unknownRoadmaps: false,
     notShown: ['stopped-work', 'work-without-roadmap'], decide: null, roadmaps: null, machines: null, ...d,
   });
-  if (company && groups.size === 0) {
+  if (company && !settings) {
     warnings.push({ source: 'overview.json', message: 'no roadmap group is named as company work, so nothing can be shown' });
     return doc({ ready: false, partial: true });
   }
@@ -161,10 +172,12 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
   const projects = await read('ledger.projects', () => src.ledger.projects({}));
   const projectOf = new Map((projects ?? []).map((p) => [p.id, p]));
   if (company && !projects) return doc({}); // nothing can be judged, so nothing is shown
+  const sideOf = (p: ProjectView): RoadmapLine['side'] =>
+    !settings ? null : settings.companyGroups.includes(groupOf(p)) ? 'company' : settings.personalGroups.includes(groupOf(p)) ? 'personal' : 'unknown';
   const mine = (projectId: string | null | undefined): boolean => {
     if (!company) return true;
     const p = projectId ? projectOf.get(projectId) : undefined;
-    return p !== undefined && groups.has(groupOf(p));
+    return p !== undefined && sideOf(p) === 'company';
   };
   const active = (projects ?? []).filter((p) => p.status === 'active' && mine(p.id));
   const steps = projects ? await read('ledger.milestones', async () => {
@@ -179,8 +192,9 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
   return doc({
     partial: warnings.length > 0,
     rowsLeftOut: (todo ?? []).some((i) => !keep(i)) || leases.some((l) => !leaseIn(l)),
+    unknownRoadmaps: (projects ?? []).some((p) => p.status === 'active' && sideOf(p) === 'unknown'),
     decide: todo ? decideRows(todo.filter(keep), projectOf, atMs) : null,
-    roadmaps: steps ? roadmapLines(active, steps, open, machines, taskOf, atMs) : null,
+    roadmaps: steps ? roadmapLines(active, sideOf, steps, open, machines, taskOf, atMs) : null,
     machines: machines ? machines.map((m) => machineLine(m, leaseIn, taskOf, atMs)) : null,
   });
 }
@@ -188,7 +202,7 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
 function decideRows(items: readonly ActionItem[], projectOf: ReadonlyMap<string, ProjectView>, atMs: number): DecideRow[] {
   const nameOf = (id: string | null): DecideRow['project'] => (id === null ? null : { id, title: projectOf.get(id)?.title ?? id });
   const rows = items.map((i): DecideRow => ({
-    id: i.id, kind: i.kind, plan: isPlan(i), question: questionOf(i),
+    id: i.id, kind: i.kind, fixed: fixedOf(i), question: questionOf(i),
     title: i.origin.source === 'request' ? (nameOf(requestProject(i.origin.target))?.title ?? i.title) : i.title,
     taskId: i.taskId, project: nameOf(i.projectId), since: i.since, dueAt: i.dueAt, overdue: i.dueAt !== null && Date.parse(i.dueAt) <= atMs,
   }));
@@ -197,7 +211,7 @@ function decideRows(items: readonly ActionItem[], projectOf: ReadonlyMap<string,
 }
 
 function roadmapLines(
-  active: readonly ProjectView[], steps: ReadonlyMap<string, readonly MilestoneView[]>, open: readonly TaskView[] | undefined, machines: readonly MachineView[] | undefined,
+  active: readonly ProjectView[], sideOf: (p: ProjectView) => RoadmapLine['side'], steps: ReadonlyMap<string, readonly MilestoneView[]>, open: readonly TaskView[] | undefined, machines: readonly MachineView[] | undefined,
   taskOf: ReadonlyMap<string, TaskView>, atMs: number,
 ): RoadmapLine[] {
   const running = new Set<string>();
@@ -217,7 +231,7 @@ function roadmapLines(
     const now = live.find((m) => m.status === 'pending' || m.status === 'active');
     return {
       id: p.id, title: p.title, steps: { done: live.filter((m) => m.status === 'done').length, total: live.length }, current: now ? { id: now.id, title: goalTitle(now.goal, now.id) } : null,
-      running: open ? running.has(p.id) : null, changedAt: changed.get(p.id) ?? null,
+      running: open ? running.has(p.id) : null, changedAt: changed.get(p.id) ?? null, side: sideOf(p),
     };
   });
   return rows.sort((a, b) => Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
@@ -248,6 +262,7 @@ function machineLine(m: MachineView, leaseIn: (l: LeaseView) => boolean, taskOf:
 // ---- the text --------------------------------------------------------------------------------------------------------------
 
 const NOT_READ = '  could not be read; see the warnings';
+const FIXED_WORDS: Record<FixedQuestion, string> = { plan: 'plan to approve', values: 'plan that needs answers', result: 'result to accept', wait: 'a wait did not end as planned; what should happen' };
 const KIND_WORDS: Record<ActionItem['kind'], string> = {
   decide: 'decision', answer: 'question', review: 'result to check', submit: 'change to submit', act: 'something to do by hand', read: 'notice', work: 'work', request: 'roadmap change to approve',
 };
@@ -259,17 +274,18 @@ export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (
   if (!doc.ready) return [...out, 'Company work is not set up: name the roadmap groups in overview.json of the config folder. Nothing is shown.'];
   if (doc.partial) out.push('Something could not be read in full, so rows can be missing:', ...doc.warnings.map((w) => `  ${w.source}: ${w.message}`));
   if (doc.rowsLeftOut) out.push('Some rows are not shown: they are personal, or their roadmap is not known.');
+  if (doc.unknownRoadmaps && doc.view === 'company') out.push('An active roadmap has a group that is not known to be company or personal work, so it is not shown. `kim overview` names it.');
 
   out.push('', `To decide${doc.decide ? `: ${doc.decide.length}` : ''}`);
   if (!doc.decide) out.push(NOT_READ);
   for (const r of doc.decide ?? []) {
-    out.push(`  ${r.plan ? 'plan to approve' : KIND_WORDS[r.kind]}: ${r.question ?? r.title}`);
+    out.push(`  ${r.fixed ? FIXED_WORDS[r.fixed] : KIND_WORDS[r.kind]}: ${r.question ?? r.title}`);
     out.push(`    ${r.question ? `${r.title}${r.taskId ? ` (#${r.taskId})` : ''}, ` : r.taskId ? `#${r.taskId}, ` : ''}since ${time(r.since)}${r.dueAt ? `, due ${time(r.dueAt)}${r.overdue ? ' (overdue)' : ''}` : ''}; kim todo show ${r.id}`);
   }
   out.push('', `Active roadmaps${doc.roadmaps ? `: ${doc.roadmaps.length}` : ''}`);
   if (!doc.roadmaps) out.push(NOT_READ);
   for (const r of doc.roadmaps ?? []) {
-    out.push(`  ${r.title} (${r.id})${r.running ? ', work is running' : ''}`, `    ${r.current ? `now: ${r.current.title}` : 'no open step'}; ${r.steps.done} of ${r.steps.total} steps done`);
+    out.push(`  ${r.title} (${r.id})${r.running ? ', work is running' : ''}${r.side === 'unknown' ? ', group unknown' : ''}`, `    ${r.current ? `now: ${r.current.title}` : 'no open step'}; ${r.steps.done} of ${r.steps.total} steps done`);
   }
   out.push('', 'Machines');
   if (!doc.machines) out.push(NOT_READ);
