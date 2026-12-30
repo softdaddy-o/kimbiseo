@@ -16,6 +16,7 @@ import type { MilestoneAddInput } from './request-plan.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import { createBriefs } from './briefs.js';
+import { threadPage, threadWalk } from './thread.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, MilestoneOrderError, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, gateSpecOf, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
@@ -2659,8 +2660,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
     },
 
+    async threadPage({ taskId, beforeSeq, limit }) {
+      const page = await storage.transaction((tx) => threadPage(tx, { taskId, beforeSeq, limit }, readable));
+      return { ...page, rows: page.rows.map(external) } as never;
+    },
+
     async thread({ taskId, afterSeq, limit, order }) {
-      return (await storage.transaction((tx) => tx.find('thread', { where: afterSeq === undefined ? { taskId } : { taskId, seq: { gt: afterSeq } }, orderBy: [{ field: 'seq', dir: order === 'desc' ? 'desc' : 'asc' }], limit }))).filter(readable).map(external) as never;
+      // A row of a newer version is left out before the limit counts: a walk that gets less than `limit` entries is at the end, and never stands still before such rows.
+      return (await storage.transaction((tx) => threadWalk(tx, { taskId, afterSeq, limit, order }, readable))).map(external) as never;
     },
 
     async ownerComments({ afterSeq, limit }) {

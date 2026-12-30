@@ -477,8 +477,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     }
 
     // Comments written on our side.
-    const thread = await ledger.thread({ taskId: link.taskId, limit: 200 });
-    for (const row of thread.filter((r) => r.seq > link.threadSeq).sort((a, b) => a.seq - b.seq)) {
+    const thread = await ledger.thread({ taskId: link.taskId, afterSeq: link.threadSeq, limit: 200 });
+    for (const row of thread) {
       if (pushes('comments') && row.kind === 'comment' && !row.ref) {
         const gate = await gateWrite(link, `comment:${row.seq}`, { text: row.text });
         if (!gate.send) {
@@ -499,8 +499,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       link.threadSeq = row.seq;
       await patchLink(link.id, { threadSeq: row.seq, commentPairs: link.commentPairs });
     }
-    link.dirty = held;
-    await patchLink(link.id, { dirty: held });
+    link.dirty = held || thread.length === 200; // a full page: the rest goes in the next round
+    await patchLink(link.id, { dirty: link.dirty });
   }
 
   // ---- one round -----------------------------------------------------------------------------------------

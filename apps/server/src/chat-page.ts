@@ -168,9 +168,9 @@ ${REQUESTS_SCRIPT}
       return out;
     }
 
-    /** One task opened up: its state, open questions, the last runs with their result, the last thread lines and its files. */
-    async function detail(taskId) {
-      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 }), landingsOf(taskId)]);
+    /** One task opened up: its state, open questions, the last runs with their result, one page of its thread (the newest lines, or the ones before an entry) and its files. */
+    async function detail(taskId, before) {
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('threadPage', before ? { taskId: taskId, limit: 50, beforeSeq: before } : { taskId: taskId, limit: 5 }), call('artifactsList', { taskId: taskId, limit: 200 }), landingsOf(taskId)]);
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
@@ -183,7 +183,7 @@ ${REQUESTS_SCRIPT}
         var m = a.meta || {};
         return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, name: typeof m.name === 'string' ? m.name : a.id, mime: String(m.mime || ''), bytes: typeof m.bytes === 'number' ? m.bytes : null, state: String(m.state || ''), pinned: m.pinned === true, lost: m.lost === true, capturedBy: String(m.capturedBy || ''), at: a.registeredAt };
       }).filter(function (m) { return m.state !== 'aborted'; });
-      return { task: all[0], asks: all[1], landings: all[5], runs: runs, thread: all[3].reverse(), reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      return { task: all[0], asks: all[1], landings: all[5], runs: runs, thread: all[3], reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -589,9 +589,14 @@ ${TODO_VIEW_SCRIPT}
       box.appendChild(el('h3', '', T('Files')));
       d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', W.word('file', a.kind) + ' · ' + a.path)); });
     }
-    box.appendChild(el('h3', '', T('Thread (latest {n})', { n: d.thread.length })));
-    if (d.thread.length === 0) box.appendChild(el('p', 'meta', T('No comments.')));
-    d.thread.forEach(function (e) {
+    var page = d.thread;
+    var turn = function (label, before) { return UI.button({ variant: 'ghost', label: label, onClick: function () { threadBefore = before; return refresh(); } }); };
+    box.appendChild(el('h3', '', page.newer > 0 ? T('Thread ({n} of {total}; {newer} newer ones are not shown)', { n: page.rows.length, total: page.total, newer: page.newer })
+      : page.older > 0 ? T('Thread (latest {n} of {total})', { n: page.rows.length, total: page.total }) : T('Thread (latest {n})', { n: page.rows.length })));
+    if (page.newer > 0) box.appendChild(turn(T('Back to the latest'), null));
+    if (page.older > 0 && page.rows.length > 0) box.appendChild(turn(T('Older entries ({n})', { n: page.older }), page.rows[0].seq));
+    if (page.total === 0) box.appendChild(el('p', 'meta', T('No comments.')));
+    page.rows.forEach(function (e) {
       var c = el('div', 'card');
       c.appendChild(el('p', 'meta', W.person(e.by) + ' · ' + when(e.at)));
       c.appendChild(rich(e.text));
@@ -756,6 +761,7 @@ ${TODO_VIEW_SCRIPT}
 
   var seq = 0; // the newest refresh: an older answer that arrives late is dropped
   var shownItem = null;
+  var threadBefore = null; // the task page shows the thread entries before this one (null: the latest)
   var shownDoc = null;
   var docCache = null; // the report that is open: its text is asked for once, not at each refresh (a stored report does not change; a failed answer is asked again)
   function refresh() {
@@ -767,13 +773,14 @@ ${TODO_VIEW_SCRIPT}
     if (r.name === 'item' && shownItem !== r.id) {
       clearMedia();
       shownItem = r.id;
+      threadBefore = null;
       titleEdit = null; itemTask = null; // another task is shown: an unchanged title form of the last one ends; words are kept with their task (requests.ts)
       $('item').textContent = '';
       drawAnswers(); // the comment field is for this task now
     }
     var pending = core.load();
     var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod, r.arg).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
-    var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
+    var itemP = r.name === 'item' ? core.detail(r.id, threadBefore).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
     var docKey = r.name === 'doc' ? r.id + '/' + r.doc : null;
     if (docKey !== null && (docCache ? docCache.key !== docKey : shownDoc !== null && shownDoc.indexOf(docKey + '/') !== 0)) { docCache = null; shownDoc = null; $('doc').textContent = ''; } // another report: the last one is not shown while this one loads
     var docP = docKey === null ? null : docCache ? Promise.resolve(docCache.data) : core.reportDoc(r.id, r.doc).then(function (d) { if (d && d.ok) docCache = { key: docKey, data: d }; return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { ok: false, reason: 'unavailable', message: e.message }; });

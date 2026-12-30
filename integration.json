@@ -29,6 +29,7 @@
     "apps/cli/test/request-cli.test.ts",
     "apps/cli/test/served-home.test.ts",
     "apps/cli/test/server-mode.test.ts",
+    "apps/cli/test/show-thread.test.ts",
     "apps/cli/test/starting-marker.test.ts",
     "apps/cli/test/take.test.ts",
     "apps/cli/test/task-executor.test.ts",

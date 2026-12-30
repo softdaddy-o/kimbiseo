@@ -73,7 +73,12 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
           res = fake.tasks[req.id] ?? null;
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
         else if (op === 'active') res = fake.runs ?? [];
-        else if (op === 'thread') res = fake.thread?.[req.taskId] ?? [];
+        else if (op === 'threadPage') {
+          const all = fake.thread?.[req.taskId] ?? [];
+          const end = (req as any).beforeSeq === undefined ? all.length : all.filter((e) => e.seq < (req as any).beforeSeq).length;
+          const from = Math.max(0, end - (req as any).limit);
+          res = { rows: all.slice(from, end), total: all.length, older: from, newer: all.length - end };
+        }
         else if (op === 'artifactsList') res = fake.artifacts?.[req.taskId] ?? [];
         else if (op === 'reportDocument') res = fake.docs?.[req.artifactId] ?? { ok: false, reason: 'not-found' };
         else if (op === 'frame-ticket') res = { url: '/frame?k=' + encodeURIComponent(req.key) + '&e=1&s=sig' };
@@ -496,6 +501,71 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('item')!.textContent).toContain('Second task');
     expect(d.getElementById('item')!.textContent).not.toContain('First task');
   });
+
+  it.each([1001, 2500])('a thread of %i entries: the newest is shown, the heading counts the rest, and the older pages open and close', async (n) => {
+    const fake = fresh();
+    fake.tasks['t1'] = task('t1', 'First task');
+    fake.thread = { t1: Array.from({ length: n }, (_x, i) => ({ seq: 100 + i, at: '2026-12-14T00:00:00.000Z', by: 'user', kind: 'comment', text: `comment ${i + 1}.` })) };
+    const dom = boot(fake);
+    await signIn(dom);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    const item = () => dom.window.document.getElementById('item')!;
+    const press = async (label: string) => {
+      [...item().querySelectorAll('button')].find((b) => b.textContent!.startsWith(label))!.click();
+      await tick(60);
+    };
+    expect(item().textContent).toContain(`Thread (latest 5 of ${n})`);
+    expect(item().textContent).toContain(`comment ${n}.`);
+    expect(item().textContent).not.toContain(`comment ${n - 5}.`);
+    await press(`Older entries (${n - 5})`);
+    expect(item().textContent).toContain(`Thread (50 of ${n}; 5 newer ones are not shown)`);
+    expect(item().textContent).toContain(`comment ${n - 5}.`);
+    expect(item().textContent).not.toContain(`comment ${n}.`);
+    await press('Back to the latest');
+    expect(item().textContent).toContain(`comment ${n}.`);
+    // another task starts at its latest entries again
+    await press('Older entries');
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(item().textContent).toContain(`Thread (latest 5 of ${n})`);
+  });
+
+  it('a redraw while an older page is open keeps the page, the comment that is being typed and the open title form', async () => {
+    const fake = fresh();
+    fake.tasks['t1'] = task('t1', 'First task');
+    fake.thread = { t1: Array.from({ length: 1001 }, (_x, i) => ({ seq: 100 + i, at: '2026-12-14T00:00:00.000Z', by: 'user', kind: 'comment', text: `comment ${i + 1}.` })) };
+    const dom = boot(fake);
+    await signIn(dom);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    const d = dom.window.document;
+    const item = () => d.getElementById('item')!;
+    const button = (label: string) => [...item().querySelectorAll('button')].find((b) => b.textContent!.startsWith(label))!;
+    button('Older entries').click();
+    await tick(60);
+    button('Rename').click();
+    (d.getElementById('item-title-input') as HTMLInputElement).value = 'Better name';
+    const comment = d.getElementById('comment-text') as HTMLTextAreaElement;
+    comment.value = 'half a comment';
+    comment.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    // a new entry arrives, and the page reads again by itself
+    fake.thread['t1']!.push({ seq: 2000, at: '2026-12-14T01:00:00.000Z', by: 'user', kind: 'comment', text: 'the newest one.' });
+    const reads = () => fake.calls.filter((c) => c.op === 'threadPage').length;
+    const before = reads();
+    for (let i = 0; i < 80 && reads() === before; i++) await tick(100);
+    expect(reads()).toBeGreaterThan(before);
+    await tick(60);
+    expect(item().textContent).toContain('Thread (50 of 1002; 6 newer ones are not shown)');
+    expect(item().textContent).toContain('comment 996.');
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Better name');
+    expect((d.getElementById('comment-text') as HTMLTextAreaElement).value).toBe('half a comment');
+    button('Back to the latest').click();
+    await tick(60);
+    expect(item().textContent).toContain('the newest one.');
+  }, 20_000);
 
   it('shows the written texts of a task with their line breaks and basic marks, and never as markup', async () => {
     const fake = fresh();

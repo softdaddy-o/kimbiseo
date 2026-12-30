@@ -48,6 +48,7 @@ class Page {
     if (op === 'todo') return this.open ? [{ id: 'ask:a1', kind: 'decide', actors: ['user'], taskId: 't1', projectId: null, title: 'First task', targets: [], since: '2030-01-01T00:00:00.000Z', priority: 0, input: { type: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: false }] }, origin: { source: 'ask', askId: 'a1', askKind: 'direction', ownerKind: 'task', ownerId: 't1', question: 'Which way?', options: ['A', 'B'], words: 'question' }, dueAt: null, onDue: null, defaultOption: null, reversible: !this.twoTaps }] : [];
     if (op === 'get') return { id: 't1', title: this.title, state: 'waiting', project: 'p', rev: 1 };
     if (op === 'ownerCards') return { cards: {}, notes: [] };
+    if (op === 'threadPage') return { rows: [], total: 0, older: 0, newer: 0 };
     return [];
   }
   /** What the browser has kept, with the token. */

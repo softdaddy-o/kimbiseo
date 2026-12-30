@@ -718,9 +718,13 @@ export const MediaStatus = z.object({
 });
 export type MediaStatus = z.infer<typeof MediaStatus>;
 
+/** One page of a thread (`rows` oldest first) and what is not in it: `older` entries before the first row, `newer` after the last, of `total` in the thread. */
+export const ThreadPage = z.object({ rows: z.array(ThreadView), total: z.number().int(), older: z.number().int(), newer: z.number().int() });
+export type ThreadPage = z.infer<typeof ThreadPage>;
+
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.37.0',
+  version: '2.38.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -1176,7 +1180,12 @@ export const ledgerContract = defineContract({
     inbox: { req: z.object({ status: InboxView.shape.status.optional(), statuses: z.array(InboxView.shape.status).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
     /** The entries of one author on one channel that were answered (`created`, `routed`, `dropped`), newest `limit`, oldest first, with what became of each and what the assistant said back. Read from the entries themselves, nothing is copied. */
     recentExchanges: { req: z.object({ by: z.string().min(1), channel: z.string().default('cli'), limit: z.number().int().min(1).max(50).default(12) }), res: z.array(RecentExchange) },
-    /** `order: 'desc'` returns the newest `limit` entries (newest first), for a reader that wants the tail of a long thread. */
+    /** The present end of a thread, or the page before `beforeSeq`, always with how many entries it leaves out. For a reader that shows a thread. */
+    threadPage: { req: z.object({ taskId: z.string(), beforeSeq: z.number().int().min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: ThreadPage },
+    /**
+     * A walk through a thread from a position: a caller that wants all of it goes on after the last `seq` until a page is not full. An answer does not say that it is cut, so a caller
+     * names its position (`afterSeq`) or its direction (`order: 'desc'`, the newest first); `thread-readers.test.ts` holds every call to that. To show a thread: `threadPage`.
+     */
     thread: { req: z.object({ taskId: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200), order: z.enum(['asc', 'desc']).default('asc') }), res: z.array(ThreadView) },
     /** The thread entries of every task written at or after `since`, oldest sequence first (`afterSeq` pages). A read for `kim export --since`: a post writes no ledger event. */
     /** The comments of the owner (`user`) after `afterSeq` in the threads of all tasks, oldest first, each with whether its judgment is settled, and the newest entry of the log at that moment. */
@@ -1308,6 +1317,8 @@ export const ledgerContract = defineContract({
           /** Pages a person can open: the attached reports and the addresses in the thread. */
           pages: z.array(z.object({ name: z.string(), url: z.string() })),
           lastThread: z.array(z.object({ by: z.string(), at: z.string(), text: z.string() })),
+          /** How many entries of that thread are older than those. */
+          olderThread: z.number().int().optional(),
           /** The words the ledger refuses in a sentence, so a writer can be told before it sends one. */
           words: z.object({ limitWords: z.array(z.string()), allMetWords: z.array(z.string()) }),
         })

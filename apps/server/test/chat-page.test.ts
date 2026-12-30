@@ -93,7 +93,7 @@ describe('the chat page', () => {
       'ledger/find': [task, { id: 'T2', title: 'Other', project: null, state: 'ready', rev: 1, updatedAt: '2026-12-09T00:00:00Z' }],
       'ledger/get': task,
       'ledger/artifactsList': [{ kind: 'file', path: 'out/summary.txt', runId: 'R1' }],
-      'ledger/thread': [{ by: 'user', kind: 'comment', text: 'go', at: 'x' }],
+      'ledger/threadPage': { rows: [{ by: 'user', kind: 'comment', text: 'go', at: 'x' }], total: 1, older: 0, newer: 0 },
       'sessions/byTask': [{ id: 'R1', status: 'ended', outcome: 'result', result: { summary: 'Fixed it in two files.' } }],
     };
     const fetch = async (p: string, init: { body: string }) => {
@@ -113,7 +113,7 @@ describe('the chat page', () => {
     expect(state.tasks.done.map((x: { id: string }) => x.id)).toEqual(['T3']);
     const d = await core.detail('T1');
     expect(d.runs[0]).toMatchObject({ summary: 'Fixed it in two files.' });
-    expect(d.thread).toHaveLength(1);
+    expect(d.thread.rows).toHaveLength(1);
     expect(d.artifacts[0].path).toBe('out/summary.txt');
     expect(core.answerFor(ask, 'changes', ' split it ')).toEqual({ ok: true, answer: { choice: 'changes', text: 'split it' } });
     expect(core.answerFor(ask, ' my\nown ', undefined, true)).toEqual({ ok: true, answer: { text: ' my\nown ' } });

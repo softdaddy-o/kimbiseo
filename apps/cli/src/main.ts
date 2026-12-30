@@ -35,6 +35,7 @@ import { registerOps } from './ext.js';
 import { registerAuditCommands } from './audit-commands.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
+import { lacksOperation, threadHeading, threadTail } from './thread-tail.js';
 import { readOwnerCards, awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
@@ -135,10 +136,10 @@ async function selectedFiles(io: Io, b: Backend | undefined, files: string[], o:
   return keptFiles(files, sel);
 }
 
-/** The most thread entries `kim show` reads (the ledger's own query limit). */
+/** The most thread entries `kim show` reads at once (the ledger's own query limit): the newest ones, or with `--before` the ones before an entry. */
 const THREAD_SHOWN = 1000;
 
-async function taskSnapshot(b: Backend, id: string) {
+async function taskSnapshot(b: Backend, id: string, before?: number) {
   const task = await b.ledger.get({ id });
   if (!task) return null;
   const [runs, landings, usage, asks, thread, artifacts, waits, holds, attention] = await Promise.all([
@@ -146,14 +147,15 @@ async function taskSnapshot(b: Backend, id: string) {
     b.sessions.pendingLandings({ taskId: id }),
     b.tokens.usage({ taskId: id }),
     b.ledger.asks({ taskId: id, status: 'open' }),
-    b.ledger.thread({ taskId: id, limit: THREAD_SHOWN }),
+    threadTail(b.ledger, { taskId: id, limit: THREAD_SHOWN, ...(before !== undefined ? { beforeSeq: before } : {}) }),
     b.ledger.artifactsList({ taskId: id }),
     b.ledger.waits({ taskId: id, open: true }),
     task.state === 'held' ? b.ledger.holds({ limit: 1, taskId: id }) : Promise.resolve({ total: 0, rows: [] }),
-    b.ledger.attention({ taskId: id }).catch((e: unknown) => (/unknown|no such|not found/i.test(String((e as Error)?.message ?? e)) ? { items: [] } : Promise.reject(e))),
+    b.ledger.attention({ taskId: id }).catch((e: unknown) => (lacksOperation(e) || /unknown|no such|not found/i.test(String((e as Error)?.message ?? e)) ? { items: [] } : Promise.reject(e))),
   ]);
   const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
-  return { task, runs, landings, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };
+  const { rows, cut } = thread;
+  return { task, runs, landings, usage, openAsks: asks, thread: rows, threadCut: cut, artifacts, status, attention: attention.items };
 }
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
@@ -189,8 +191,9 @@ function renderTask(s: Snapshot, io: Io): void {
   for (const u of usage) {
     io.out(`  usage run ${u.runId}: input ${u.input}, cached ${u.cachedInput}, output ${u.output}${u.costUsd !== null ? `, cost $${u.costUsd}` : ''} (${u.model})`);
   }
-  if (s.thread.length > 0) {
-    io.out(`  thread (${s.thread.length}${s.thread.length >= THREAD_SHOWN ? `, the first ${THREAD_SHOWN}` : ''}):`);
+  const heading = threadHeading(task.id, s.thread, s.threadCut);
+  if (heading !== null) {
+    io.out(`  ${heading}`);
     for (const e of s.thread) io.out(`    ${e.at}  ${e.by} [${e.kind}]  ${oneLine(e.text)}`);
   }
   if (s.artifacts.length > 0) {
@@ -299,9 +302,9 @@ function workerText(r: RunView, now: Date = new Date()): string {
   return `by ${actorOfRun(r)} (${w.kind}, ${when})`;
 }
 
-async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
+async function showTask(b: Backend, id: string, io: Io, json?: boolean, before?: number): Promise<boolean> {
   id = await resolveTaskId(b, id);
-  const s = await taskSnapshot(b, id);
+  const s = await taskSnapshot(b, id, before);
   if (!s) {
     if (json) io.out(JSON.stringify({ ok: false, reason: 'no-such-task', taskId: id }));
     else io.out(`no such task: ${formatTaskId(id)}`);
@@ -366,12 +369,18 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('show')
     .argument('<id>', 'task number (123 or #123)')
     .description('show a task, its runs and token usage')
-    .option('--json', 'print one JSON document')
-    .action(async (id: string, o: { json?: boolean }) => {
+    .option('--json', 'print one JSON document (`threadCut`: how many entries of the thread there are in all, and older and newer than the shown ones)')
+    .option('--before <seq>', 'the thread entries before this one (a long thread shows its newest 1000; each entry has its `seq` in --json)')
+    .action(async (id: string, o: { json?: boolean; before?: string }) => {
+      if (o.before !== undefined && !/^[1-9][0-9]{0,14}$/.test(o.before)) {
+        io.err('--before needs the number of an entry (its `seq`)');
+        process.exitCode = 2;
+        return;
+      }
       await withBackend(
         io,
         async (b) => {
-          if (!(await showTask(b, id, io, o.json))) process.exitCode = 1;
+          if (!(await showTask(b, id, io, o.json, o.before === undefined ? undefined : Number(o.before)))) process.exitCode = 1;
         },
         { quiet: true, json: o.json ?? false },
       );

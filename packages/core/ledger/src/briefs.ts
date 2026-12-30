@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AskBrief, AskView, BriefNews, BriefStanding, OwnerQuestions, Rec, Tx } from '@kimbiseo/contracts';
-import { AskBriefInput, NO_NEWS, blocksTask, briefFlaws, briefGaps, briefReread, canonicalJson, goalTitle, holdsQuote, pagesIn, recordedWords, unsearched, wantsBrief } from '@kimbiseo/contracts';
+import { AskBriefInput, NO_NEWS, blocksTask, briefFlaws, briefGaps, briefReread, canonicalJson, goalTitle, holdsQuote, pagesIn, recordedWords, rowReadable, unsearched, wantsBrief } from '@kimbiseo/contracts';
 import { isOwnerActor } from './model.js';
+import { threadPage } from './thread.js';
 
 // The brief of an open question (docs/architecture/question-brief.md): which threads must be read before the owner is asked, what a judgment run is given to read, and the one
 // place that stores what it found. Who sees a question is derived from `briefGaps` on every read; nothing here moves a task.
@@ -29,6 +30,7 @@ export interface BriefReading {
   words: { limitWords: string[]; allMetWords: string[] };
   /** The last entries of the question's own task by anyone. */
   lastThread: Array<{ by: string; at: string; text: string }>;
+  olderThread: number;
 }
 
 const mentioned = (v: unknown): string[] => [...new Set([...JSON.stringify(v ?? '').matchAll(/#(\d{1,9})\b/g)].map((m) => m[1]!))];
@@ -170,7 +172,7 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
     }
     const m = ask.ownerKind === 'milestone' && ask.ownerId ? await tx.get('milestones', ask.ownerId) : null;
     const goal = (m?.goal ?? {}) as Rec;
-    const own = ask.taskId === null ? [] : ((await tx.find('thread', { where: { taskId: ask.taskId }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 10 })) as Rec[]).reverse();
+    const own = ask.taskId === null ? { rows: [] as Rec[], older: 0 } : await threadPage(tx, { taskId: ask.taskId, limit: 10 }, (r) => rowReadable(r, d.rowV));
     const reports = ask.taskId === null ? [] : await tx.find('artifacts', { where: { taskId: ask.taskId, kind: 'report' }, orderBy: [{ field: 'registeredAt', dir: 'desc' }], limit: 10 });
     return {
       ask,
@@ -183,10 +185,11 @@ export function createBriefs(d: { rowV: number; askView: (r: Rec) => Rec; settin
       cut: found.length - comments.length,
       pages: [
         ...reports.map((r) => ({ name: String((r.meta as Rec | null)?.title ?? r.path).replace(/\s+/g, ' ').slice(0, 80), url: `#/doc/${encodeURIComponent(String(r.taskId))}/${encodeURIComponent(String(r.id))}` })),
-        ...pagesIn(own.map((e) => String(e.text)).join('\n')),
+        ...pagesIn(own.rows.map((e) => String(e.text)).join('\n')),
       ],
       words: { limitWords: d.settings.limitWords, allMetWords: d.settings.allMetWords },
-      lastThread: own.map((e) => ({ by: String(e.by), at: String(e.at), text: String(e.text).slice(0, ENTRY_CHARS) })),
+      lastThread: own.rows.map((e) => ({ by: String(e.by), at: String(e.at), text: String(e.text).slice(0, ENTRY_CHARS) })),
+      olderThread: own.older,
     };
   }
 
