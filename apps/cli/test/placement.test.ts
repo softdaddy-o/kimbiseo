@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from '../src/placement.js';
+import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setMachineQuiet, setProviderMax, unmapWorkspace } from '../src/placement.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'kb-placement-'));
 const read = (d: string) => JSON.parse(readFileSync(join(d, 'machines.json'), 'utf8'));
@@ -17,6 +17,19 @@ describe('editMachinesFile', () => {
     expect(read(d)).toEqual({ schemaVersion: 3, machines: {} });
     expect(r.backup).toMatch(/machines\.json\.bak-20300102T030405\d*Z$/);
     expect(JSON.parse(readFileSync(r.backup as string, 'utf8')).providerLimits).toEqual({ claude: { maxRuns: 3 } });
+  });
+
+  it('sets and clears the quiet hours of a machine, and refuses a wrong span without writing', () => {
+    const d = dir();
+    writeFileSync(join(d, 'machines.json'), JSON.stringify({ schemaVersion: 3, machines: { pc: { maxRuns: 3 } } }));
+    editMachinesFile(d, (doc) => setMachineQuiet(doc, 'pc', '23:00-04:30', '2030-01-31'));
+    expect(read(d).machines.pc).toEqual({ maxRuns: 3, quietHours: { from: '23:00', to: '04:30', until: '2030-01-31' }, workspaces: {} });
+    for (const bad of ['23:00', '23-04', '23:00-04:30-05:00', '25:00-04:30', '23:00-23:00']) expect(() => editMachinesFile(d, (doc) => setMachineQuiet(doc, 'pc', bad, '2030-01-31'))).toThrow(PlacementEditError);
+    for (const until of [undefined, '2030-02-31', 'tomorrow']) expect(() => editMachinesFile(d, (doc) => setMachineQuiet(doc, 'pc', '23:00-04:30', until))).toThrow(PlacementEditError);
+    expect(() => editMachinesFile(d, (doc) => setMachineQuiet(doc, 'nope', 'none'))).toThrow(/not in machines\.json/);
+    expect(read(d).machines.pc.quietHours).toEqual({ from: '23:00', to: '04:30', until: '2030-01-31' });
+    editMachinesFile(d, (doc) => setMachineQuiet(doc, 'pc', 'none'));
+    expect(read(d).machines.pc).toEqual({ maxRuns: 3, workspaces: {} });
   });
 
   it('upgrades a version 2 file in the same write and keeps what it held', () => {

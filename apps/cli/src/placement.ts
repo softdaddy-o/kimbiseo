@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MachinesFileSchema, upgradeMachinesDoc, isProjectKey, FORMAT_VERSIONS } from '@kimbiseo/contracts';
+import { MachinesFileSchema, QuietHoursSchema, upgradeMachinesDoc, isProjectKey, FORMAT_VERSIONS } from '@kimbiseo/contracts';
 import type { MachinesFile } from '@kimbiseo/contracts';
 import { findPlainSecrets } from '@kimbiseo/host';
 
@@ -9,7 +9,7 @@ import { findPlainSecrets } from '@kimbiseo/host';
 
 export interface PlacementView {
   providers: Array<{ id: string; maxRuns: number | null; live: number }>;
-  machines: Array<{ id: string; local: boolean; via: string | null; maxRuns: number | null; effectiveMax: number | null; live: number; workspaces: Array<{ key: string; plugin: string }> }>;
+  machines: Array<{ id: string; local: boolean; via: string | null; maxRuns: number | null; effectiveMax: number | null; live: number; quietHours?: { from: string; to: string; until: string } | null; workspaces: Array<{ key: string; plugin: string }> }>;
 }
 
 const cap = (live: number, max: number | null): string => `${live}/${max === null ? 'no limit' : max}`;
@@ -22,7 +22,7 @@ export function placementLines(p: PlacementView): string[] {
   out.push('Machines (live runs / limit)');
   for (const m of p.machines) {
     const own = m.maxRuns === null ? (m.effectiveMax === null ? '' : ' (default)') : ' (set)';
-    out.push(`  ${m.id}${m.local ? ' (this machine)' : ''}${m.via ? ` via ${m.via}` : ''}: ${cap(m.live, m.effectiveMax)}${own}`);
+    out.push(`  ${m.id}${m.local ? ' (this machine)' : ''}${m.via ? ` via ${m.via}` : ''}: ${cap(m.live, m.effectiveMax)}${own}${m.quietHours ? `, no runs from ${m.quietHours.from} to ${m.quietHours.to}, last on the night of ${m.quietHours.until}` : ''}`);
     if (m.workspaces.length === 0) out.push('    no workspace mapped');
     for (const w of m.workspaces) out.push(`    ${w.key === '*' ? '* (no project)' : w.key} -> ${w.plugin}`);
   }
@@ -92,6 +92,22 @@ export function setMachineMax(doc: Record<string, unknown>, machine: string, val
   if (!m) throw new PlacementEditError(`machine ${machine} is not in machines.json (kim placement shows the machines; map a workspace on it first to add it)`);
   if (value === null) delete m.maxRuns;
   else m.maxRuns = value;
+}
+
+/** `machine-quiet <machine> <from-to|none> [until]`: the time of day in which no run is alive there, and the date on which it holds for the last time. Checked here: the file schema reads a wrong value as none. */
+export function setMachineQuiet(doc: Record<string, unknown>, machine: string, span: string, until?: string): void {
+  const m = machinesOf(doc)[machine];
+  if (!m) throw new PlacementEditError(`machine ${machine} is not in machines.json (kim placement shows the machines; map a workspace on it first to add it)`);
+  if (span === 'none') {
+    delete m.quietHours;
+    return;
+  }
+  const [from, to, more] = span.split('-');
+  if (!from || !to || more !== undefined) throw new PlacementEditError(`"${span}" is not a time span such as 23:00-04:30, or none`);
+  if (!until) throw new PlacementEditError('the quiet hours need a last day, for example 2030-01-31: the date on which they begin for the last time');
+  const parsed = QuietHoursSchema.safeParse({ from, to, until });
+  if (!parsed.success) throw new PlacementEditError(`the quiet hours are refused, nothing was written: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'span'}: ${i.message}`).join('; ')}`);
+  m.quietHours = parsed.data;
 }
 
 /** `map <machine> <key> --plugin <id> --option k=v`: adds the machine when it is new (it is then the local machine, reached directly). */

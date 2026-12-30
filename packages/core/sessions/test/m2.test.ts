@@ -51,12 +51,21 @@ async function setup(extra: Record<string, Provider> = {}) {
     ids: sequentialIds('run'),
     receiptTimeoutMs: WAIT_LIMIT_MS,
     workspaces: registry.workspaces,
+    quiet: (machine, timeoutSec) => {
+      quietAsked.push([machine, timeoutSec]);
+      return quietAt !== null && quietAsked.length >= quietAt;
+    },
   });
+  quietAsked.length = 0;
+  quietAt = null;
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   sessions = client(sessionsContract, t);
 }
 
+/** The quiet hours of these tests: they hold from the n-th question on (null: never). */
+let quietAt: number | null = null;
+const quietAsked: Array<[string | null, number]> = [];
 const reserved: ReservedRun[] = [];
 let n = 0;
 async function reserve(prompt: string, o: { provider?: string; model?: string; spec?: Record<string, unknown>; workspace?: { plugin: string; options?: Record<string, unknown>; project?: string | null } } = {}) {
@@ -102,6 +111,37 @@ afterEach(async () => {
     await storage.close();
   }
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
+});
+
+describe('quiet hours of the machine (placement.md 2b)', () => {
+  it('a run is undone without a process when they hold at its start', async () => {
+    const run = await reserve('hi', { workspace: { plugin: 'ws-none' } });
+    quietAt = 1;
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started).toMatchObject({ ok: false, reason: 'machine-quiet', run: { status: 'cancelled', endCause: 'start-refused', pid: null } });
+    expect(quietAsked).toEqual([[null, 600]]);
+    expect(await named('sessions.workspace.prepared')).toHaveLength(0);
+    expect(existsSync(join(run.runDir, 'spec.json'))).toBe(false);
+  });
+
+  it('a run is undone without a process when they came near while its workspace was prepared', async () => {
+    const run = await reserve('hi', { workspace: { plugin: 'ws-none' } });
+    quietAt = 2;
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started).toMatchObject({ ok: false, reason: 'machine-quiet', run: { status: 'cancelled', endCause: 'start-refused', pid: null } });
+    expect(await named('sessions.workspace.prepared')).toHaveLength(1);
+    expect(existsSync(join(run.runDir, 'spec.json'))).toBe(false);
+  });
+
+  it('there is no second pass when they would be reached by it', async () => {
+    const schema = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } };
+    const run = await reserve('[badjson] give me json', { provider: 'cx', model: 'default', spec: { schema } });
+    expect((await sessions.start({ commandId: 's', runId: run.id })).ok).toBe(true);
+    quietAt = 1;
+    const ended = await until(run.id, finished);
+    expect(ended).toMatchObject({ status: 'ended', outcome: 'invalid' });
+    expect(await named('sessions.run.revalidated')).toHaveLength(0);
+  });
 });
 
 describe('policy: a run that used something its profile forbids', () => {

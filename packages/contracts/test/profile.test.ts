@@ -10,6 +10,7 @@ import {
   modelAllowed,
   providerFits,
   requiredContextItems,
+  reachesQuietHours,
   requiredGuards,
   resolveWorkspace,
   upgradeMachinesDoc,
@@ -74,6 +75,45 @@ describe('structured result check', () => {
     expect(extractJson('text\n```json\n{"a": {"b": "}"}}\n```')).toEqual({ a: { b: '}' } });
     expect(extractJson('no object here')).toBeUndefined();
     expect(extractJson('{broken')).toBeUndefined();
+  });
+});
+
+describe('quiet hours of a machine', () => {
+  const at = (day: number, h: number, m = 0) => new Date(2030, 0, day, h, m);
+  const night = { from: '23:00', to: '04:30', until: '2030-01-03' };
+
+  it('holds inside the span, on both sides of midnight, and ends at its end', () => {
+    for (const t of [at(1, 23), at(1, 23, 59), at(2, 0), at(2, 4, 29)]) expect(reachesQuietHours(night, t, 60)).toBe(true);
+    for (const t of [at(2, 4, 30), at(2, 12)]) expect(reachesQuietHours(night, t, 5400)).toBe(false);
+  });
+
+  it('holds before the span when the time limit of the run reaches into it', () => {
+    expect(reachesQuietHours(night, at(1, 21, 20), 5400)).toBe(false);
+    expect(reachesQuietHours(night, at(1, 21, 40), 5400)).toBe(true);
+    expect(reachesQuietHours(night, at(1, 21, 40), 900)).toBe(false);
+    expect(reachesQuietHours(night, at(1, 5), 3 * 86400)).toBe(true);
+  });
+
+  it('works for a span inside one day, and an absent span never holds', () => {
+    const noon = { from: '12:00', to: '13:00', until: '2030-01-03' };
+    expect(reachesQuietHours(noon, at(1, 12, 30), 60)).toBe(true);
+    expect(reachesQuietHours(noon, at(1, 13), 60)).toBe(false);
+    expect(reachesQuietHours(undefined, at(1, 23, 30), 5400)).toBe(false);
+  });
+
+  it('ends by itself: the span that begins on the last date holds to its end, the next one does not', () => {
+    for (const t of [at(3, 22, 59), at(3, 23), at(4, 0), at(4, 4, 29)]) expect(reachesQuietHours(night, t, 60)).toBe(true);
+    for (const t of [at(4, 4, 30), at(4, 23), at(5, 1)]) expect(reachesQuietHours(night, t, 5400)).toBe(false);
+    expect(reachesQuietHours(night, at(4, 5), 3 * 86400)).toBe(false);
+  });
+
+  it('a value that cannot be read is none: the file is still read, and the rest of the machine stays', () => {
+    const file = (quietHours: unknown) => MachinesFileSchema.parse({ schemaVersion: 3, machines: { m: { maxRuns: 3, quietHours } } }).machines.m;
+    expect(file(night)?.quietHours).toEqual(night);
+    for (const bad of [{ from: '24:00', to: '04:30' }, { from: '9:00', to: '10:00' }, { from: '23:00', to: '23:00' }, { from: '23:00' }, { from: '23:00', to: '04:30' }, { ...night, until: '2030-02-31' }, { ...night, zone: 'x' }, 'x', null]) {
+      expect(file(bad)?.quietHours).toBeUndefined();
+      expect(file(bad)?.maxRuns).toBe(3);
+    }
   });
 });
 

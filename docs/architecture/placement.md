@@ -23,6 +23,7 @@
 |---|---|---|
 | `providerLimits` (new, optional) | object: provider id -> `{ maxRuns: integer >= 1 }` | The most live runs (judgment runs excluded) of that provider, on all machines together. Absent provider: no cap, except that while no machine has a cap or a link, a provider without a cap keeps the old limit of one live run. Runs of a local session or a person (`external`) are not counted: they are not the dispatcher's own. |
 | `machines.<id>.maxRuns` | integer >= 1, optional | As before: live runs placed on that machine. |
+| `machines.<id>.quietHours` | `{ from, to, until }`, `HH:MM`, `HH:MM`, `YYYY-MM-DD`, optional | The time of day in which no run is alive on that machine (section 2b). Local time of the server; `to` earlier than `from` ends the next day. `until`, required, is the date on which the quiet hours begin for the last time. A value that cannot be read counts as none. |
 | `machines.<id>.workspaces` | key -> `{ plugin, options, profile? }` | Key is a project id, a prefix pattern `<prefix>*`, or `*` (no project). |
 
 Key rules (checked by the schema): a key has at most one `*`, and only as its last character; `*` alone means "no project"; an empty prefix pattern is not allowed.
@@ -44,6 +45,25 @@ For one candidate task, before a reservation is tried for provider `P`:
 
 `providerLimits` also lets several runs be live (a start is tried while others live), as `maxRuns` already does. The local machine's default of one live run applies only when some machine sets `link` or `maxRuns`; a file with only provider limits holds back nothing by machine.
 
+## 2b. Quiet hours
+
+Purpose: a machine is free for a measurement at a fixed time each day without anybody pausing KimBiseo, and without a run being killed.
+
+They end by themselves: `until` is required, and after that night they hold back nothing. A value that cannot be read holds back nothing either; the host then warns when it starts, and does not refuse to start. `kim placement machine-quiet` refuses to write such a value.
+
+A start is allowed only when the run, using its whole time limit (`timeoutSec` of its profile) and two minutes for start and end, is over before the quiet hours begin. One function decides (`reachesQuietHours` in the contracts); nothing is stored. The sessions module, the only one that launches a run, asks it right before the launch, so it holds for every caller and however long the workspace took to prepare. The dispatcher asks it earlier as well, only to choose another machine and to spare the preparation.
+
+| Start | Time limit used | When the quiet hours would be reached |
+|---|---|---|
+| a work run | the profile's | the task stays `ready`, reason `machine-quiet`; a profile with `placement: any` may go to a linked machine that is not quiet |
+| any run at its launch (also a reserved run found after a restart) | the run's | the run is cancelled with the cause `start-refused` (it has no process yet and is no failed start), its workspace, lease and token reservation go back, the task stays `ready` |
+| the second pass after an answer that misses its schema | the run's | no second pass; the first answer is judged as it is |
+| a judgment run (always on the server's machine) | the profile's | the entry stays as it is and uses no attempt; `dispatcher.judgment.deferred` with reason `machine-quiet`. When only the launch is refused, what was counted before it is taken back in the judgment log (`unlaunched`, and `untried` when no run of the try was launched) |
+
+- An external run (a session or a person claimed the task) starts no process here and is not touched.
+- What the owner writes in the quiet hours is stored at once and judged after them.
+- A program older than this key refuses a file that has it (strict schema). To go back to such a version, clear it first: `kim placement machine-quiet <machine> none`.
+
 ## 3. Read and write, one concept in the CLI and the web
 
 | Surface | What | Source |
@@ -53,6 +73,7 @@ For one candidate task, before a reservation is tried for provider `P`:
 | web, Dispatcher page | the same two tables, "Same in the CLI: kim status, kim placement" | `dispatcher.placement` |
 | `kim placement provider-max <provider> <n\|none>` | set or clear a provider cap | writes `machines.json` |
 | `kim placement machine-max <machine> <n\|none>` | set or clear a machine cap | writes `machines.json` |
+| `kim placement machine-quiet <machine> <from-to\|none> [until]` | set (with the last date) or clear the quiet hours | writes `machines.json` |
 | `kim placement map <machine> <project-or-pattern> --plugin <id> [--profile <name>] [--option k=v ...]` | add or replace a workspace mapping | writes `machines.json` |
 | `kim placement unmap <machine> <project-or-pattern>` | remove a mapping | writes `machines.json` |
 

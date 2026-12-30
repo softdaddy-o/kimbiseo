@@ -134,6 +134,8 @@ export interface SessionsOptions {
   wrapperPath?: string;
   /** The provider program on a linked machine (`providers.<plugin id>.executable` of its `machines.json` entry), or undefined for the provider's own name. */
   machineExecutable?: (machine: string, provider: string) => string | undefined;
+  /** True when a run of up to `timeoutSec` seconds, launched now on the machine (null: this one), would be alive in its quiet hours (placement.md 2b). Absent: there are none. */
+  quiet?: (machine: string | null, timeoutSec: number) => boolean;
   /** The single-file wrapper staged to linked machines. Defaults to the one built next to this module. */
   wrapperBundlePath?: string;
   /** Opens workspace plugins for runs that name one. Without it a run that names a workspace cannot start. */
@@ -433,6 +435,16 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** A run is over, however it ended: its credential is revoked first, then the workspace is closed. */
+  /**
+   * Quiet hours (placement.md 2b): undoes a run that has no process yet, instead of launching it. This module is the only one that launches a run, so the
+   * rule holds here for every caller and however long the preparation took; what a caller asks before is only to avoid the work.
+   */
+  async function undoQuiet(row: RunRow): Promise<{ ok: false; reason: string; run: RunView }> {
+    const cur = await advance(row.id, ['reserved'], { status: 'cancelled', endCause: 'start-refused', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'decision', name: 'sessions.run.cancelled', reason: 'machine-quiet', outcome: 'cancelled' }));
+    if (cur) await runEnded(row, 'fail');
+    return { ok: false, reason: 'machine-quiet', run: toView((cur ?? (await getRow(row.id)) ?? row) as Rec) };
+  }
+
   async function runEnded(row: Rec, outcome: FinalizeOutcome): Promise<void> {
     // An external run has no credential, workspace or process to close.
     if (row.kind === 'external') return;
@@ -678,7 +690,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       if (schemaProblems.length === 0) schemaProblems = null;
       // A guard violation in the first pass ends the run as policy: a second pass must not hide it.
       // A run on a linked machine gets no second pass (the schema check ends it as `invalid`): the pass reuses a local run folder and launch marker.
-      else if (!row.machine && !existsSync(revalidatedFile) && !policyViolation(spec, parsed)) return rerequest(row, provider, spec, parsed, schemaProblems);
+      // A second pass is a second launch with its own time limit: none in the quiet hours, the answer of the first pass is then judged as it is.
+      else if (!row.machine && !opts.quiet?.(null, spec.timeoutSec) && !existsSync(revalidatedFile) && !policyViolation(spec, parsed)) return rerequest(row, provider, spec, parsed, schemaProblems);
     }
     const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number }; modelsUsed?: string[] }>(revalidatedFile);
     // The models of both passes count, so the stored list and the guard check cover the whole run.
@@ -1801,6 +1814,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         return { ok: false, reason: 'provider-not-loaded', run: toView((lost ?? row) as Rec) };
       }
       let spec = row.spec as Parameters<Provider['command']>[0];
+      const quiet = (): boolean => opts.quiet?.((row.machine as string | null | undefined) ?? null, spec.timeoutSec) ?? false;
+      if (quiet()) return undoQuiet(row);
       const runDir = row.runDir as string;
       mkdirSync(runDir, { recursive: true });
       // A run on a linked machine always has a workspace there: without a mapping it uses the shared folder under that machine's work folder, never a server path.
@@ -1861,6 +1876,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const lost = await markLost(row, 'command-refused');
         return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
       }
+      if (quiet()) return undoQuiet(row);
       if (row.machine) {
         // The program of this provider on that machine, when `machines.json` says where it is (`providers.<id>.executable`); else the provider's own name, looked up there.
         const executable = opts.machineExecutable?.(String(row.machine), provider.id);

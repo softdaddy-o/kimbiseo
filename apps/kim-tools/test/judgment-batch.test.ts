@@ -27,7 +27,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { questionBriefs?: 'on'; beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
+async function world(o: { placement?: unknown; questionBriefs?: 'on'; beforeApply?: () => Promise<void>; engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean; profiles?: Record<string, ProfileBody> } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: true }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), ...(o.questionBriefs ? { questionBriefs: o.questionBriefs } : {}) });
@@ -47,6 +47,7 @@ async function world(o: { questionBriefs?: 'on'; beforeApply?: () => Promise<voi
       providers: () => (o.providers ?? []) as never,
       profiles: { judgment: PROFILE, 'worker-small': { ...PROFILE }, ...(o.profiles ?? {}) },
       workDir: 'work',
+      ...(o.placement ? { placement: o.placement as never } : {}),
       clock,
       logger: nullLogger,
       acceptNew: () => o.acceptNew ?? false,
@@ -62,6 +63,73 @@ async function world(o: { questionBriefs?: 'on'; beforeApply?: () => Promise<voi
   const cursor = async (id: string) => (await storage.namespace('dispatcher').transaction((tx) => tx.get('judgment_cursor', id)))!;
   return { clock, c, d, make, round, events, advance, cursor };
 }
+
+describe('judgment batch: quiet hours of this machine', () => {
+  it('asks nobody inside them, keeps the entry, and asks after them', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const hm = (t: Date) => `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    const start = Date.parse('2030-01-01T00:00:00.000Z');
+    const quietHours = { from: hm(new Date(start - 3_600_000)), to: hm(new Date(start + 3_600_000)), until: '2030-01-31' };
+    const w = await world({ engine, placement: { machineId: 'm1', machines: { schemaVersion: 3, machines: { m1: { workspaces: {}, quietHours } } } } });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'do X' });
+    await w.round();
+    await w.round();
+    expect(calls).toHaveLength(0);
+    expect(await w.c.inbox({ status: 'new' })).toHaveLength(1);
+    expect((await w.events()).filter((e) => e.name === 'dispatcher.judgment.deferred' && e.reason === 'machine-quiet')).toHaveLength(1);
+    w.advance(3_600_000);
+    await w.round();
+    expect(calls).toHaveLength(1);
+  });
+
+  describe('when only the launch is refused', () => {
+    const view = (status: string, text: string) => ({ id: 'r', taskId: null, kind: 'judgment', status, outcome: status === 'ended' ? 'result' : null, provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: status === 'ended' ? { summary: 'x', text } : null }) as unknown as RunView;
+    const caps = { structuredOutput: 'validated', enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true }, context: [] };
+    const tokens = { reserve: async () => ({ allow: true, account: 'acc', reservationId: 'res', reasonCode: 'ok', retryAt: null }), record: async () => ({ ok: true, recorded: true }), release: async () => ({ ok: true }) };
+    const drop = JSON.stringify({ summary: 'dropped', actions: [{ op: 'drop', inboxId: 'id-0001', reason: 'noise' }] });
+    /** `steps`: what each start does, in order; the last one repeats. */
+    const setup = async (steps: Array<'quiet' | string>) => {
+      let n = 0;
+      let text = '';
+      const sessions = {
+        reserveRun: async () => ({ run: view('reserved', ''), created: true }),
+        start: async () => {
+          const step = steps[Math.min(n++, steps.length - 1)]!;
+          if (step === 'quiet') return { ok: false, reason: 'machine-quiet', run: view('cancelled', '') };
+          text = step;
+          return { ok: true, reason: null, run: view('running', '') };
+        },
+        refresh: async () => ({ run: view('ended', text) }),
+      };
+      const w = await world({ engine: engineOf([{ run: 'judge this' }]).engine, sessions, tokens, providers: [{ id: 'fake', capabilities: caps }], maxAttempts: 1, maxRunFailures: 1 });
+      await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'noise' });
+      return { w, started: () => n };
+    };
+
+    it('no try is used and no backoff begins, also not after a restart', async () => {
+      const { w, started } = await setup([...Array(8).fill('quiet'), drop]);
+      for (let i = 0; i < 6; i++) await w.round();
+      expect(started()).toBe(6);
+      const again = await w.make();
+      await w.round(again);
+      await w.round(again);
+      expect(started()).toBe(8);
+      expect(await w.c.inbox({ status: 'new' })).toHaveLength(1);
+      await w.round(again);
+      expect(await w.c.inbox({ status: 'dropped' })).toHaveLength(1);
+    });
+
+    it('a try in which a run was launched before stays counted: its backoff holds', async () => {
+      const { w, started } = await setup(['not JSON', 'quiet', drop]);
+      await w.round();
+      await w.round();
+      expect(started()).toBe(2);
+      w.advance(31 * 60 * 1000);
+      await w.round();
+      expect(await w.c.inbox({ status: 'dropped' })).toHaveLength(1);
+    });
+  });
+});
 
 describe('judgment batch: wake on a new inbox entry', () => {
   it('"do X" typed as an entry creates one complete task, the entry is created with the reply, and a second round asks nobody again', async () => {

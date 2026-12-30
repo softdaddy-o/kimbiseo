@@ -24,7 +24,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.23.0',
+  version: '1.24.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -242,6 +242,8 @@ export const dispatcherContract = defineContract({
             /** The cap the dispatcher applies now: its `maxRuns`, else the default (1 on a linked machine; on the local machine 1 unless several places are enabled), or null for no cap. */
             effectiveMax: z.number().int().nullable(),
             live: z.number().int(),
+            /** The time of day in which no run is alive there (placement.md 2b), or null. */
+            quietHours: z.object({ from: z.string(), to: z.string(), until: z.string() }).nullable().default(null),
             workspaces: z.array(z.object({ key: z.string(), plugin: z.string() })),
           }),
         ),

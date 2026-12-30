@@ -37,7 +37,7 @@ import { createTokens, defaultPrices, overlayPrices } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
 import { createTracker } from '@kimbiseo/tracker';
-import { OwnerQuestions, createOutbox, traceOutboxSchema } from '@kimbiseo/contracts';
+import { OwnerQuestions, createOutbox, reachesQuietHours, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
@@ -288,6 +288,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ...(localLink ? { link: localLink } : {}),
       ...(links.size > 0 ? { links: { get: (m: string) => links.get(m) } } : {}),
       machineExecutable: (machine, provider) => loaded.machines.machines[machine]?.providers?.[provider]?.executable,
+      quiet: (machine, timeoutSec) => reachesQuietHours(loaded.machines.machines[machine ?? localMachineId]?.quietHours, clock.now(), timeoutSec),
       // Each run gets its own worker credential (caller-identity.md, ID1d). A host that only reads starts no run and keeps none.
       ...(credentialStore ? { workerCredentials: workerCredentialsOf(credentialStore) } : {}),
     });

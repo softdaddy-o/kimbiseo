@@ -77,6 +77,8 @@ interface Deps {
   providers: () => ProviderCatalogEntry[];
   pickProvider: (profile: ProfileBody) => { fit: ProviderCatalogEntry[] };
   trace: (t: Omit<TraceInput, 'component' | 'actor'>) => Promise<unknown>;
+  /** True when a run of up to this many seconds, started now, would be alive in the quiet hours of this machine (placement.md 2b). */
+  quiet?: (timeoutSec: number) => boolean;
   say: (line: string) => void;
 }
 
@@ -187,6 +189,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       } else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
       else if (r.outcome === 'probe') lastProbeMs = Math.max(lastProbeMs, t);
       else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
+      else if (r.outcome === 'unlaunched' && key) unlaunched(key);
+      else if (r.outcome === 'untried' && key) untried(key, r.site as string);
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
         heavy.delete(key);
@@ -198,6 +202,17 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       } else if ((r.id as string).startsWith(WAIT_PREFIX)) waitHandled.set((r.id as string).slice(WAIT_PREFIX.length), r.seq as number);
     }
     loaded = true;
+  }
+
+  /** The quiet hours of the machine refused the launch of a run (placement.md 2b): what was counted for it before the launch is taken back, here and, through its log row, after a restart. */
+  function unlaunched(key: string): void {
+    heavy.set(key, (heavy.get(key) ?? []).slice(0, -1));
+  }
+  /** The same for a whole try in which no run was launched. */
+  function untried(key: string, site: string): void {
+    starts.pop();
+    if (site === 'wait') waitStarts.pop();
+    runs.set(key, (runs.get(key) ?? []).slice(0, -1));
   }
 
   const putCursors = (rows: Array<{ id: string; seq: number; updatedAt: string }>): Promise<void> =>
@@ -529,7 +544,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
 
-  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; refused: string | null; tokens: AuditRound['tokens']; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; refused: string | null; tokens: AuditRound['tokens']; started: () => Promise<void>; quiet: () => Promise<void> }): RunJudgmentDeps['execute'] {
     return async (spec: RunSpec) => {
       const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
       let budget = first.budget;
@@ -560,6 +575,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       await first.started();
       const started = await sessions.start({ commandId: `start:${runKey}`, runId: reserved.run.id });
       let run = started.run;
+      if (!started.ok && started.reason === 'machine-quiet') await first.quiet();
       if (!started.ok && run.status !== 'ended') {
         if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
         if (cancellableAfterFailedStart(run.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
@@ -605,6 +621,9 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (budget?.reservationId) await d.tokens.release({ commandId: `release:claim:${c.key}:${iso(clock.now())}`, reservationId: budget.reservationId }).catch(() => {});
       return;
     }
+    /** The runs of this try that were launched, and whether the quiet hours refused one. */
+    let launched = 0;
+    let quiet = false;
     const first = {
       budget,
       ranOk: false,
@@ -613,6 +632,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       started: async () => {
         await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'heavy', detail: c.key }));
         heavy.set(c.key, [...(heavy.get(c.key) ?? []), clock.now().getTime()]);
+        launched++;
+      },
+      quiet: async () => {
+        await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'unlaunched', detail: c.key }));
+        unlaunched(c.key);
+        launched--;
+        quiet = true;
       },
     };
     const nowIso = iso(clock.now());
@@ -666,6 +692,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (first.refused !== null) {
         refused = { at: iso(clock.now()), detail: first.refused };
         await storage.transaction((tx) => tx.append('judgment_log', { at: refused!.at, site: c.site, outcome: 'refused', detail: refused!.detail }));
+      }
+      if (!out.ok && quiet && launched === 0) {
+        // Nobody was asked: the entry stays as it is, as when the round itself finds the quiet hours.
+        await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'untried', detail: c.key }));
+        untried(c.key, c.site);
+        return;
       }
       if (!out.ok && asked) {
         asked.failed(`${out.reason}: ${out.detail}`);
@@ -750,7 +782,9 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       // J5 before J4: a question that is open now waits for it.
       if (!c) c = (await briefCandidate(nowMs)) ?? (await specCandidate(nowMs)) ?? (await auditCandidate(nowMs));
       if (!c) return;
-      const why = await gate(nowMs, c.site);
+      const profile = (c.site === 'audit' ? d.auditProfile : undefined) ?? d.profile;
+      // The entry stays as it is and no attempt is used. The launch of each run is checked again by the sessions module.
+      const why = d.quiet?.(profile.timeoutSec) ? 'machine-quiet' : await gate(nowMs, c.site);
       if (why) {
         // Said once per reason and wake, so a waiting entry does not write an event every round.
         const mark = `${why}:${c.key}`;
@@ -770,7 +804,6 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         }
         return;
       }
-      const profile = (c.site === 'audit' ? d.auditProfile : undefined) ?? d.profile;
       let budget: Budget | null = null;
       if (engine.capabilities.llm) {
         const r = await reserveBudget(profile, `judgment:${c.key}:${nowMs}`);

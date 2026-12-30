@@ -316,7 +316,11 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   }
 
   const machinesFile = join(configDir, 'machines.json');
-  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems, upgradeMachinesDoc) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.machines, machines: {} };
+  const machinesRaw = existsSync(machinesFile) ? readJson(machinesFile, problems) : undefined;
+  const machines = (machinesRaw !== undefined ? parseWith(machinesFile, machinesRaw, MachinesFileSchema, problems, upgradeMachinesDoc) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.machines, machines: {} };
+  for (const [id, m] of Object.entries((machinesRaw as { machines?: Record<string, { quietHours?: unknown } | null> } | undefined)?.machines ?? {})) {
+    if (m?.quietHours !== undefined && machines.machines[id] && !machines.machines[id].quietHours) warnings.push({ file: machinesFile, field: `machines.${id}.quietHours`, reason: 'cannot be read, so the machine has no quiet hours (it needs `from` and `to` as HH:MM and `until` as YYYY-MM-DD)' });
+  }
 
   const accounts: AccountConfig[] = [];
   const accountFiles = new Map<string, string>();

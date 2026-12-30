@@ -615,6 +615,46 @@ describe('dispatcher placement (machines.json)', () => {
     expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ status: 'next' });
   });
 
+  describe('quiet hours (placement.md 2b)', () => {
+    const setup = async (h: number, runs: RunView[] = []) => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs });
+      const now = { at: new Date(2030, 0, 1, h, 0) };
+      const file = machines({ m1: { p1: { plugin: 'workspace-none' } } });
+      const quiet = { ...file, machines: { m1: { ...file.machines.m1, quietHours: { from: '23:00', to: '04:30', until: '2030-01-31' } } } };
+      const d = await build(w, 3, { placement: { machineId: 'm1', machines: quiet }, clock: { ...systemClock, now: () => now.at } });
+      return { w, d, now };
+    };
+
+    it('starts no run inside them, says why, and starts it after them without anybody doing something', async () => {
+      const { w, d, now } = await setup(23);
+      const r = await d.tick();
+      expect(w.reserveRunKeys).toEqual([]);
+      expect(r.stalled).toMatch(/machine m1 is quiet from 23:00 to 04:30/);
+      expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ status: 'skipped', reason: 'machine-quiet' });
+      expect((await d.handlers.placement({}, undefined as never)).machines[0]).toMatchObject({ id: 'm1', quietHours: { from: '23:00', to: '04:30', until: '2030-01-31' } });
+      now.at = new Date(2030, 0, 2, 4, 31);
+      await d.tick();
+      expect(w.reserveRunKeys).toHaveLength(1);
+    });
+
+    it('starts a run by day', async () => {
+      const { w, d } = await setup(12);
+      await d.tick();
+      expect(w.reserveRunKeys).toHaveLength(1);
+    });
+
+    it('a start that the sessions module undid because of them is no failed start: the budget goes back and the task stays ready', async () => {
+      for (const existing of [[], [run({ status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null, reservationId: 'res' } as Partial<RunView>)]]) {
+        const { w, d } = await setup(12, existing);
+        w.startResult = { ok: false, reason: 'machine-quiet', run: run({ id: 'gone', status: 'cancelled', pid: null, childPid: null, bornAt: null, childBornAt: null, reservationId: 'res' } as Partial<RunView>) };
+        for (let i = 0; i < 4; i++) await d.tick();
+        expect(w.calls.some((c) => c.startsWith('release'))).toBe(true);
+        expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+        expect(w.tasks.get('t1')?.state).toBe('ready');
+      }
+    });
+  });
+
   it('does not start a task whose project has no workspace on this machine, and says so once per change', async () => {
     const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
     const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
@@ -1356,7 +1396,7 @@ describe('dispatcher without links or maxRuns', () => {
 });
 
 describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', () => {
-  type Entry = { link?: { plugin: string }; maxRuns?: number; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
+  type Entry = { link?: { plugin: string }; maxRuns?: number; quietHours?: { from: string; to: string; until: string }; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
   const file = (m: Record<string, Entry>) => ({
     schemaVersion: 3 as const,
     machines: Object.fromEntries(
@@ -1364,7 +1404,7 @@ describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', 
         k,
         {
           ...(v.link ? { link: { plugin: v.link.plugin, options: {} } } : {}),
-          ...(v.maxRuns !== undefined ? { maxRuns: v.maxRuns } : {}),
+          ...(v.maxRuns !== undefined ? { maxRuns: v.maxRuns } : {}), ...(v.quietHours ? { quietHours: v.quietHours } : {}),
           workspaces: Object.fromEntries(Object.entries(v.workspaces ?? {}).map(([pr, e]) => [pr, { plugin: e.plugin, options: e.options ?? {} }])),
         },
       ]),
@@ -1401,6 +1441,18 @@ describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', 
     );
     await d.tick();
     expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2', workspace: { plugin: 'workspace-git-worktree', options: { repo: '/r2' }, project: 'p1' } });
+  });
+
+  it('quiet hours of this machine send a run that may leave to a linked machine, but not to one that is quiet as well', async () => {
+    const quietHours = { from: '23:00', to: '04:30', until: '2030-01-31' };
+    const clock = { ...systemClock, now: () => new Date(2030, 0, 1, 23, 0) };
+    const p1 = { p1: { plugin: 'workspace-none' } };
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    await (await build(w, 3, { ...setup({ m1: { quietHours, workspaces: p1 }, b2: { link: LINK, workspaces: p1 } }), clock })).tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2' });
+    const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    await (await build(w2, 3, { ...setup({ m1: { quietHours, workspaces: p1 }, b2: { link: LINK, quietHours, workspaces: p1 } }), clock })).tick();
+    expect(w2.reserveRunKeys).toEqual([]);
   });
 
   it('a profile that keeps its runs local never leaves this machine', async () => {
@@ -1529,7 +1581,7 @@ describe('dispatcher: provider limits and workspace patterns (placement.md)', ()
     const d = await build(w, 3, { providers: () => two, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }, { 'P-acme-*': { plugin: 'workspace-p4' } }) } });
     const p = await d.handlers.placement({});
     expect(p.providers).toEqual([{ id: 'fake', maxRuns: 3, live: 1 }, { id: 'other', maxRuns: null, live: 0 }]);
-    expect(p.machines).toEqual([{ id: 'm1', local: true, via: null, maxRuns: null, effectiveMax: null, live: 1, workspaces: [{ key: '*', plugin: 'workspace-none' }, { key: 'P-acme-*', plugin: 'workspace-p4' }] }]);
+    expect(p.machines).toEqual([{ id: 'm1', local: true, via: null, maxRuns: null, effectiveMax: null, live: 1, quietHours: null, workspaces: [{ key: '*', plugin: 'workspace-none' }, { key: 'P-acme-*', plugin: 'workspace-p4' }] }]);
   });
 
   it('a project that matches a prefix pattern gets that workspace, and the exact key wins over the pattern', async () => {

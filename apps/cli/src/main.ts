@@ -43,7 +43,7 @@ import { attachFiles } from './report-docs.js';
 import { attachMedia, deleteMedia, listMedia, mediaRefusalText, mediaUsage, pinMedia, unreadableMedia } from './media-docs.js';
 import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GroupBy, ListOptions, ListSort } from './roadmap.js';
-import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
+import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setMachineQuiet, setProviderMax, unmapWorkspace } from './placement.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -2190,6 +2190,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   });
   placementEdit(placementCmd.command('machine-max').argument('<machine>', 'a machine of machines.json').argument('<n>', 'the most live runs placed there, or none').description('set or clear the session limit of one machine'), (doc, [machine, n]) =>
     setMachineMax(doc, machine as string, limitOf(n as string)),
+  );
+  placementEdit(placementCmd.command('machine-quiet').argument('<machine>', 'a machine of machines.json').argument('<span>', 'from-to in the local time of the server, for example 23:00-04:30, or none').argument('[until]', 'the date on which they begin for the last time, YYYY-MM-DD (required with a span)').description('set or clear the time of day in which no run is alive on a machine: none starts in it, and none starts whose time limit reaches into it'), (doc, [machine, span, until]) =>
+    setMachineQuiet(doc, machine as string, span as string, until as string | undefined),
   );
   placementEdit(
     placementCmd

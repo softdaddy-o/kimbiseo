@@ -5,7 +5,7 @@ import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient,
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { LeaseView, Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, DEFAULT_OWNERS, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, DEFAULT_OWNERS, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, reachesQuietHours, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -256,7 +256,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   };
   const waitEngine = opts.waits === false ? null : createWaitEngine({ ledger, facts: liveFacts(ledger, opts.resources), clock, ...(opts.waits ? { opts: opts.waits } : {}), trace });
   if (opts.judgment) {
-    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, ...(audit ? { audit, auditProfile: opts.profiles.audit } : {}), providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
+    batch = createJudgmentBatch({ quiet: (timeoutSec) => quietOn(null, timeoutSec), ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, ...(audit ? { audit, auditProfile: opts.profiles.audit } : {}), providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
   }
 
   async function flushRoundWindow(): Promise<void> {
@@ -631,6 +631,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         if (!started.ok && fresh.status !== 'ended') {
           if (fresh.reservationId) await tokens.release({ commandId: `release:${fresh.id}`, reservationId: fresh.reservationId });
           if (cancellableAfterFailedStart(fresh.status)) await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
+          // The sessions module undid it because of the quiet hours: its task stays `ready`, so what it holds goes back.
+          if (started.reason === 'machine-quiet') await returnLeaseAfterCancel(fresh.id, fresh, 'withdrawn');
           continue;
         }
       }
@@ -703,6 +705,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   /** True when machines.json sets a `link` or a `maxRuns` anywhere: only then may several runs be live, each machine within its own cap. */
   const machineCaps = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+  /** True when a run with this time limit, started now, would be alive in the quiet hours of the machine (`null` is this machine; placement.md 2b). */
+  const quietOn = (machine: string | null, timeoutSec: number): boolean => reachesQuietHours(opts.placement?.machines.machines[machine ?? opts.placement.machineId]?.quietHours, clock.now(), timeoutSec);
   /** A provider cap also lets several runs live at once (placement.md 2); the machine default of one live run follows `machineCaps` only. */
   const severalPlaces = (): boolean => machineCaps() || Object.keys(opts.placement?.machines.providerLimits ?? {}).length > 0;
 
@@ -723,7 +727,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
    * without a project uses the shared folder of `workspace-none` there), the host says its link is ready, it is below its `maxRuns` (default 1), and at
    * least one of the fitting providers can run remotely (only those are tried). Undefined when there is none: the task is then skipped as before.
    */
-  async function chooseLinked(task: TaskView, fitting: ProviderCatalogEntry[]): Promise<{ machine: string; workspace: { plugin: string; options: Record<string, unknown>; project: string | null }; providers: ProviderCatalogEntry[] } | undefined> {
+  async function chooseLinked(task: TaskView, fitting: ProviderCatalogEntry[], timeoutSec: number): Promise<{ machine: string; workspace: { plugin: string; options: Record<string, unknown>; project: string | null }; providers: ProviderCatalogEntry[] } | undefined> {
     const placement = opts.placement;
     if (!placement?.linked) return undefined;
     const remote = fitting.filter((p) => p.capabilities.remote === true);
@@ -736,6 +740,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const mapped = workspaceEntryFor(m.workspaces, task.project ?? null);
       if (task.project != null && !mapped) continue;
       if ((await liveOn(id)) >= (m.maxRuns ?? 1)) continue;
+      if (quietOn(id, timeoutSec)) continue;
       if (!(await placement.linked.ready(id))) continue;
       return { machine: id, workspace: mapped ? { plugin: mapped.plugin, options: mapped.options, project: task.project ?? null } : { plugin: 'workspace-none', options: {}, project: task.project ?? null }, providers: remote };
     }
@@ -859,9 +864,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         const localCap = opts.placement.machines.machines[opts.placement.machineId]?.maxRuns;
         // Without a cap this machine keeps its old limit of one live run.
         const localFull = machineCaps() ? (await liveOn(null)) >= (localCap ?? 1) : false;
-        // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, or its own cap reached).
-        if ((res.kind === 'unmapped' || localFull) && profile.placement === 'any') {
-          const chosen = await chooseLinked(task, providers);
+        const localQuiet = quietOn(null, profile.timeoutSec);
+        // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, its own cap reached, or its quiet hours).
+        if ((res.kind === 'unmapped' || localFull || localQuiet) && profile.placement === 'any') {
+          const chosen = await chooseLinked(task, providers, profile.timeoutSec);
           if (chosen) {
             machine = chosen.machine;
             workspace = chosen.workspace;
@@ -872,6 +878,13 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           countSkip('machine-full');
           stalled = `machine ${opts.placement.machineId} is at its maxRuns`;
           passOver(task.id, 'machine-full', stalled);
+          continue;
+        }
+        if (machine === null && localQuiet && res.kind !== 'unmapped') {
+          const q = opts.placement.machines.machines[opts.placement.machineId]?.quietHours;
+          countSkip('machine-quiet');
+          stalled = `machine ${opts.placement.machineId} is quiet from ${q?.from} to ${q?.to}; a run of up to ${Math.ceil(profile.timeoutSec / 60)} min would reach into it`;
+          passOver(task.id, 'machine-quiet', stalled);
           continue;
         }
         if (machine === null && res.kind === 'unmapped') {
@@ -1110,6 +1123,16 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           stalled = 'a version-control conflict at prepare';
           continue;
         }
+      }
+
+      if (!started.ok && started.reason === 'machine-quiet') {
+        // The quiet hours came near while the workspace was prepared: the run was undone without a process. That is no failed start.
+        if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+        await returnLeaseAfterCancel(run.id, sRun, 'withdrawn');
+        countSkip('machine-quiet');
+        stalled = 'the quiet hours of the machine came near while the run was starting';
+        passOver(task.id, 'machine-quiet', stalled);
+        continue;
       }
 
       if (!started.ok && sRun.status !== 'ended') {
@@ -1993,6 +2016,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           maxRuns,
           effectiveMax,
           live: active.filter((r) => (r.machine ?? null) === (isLocal ? null : id)).length,
+          quietHours: m?.quietHours ?? null,
           workspaces: Object.entries(m?.workspaces ?? {}).map(([key, w]) => ({ key, plugin: w.plugin })),
         };
       });

@@ -32,6 +32,17 @@ const problemsOf = (fn: () => unknown) => {
 };
 
 describe('configuration files', () => {
+  it('quiet hours that cannot be read are none, with a warning: the file is still used', () => {
+    const quiet = (quietHours: unknown) => loadConfig({ home: home({ 'machines.json': { schemaVersion: 3, machines: { pc: { maxRuns: 3, quietHours } } } }) });
+    const bad = quiet({ from: '23:00', to: '04:30' });
+    expect(bad.machines.machines.pc).toMatchObject({ maxRuns: 3 });
+    expect(bad.machines.machines.pc!.quietHours).toBeUndefined();
+    expect(bad.warnings).toMatchObject([{ field: 'machines.pc.quietHours' }]);
+    const good = quiet({ from: '23:00', to: '04:30', until: '2030-01-31' });
+    expect(good.machines.machines.pc!.quietHours).toEqual({ from: '23:00', to: '04:30', until: '2030-01-31' });
+    expect(good.warnings).toEqual([]);
+  });
+
   it('warns about a gatedBy that names no registered resource', () => {
     const c = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, capacity: 1, readCapacity: 1, startWithinMin: null, gatedBy: ['presence-x'] } }) });
     expect(c.warnings).toHaveLength(1);

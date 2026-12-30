@@ -201,6 +201,32 @@ export type MachineLinkEntry = z.infer<typeof MachineLinkEntrySchema>;
 /** Per-machine provider settings. Only the executable is accepted in this version: where the provider program is on that machine. */
 export const MachineProviderSettingSchema = z.object({ executable: z.string().min(1) }).strict();
 
+const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be a time of day as HH:MM');
+/**
+ * A daily time span in the local time of the server; `to` earlier than `from` means it ends the next day.
+ * `until` is the date on which the last span begins. It is required: hours in which nothing runs must not go on for ever because nobody took them out.
+ */
+export const QuietHoursSchema = z.object({ from: TimeOfDay, to: TimeOfDay, until: z.iso.date('must be a date as YYYY-MM-DD') }).strict().refine((q) => q.from !== q.to, { message: '`from` and `to` must differ' });
+export type QuietHours = z.infer<typeof QuietHoursSchema>;
+
+/** Seconds added to the time limit of a run for its start and its end. */
+const QUIET_MARGIN_SEC = 120;
+
+/** True when a run that starts at `now` and uses its whole time limit would be alive at some moment of the quiet hours. */
+export function reachesQuietHours(quiet: QuietHours | undefined, now: Date, timeoutSec: number): boolean {
+  if (!quiet) return false;
+  const end = now.getTime() + (timeoutSec + QUIET_MARGIN_SEC) * 1000;
+  const at = (day: number, time: string): number => {
+    const [h, m] = time.split(':').map(Number) as [number, number];
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h, m).getTime();
+  };
+  const [y, mo, d] = quiet.until.split('-').map(Number) as [number, number, number];
+  const last = new Date(y, mo - 1, d + 1).getTime(); // the end of the day on which the last span begins
+  const overnight = quiet.to < quiet.from ? 1 : 0;
+  for (let day = -1; at(day, quiet.from) <= end && at(day, quiet.from) < last; day++) if (now.getTime() < at(day + overnight, quiet.to)) return true;
+  return false;
+}
+
 /** The machine runs work through a resident runner that pulls from the server (resident-runner.md). No options yet: the token is a credential of kind `runner` for this machine id. */
 export const MachineRunnerEntrySchema = z.object({}).strict();
 export type MachineRunnerEntry = z.infer<typeof MachineRunnerEntrySchema>;
@@ -235,6 +261,8 @@ export const MachineEntrySchema = z
     runner: MachineRunnerEntrySchema.optional(),
     /** The most runs live on this machine at once. Absent: no cap on the local machine, 1 on a linked machine. */
     maxRuns: z.number().int().min(1).optional(),
+    /** The time of day in which no run of KimBiseo is alive on this machine (placement.md 2b). Absent: none. A value that cannot be read is also none (the host warns): work must not stop, nor the server refuse to start, because of it. */
+    quietHours: QuietHoursSchema.optional().catch(undefined),
     /** Project id, a prefix pattern `<prefix>*` (placement.md 1), or `*` for tasks without a project -> the default workspace there. */
     workspaces: z.record(z.string().min(1), MachineWorkspaceEntrySchema).default({}),
     /** Provider plugin id -> its settings on this machine. */
