@@ -39,8 +39,13 @@ export interface P4Options {
   listPending?: boolean;
   /** Only for `pending`: list the pending change lists whose description starts with this text (default: all of the user's). */
   descriptionPrefix?: string;
-  /** Only for `pending`: where the owner submits a change list; `{change}` is replaced by its number. */
+  /**
+   * Where the owner submits a change list; `{change}` is replaced by its number. With `{workspace}` the page serves several workspaces, and the dispatcher asks it which one holds the change
+   * list (`submitWorkspaces`). `pending` does not ask: it gives no link then.
+   */
   submitLink?: string;
+  /** How the submit page tells the workspace of a change list; the plugin itself ignores it (dispatcher, submit-links.ts). `list` answers `{ workspaces: [{ id }] }`; `check` (with `{change}` and `{workspace}`) answers 200 and the `change` only for the workspace that holds it. */
+  submitWorkspaces?: { list: string; check: string };
   /** Where the record of each run's change list lives. Default `<home>/.kimbiseo/work/workspace-p4`. */
   stateDir?: string;
 }
@@ -486,7 +491,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
         } catch {
           notReady.push('check-failed');
         }
-        out.push({ change, description: text.split(/\r?\n/)[0] ?? '', files, ready: notReady.length === 0, notReady, link: o.submitLink ? o.submitLink.split('{change}').join(change) : null });
+        out.push({ change, description: text.split(/\r?\n/)[0] ?? '', files, ready: notReady.length === 0, notReady, link: o.submitLink && !o.submitLink.includes('{workspace}') ? o.submitLink.split('{change}').join(change) : null });
       }
       return out.sort((a, b) => Number(b.change) - Number(a.change));
     },

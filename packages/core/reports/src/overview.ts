@@ -33,7 +33,7 @@ export interface OverviewData {
   localMachine?: string | null;
   /** Resources, granted and waiting leases by machine, to name the machines of an external claim. */
   machineViews?: Array<{ id: string; held: Array<{ taskId: string | null }> }>;
-  /** The submit link of each change list by ref (`dispatcher.changeLink`; config only, no version control query). */
+  /** The submit link of each change list by ref (`dispatcher.changeLink`); null when it is not known. */
   links?: Map<string, string | null>;
   /** Task states by id, for the state of the task of a question. */
   taskStates?: Map<string, string>;
@@ -116,7 +116,7 @@ export interface NextSection {
 export interface ChangeRow {
   change: string;
   description: string;
-  /** Where the owner submits it: the `submitLink` template of the machines file with the change number filled in; null without a template. */
+  /** Where the owner submits it: the `submitLink` template of the machines file with the change number (and the workspace the submit page names) filled in; null without a template or when the workspace is not known. */
   link: string | null;
   taskId: string | null;
 }

@@ -368,7 +368,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
       notes.push({ source: 'health', message: `the measured disks could not be read: ${msg(e)}` });
     }
   }
-  // Where each change list is submitted: the link template of the machines file, not a query of the version control system.
+  // Where each change list is submitted: the link template of the machines file; a submit page with several workspaces is asked which one holds the change list (`dispatcher.changeLink`).
   const links = await attempt(failures, 'dispatcher.changeLink', async () => {
     const projectOf = new Map((base.tasks ?? []).map((t) => [t.id, t.project ?? null]));
     const items = (base.submits ?? []).map((s) => (projectOf.has(s.taskId) ? { ref: s.ref, project: projectOf.get(s.taskId) ?? null } : { ref: s.ref }));

@@ -29,6 +29,7 @@ export * from './schedules.js';
 export * from './waits.js';
 export * from './start-resources.js';
 import { startResourceSet, validateStartResourceSet } from './start-resources.js';
+import { createSubmitLinks, submitPageOf } from './submit-links.js';
 
 
 export type Profile = ProfileBody;
@@ -705,6 +706,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
   /** True when machines.json sets a `link` or a `maxRuns` anywhere: only then may several runs be live, each machine within its own cap. */
+  const submitLinks = createSubmitLinks({ now: () => clock.now().getTime(), warn: (m, f) => logger.warn(m, f) });
   const machineCaps = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
   /** True when a run with this time limit, started now, would be alive in the quiet hours of the machine (`null` is this machine; placement.md 2b). */
   const quietOn = (machine: string | null, timeoutSec: number): boolean => reachesQuietHours(opts.placement?.machines.machines[machine ?? opts.placement.machineId]?.quietHours, clock.now(), timeoutSec);
@@ -1927,14 +1929,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     },
     async changeLink({ items }) {
       const spaces = opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {};
-      return {
-        rows: items.map(({ ref, project }) => {
-          // No project given: the project of the task is not known, so any template of this machine serves (the old rule).
-          const entry = project === undefined ? Object.values(spaces).find((e) => typeof e.options?.submitLink === 'string') : workspaceEntryFor(spaces, project);
-          const link = entry?.options?.submitLink;
-          return { ref, link: typeof link === 'string' ? link.split('{change}').join(ref) : null };
-        }),
-      };
+      const links = await submitLinks.links(items.map(({ ref, project }) => {
+        // No project given: the project of the task is not known, so any template of this machine serves (the old rule).
+        const entry = project === undefined ? Object.values(spaces).find((e) => typeof e.options?.submitLink === 'string') : workspaceEntryFor(spaces, project);
+        return { change: ref, page: submitPageOf(entry?.options) };
+      }));
+      return { rows: items.map(({ ref }, i) => ({ ref, link: links[i] ?? null })) };
     },
     async pendingChanges() {
       if (!opts.workspaces || !opts.placement) return { available: false, error: null, rows: [] };

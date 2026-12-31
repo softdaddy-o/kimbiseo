@@ -582,6 +582,12 @@ describe('dispatcher placement (machines.json)', () => {
     });
   });
 
+  it('changeLink gives no link for a template with {workspace} when the entry does not say how to ask the page', async () => {
+    const w = world({ tasks: [], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'P-a': { plugin: 'workspace-p4', options: { submitLink: 'http://a/{change}?w={workspace}' } } } }) } });
+    expect(await d.handlers.changeLink({ items: [{ ref: '5', project: 'P-a' }] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
+  });
+
   it('pendingChanges lists what the workspace plugin lists and says when no workspace can', async () => {
     const w = world({ tasks: [], runs: [] });
     const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });
