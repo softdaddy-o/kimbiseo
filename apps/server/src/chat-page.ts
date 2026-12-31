@@ -239,11 +239,11 @@ ${REQUESTS_SCRIPT}
         list.push(row);
       });
       var questions = await Promise.all(open.map(enrich));
-      // the change lists ready to hand in, each with its submit link (the task's project picks the workspace entry, as a run of it does; a task whose project is not known here gets no link, since a guess could name another workspace)
+      // the change lists ready to hand in, each with its submit link (the task's project picks the workspace entry, as a run of it does; without a known project the server gives no link)
       var projectOf = {};
       list.forEach(function (t) { projectOf[t.id] = t.project; });
       var handIn = Array.isArray(results[5]) ? results[5] : [];
-      var handLinks = await submitLinks(handIn.filter(function (r) { return Object.prototype.hasOwnProperty.call(projectOf, r.taskId); }).map(function (r) { return { ref: r.ref, project: projectOf[r.taskId] || null }; }));
+      var handLinks = await submitLinks(handIn.map(function (r) { return { ref: r.ref, project: projectOf[r.taskId] || null }; }));
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: handIn.map(function (r) { return Object.assign({}, r, { link: handLinks[r.ref] || null }); }), open: open.map(function (a) { return 'ask:' + a.id; }).concat((Array.isArray(results[8]) ? results[8] : []).map(function (i) { return i.id; })) };
     }
 

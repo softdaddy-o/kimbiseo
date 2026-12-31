@@ -218,7 +218,7 @@ export const dispatcherContract = defineContract({
       }),
     },
     /**
-     * Where the owner submits each change list: the plugin option `submitLink` of the workspace entry that serves the project of its task on this machine (the same entry a run of that project uses), `{change}` replaced by the ref. No entry or no option: a null link. An item without `project` says the project is not known: a null link, never a guess.
+     * Where the owner submits each change list: the plugin option `submitLink` of the workspace entry that serves the project of its task on this machine (the same entry a run of that project uses), `{change}` replaced by the ref. No entry or no option: a null link. An item without a project (not given, null or empty) gets a null link, never a guess; also when the machine has a `*` entry.
      * A template with `{workspace}` belongs to a submit page that serves several workspaces: the page is asked which one holds the change list (plugin option `submitWorkspaces`); when none answers for it, the link is null.
      * KimBiseo lists no change lists for it, so the answer does not depend on a listing.
      */

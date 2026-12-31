@@ -1930,8 +1930,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     async changeLink({ items }) {
       const spaces = opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {};
       const links = await submitLinks.links(items.map(({ ref, project }) => {
-        // No project given: it is not known which entry serves the task, and a guess could name another workspace.
-        const entry = project === undefined ? undefined : workspaceEntryFor(spaces, project);
+        // A link needs a project: without one (not given, null or empty) no entry is chosen, since a guess could name another workspace. The callers rely on this one check.
+        const entry = project ? workspaceEntryFor(spaces, project) : undefined;
         return { change: ref, page: submitPageOf(entry?.options) };
       }));
       return { rows: items.map(({ ref }, i) => ({ ref, link: links[i] ?? null })) };

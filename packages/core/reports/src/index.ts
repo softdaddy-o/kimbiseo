@@ -371,7 +371,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   // Where each change list is submitted: the link template of the machines file; a submit page with several workspaces is asked which one holds the change list (`dispatcher.changeLink`).
   const links = await attempt(failures, 'dispatcher.changeLink', async () => {
     const projectOf = new Map((base.tasks ?? []).map((t) => [t.id, t.project ?? null]));
-    const items = (base.submits ?? []).map((s) => (projectOf.has(s.taskId) ? { ref: s.ref, project: projectOf.get(s.taskId) ?? null } : { ref: s.ref }));
+    const items = (base.submits ?? []).map((s) => ({ ref: s.ref, project: projectOf.get(s.taskId) ?? null }));
     if (items.length === 0) return new Map<string, string | null>();
     return new Map((await src.dispatcher.changeLink({ items })).rows.map((r) => [r.ref, r.link] as const));
   });

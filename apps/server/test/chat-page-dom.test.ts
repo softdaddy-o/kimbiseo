@@ -75,7 +75,7 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
           if (fake.delay[req.id]) await fake.delay[req.id];
           res = fake.tasks[req.id] ?? null;
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
-        else if (op === 'changeLink') res = { rows: (req as any).items.map((i: any) => ({ ref: i.ref, link: fake.submitLink ? fake.submitLink.split('{change}').join(i.ref) : null })) };
+        else if (op === 'changeLink') res = { rows: (req as any).items.map((i: any) => ({ ref: i.ref, link: fake.submitLink && i.project ? fake.submitLink.split('{change}').join(i.ref) : null })) };
         else if (op === 'active') res = fake.runs ?? [];
         else if (op === 'threadPage') {
           const all = fake.thread?.[req.taskId] ?? [];
@@ -184,14 +184,14 @@ describe('the chat page in a DOM', () => {
       }
     });
 
-    it('asks no link for a change list whose task is not in the list of the page: its project is not known', async () => {
+    it('says that the project is not known for a change list whose task is not in the list of the page, and shows it as text', async () => {
       const fake = fresh();
       fake.submitLink = 'http://host/{change}';
       fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }, { ref: '789', taskId: 'not-listed', description: 'another', checks: { reviewedBy: 'rev' } }];
       const dom = boot(fake);
       await signIn(dom);
       const box = dom.window.document.getElementById('handin')!;
-      expect(fake.calls.filter((c) => c.op === 'changeLink').map((c) => c.req)).toEqual([{ items: [{ ref: '123', project: 'p' }] }]);
+      expect(fake.calls.filter((c) => c.op === 'changeLink').map((c) => c.req)).toEqual([{ items: [{ ref: '123', project: 'p' }, { ref: '789', project: null }] }]);
       expect(Array.from(box.querySelectorAll('a')).map((a) => a.getAttribute('href')).filter((h) => h!.startsWith('http'))).toEqual(['http://host/123']);
       expect(box.textContent).toContain('789');
     });
