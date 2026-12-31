@@ -12,6 +12,7 @@ interface Fake {
   calls: Array<{ op: string; req: any }>;
   delay: Record<string, Promise<void>>; // by task id: a detail that waits for this before it answers
   failOps: Set<string>;
+  refuseOps?: Set<string>; // these answer as a refused credential
   handIn?: any[];
   runs?: any[];
   thread?: Record<string, any[]>;
@@ -55,6 +56,7 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
         const op = path.split('/').pop() as string;
         const req = JSON.parse(init.body);
         fake.calls.push({ op, req });
+        if (fake.refuseOps?.has(op)) return { ok: false, status: 401, json: async () => ({ ok: false, error: { name: 'Unauthorized', message: 'Unauthorized: a bearer token is needed' } }) };
         if (fake.failOps.has(op)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) };
         let res: unknown = [];
         if (op === 'asks') res = fake.asks.filter((a) => (!req.taskId || a.taskId === req.taskId) && (!req.status || a.status === req.status) && a.kind !== 'notice');
@@ -163,6 +165,35 @@ describe('the chat page in a DOM', () => {
       await tick();
       expect(external().length).toBe(0);
       expect(dom.window.document.getElementById('handin')!.textContent).toContain('Change list 123');
+    });
+
+    it('a refused credential on the link query alone leaves the page and the task page up, with the change list as text', async () => {
+      const fake = fresh();
+      fake.submitLink = 'http://host/{change}';
+      fake.refuseOps = new Set(['changeLink']);
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+      fake.artifacts = { t1: [{ id: 'c1', taskId: 't1', projectId: null, runId: null, kind: 'change', path: 'p4:123', hash: 'h', meta: { vcs: 'p4', ref: '123', state: 'submit_ready' }, registeredAt: '' }] };
+      for (const [hash, box, text] of [['', 'handin', 'Change list 123'], ['#/item/t1', 'item', 'p4:123']] as const) {
+        fake.calls.length = 0;
+        const dom = boot(fake, hash);
+        await signIn(dom);
+        const d = dom.window.document;
+        expect(fake.calls.some((c) => c.op === 'changeLink')).toBe(true);
+        expect(d.getElementById(box)!.textContent).toContain(text);
+        expect(Array.from(d.querySelectorAll('a')).filter((x) => ((x as HTMLAnchorElement).getAttribute('href') ?? '').startsWith('http://host/')).length).toBe(0);
+      }
+    });
+
+    it('asks no link for a change list whose task is not in the list of the page: its project is not known', async () => {
+      const fake = fresh();
+      fake.submitLink = 'http://host/{change}';
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }, { ref: '789', taskId: 'not-listed', description: 'another', checks: { reviewedBy: 'rev' } }];
+      const dom = boot(fake);
+      await signIn(dom);
+      const box = dom.window.document.getElementById('handin')!;
+      expect(fake.calls.filter((c) => c.op === 'changeLink').map((c) => c.req)).toEqual([{ items: [{ ref: '123', project: 'p' }] }]);
+      expect(Array.from(box.querySelectorAll('a')).map((a) => a.getAttribute('href')).filter((h) => h!.startsWith('http'))).toEqual(['http://host/123']);
+      expect(box.textContent).toContain('789');
     });
 
     it('refuses a link that is not a web address', async () => {

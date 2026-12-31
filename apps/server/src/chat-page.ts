@@ -112,14 +112,14 @@ ${REQUESTS_SCRIPT}
       if (!env.sessionsMajor) return [];
       return mod('sessions', 'active', {});
     }
-    /** Where the owner submits each change list (dispatcher changeLink): ref -> link, for the refs that have one. Only a web address is kept; a server without the dispatcher, or a failed call, gives no link, and the ref is shown as text. */
+    /** Where the owner submits each change list (dispatcher changeLink): ref -> link, for the refs that have one. Only a web address is kept; a server without the dispatcher, or a failed call of any kind, gives no link, and the ref is shown as text. A link only decorates: a refused credential brings up the sign-in through the reads the page cannot do without. */
     async function submitLinks(items) {
       var out = {};
       if (items.length === 0) return out;
       try {
         var res = await mod('dispatcher', 'changeLink', { items: items });
         (res.rows || []).forEach(function (x) { if (x.link && /^https?:\\/\\//.test(x.link)) out[x.ref] = x.link; });
-      } catch (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; }
+      } catch (e) { return {}; }
       return out;
     }
     /** Who works a run, as the stored form of an actor. It is never shown: the board names it with W.person. */
@@ -188,7 +188,7 @@ ${REQUESTS_SCRIPT}
       var readyRefs = {};
       (Array.isArray(all[6]) ? all[6] : []).forEach(function (r) { if (r.taskId === taskId) readyRefs[r.ref] = true; });
       var task = all[0];
-      var links = await submitLinks(Object.keys(readyRefs).map(function (ref) { return task ? { ref: ref, project: task.project || null } : { ref: ref }; }));
+      var links = task ? await submitLinks(Object.keys(readyRefs).map(function (ref) { return { ref: ref, project: task.project || null }; })) : {};
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
@@ -239,11 +239,11 @@ ${REQUESTS_SCRIPT}
         list.push(row);
       });
       var questions = await Promise.all(open.map(enrich));
-      // the change lists ready to hand in, each with its submit link (the task's project picks the workspace entry, as a run of it does)
+      // the change lists ready to hand in, each with its submit link (the task's project picks the workspace entry, as a run of it does; a task whose project is not known here gets no link, since a guess could name another workspace)
       var projectOf = {};
       list.forEach(function (t) { projectOf[t.id] = t.project; });
       var handIn = Array.isArray(results[5]) ? results[5] : [];
-      var handLinks = await submitLinks(handIn.map(function (r) { return Object.prototype.hasOwnProperty.call(projectOf, r.taskId) ? { ref: r.ref, project: projectOf[r.taskId] || null } : { ref: r.ref }; }));
+      var handLinks = await submitLinks(handIn.filter(function (r) { return Object.prototype.hasOwnProperty.call(projectOf, r.taskId); }).map(function (r) { return { ref: r.ref, project: projectOf[r.taskId] || null }; }));
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: handIn.map(function (r) { return Object.assign({}, r, { link: handLinks[r.ref] || null }); }), open: open.map(function (a) { return 'ask:' + a.id; }).concat((Array.isArray(results[8]) ? results[8] : []).map(function (i) { return i.id; })) };
     }
 
