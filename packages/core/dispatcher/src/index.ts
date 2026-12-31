@@ -1930,8 +1930,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     async changeLink({ items }) {
       const spaces = opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {};
       const links = await submitLinks.links(items.map(({ ref, project }) => {
-        // No project given: the project of the task is not known, so any template of this machine serves (the old rule).
-        const entry = project === undefined ? Object.values(spaces).find((e) => typeof e.options?.submitLink === 'string') : workspaceEntryFor(spaces, project);
+        // No project given: it is not known which entry serves the task, and a guess could name another workspace.
+        const entry = project === undefined ? undefined : workspaceEntryFor(spaces, project);
         return { change: ref, page: submitPageOf(entry?.options) };
       }));
       return { rows: items.map(({ ref }, i) => ({ ref, link: links[i] ?? null })) };

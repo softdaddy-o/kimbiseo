@@ -577,8 +577,8 @@ describe('dispatcher placement (machines.json)', () => {
     const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': entry() } }) } });
     expect(await none.handlers.changeLink({ items: [{ ref: '5', project: null }] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
     const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'P-a': entry('http://a/{change}/go'), 'P-b*': entry('http://b/{change}'), '*': entry('http://any/{change}') } }) } });
-    expect(await d.handlers.changeLink({ items: [{ ref: '5', project: 'P-a' }, { ref: '6', project: 'P-b2' }, { ref: '7', project: null }, { ref: '8', project: 'P-zzz' }] }, undefined as never)).toEqual({
-      rows: [{ ref: '5', link: 'http://a/5/go' }, { ref: '6', link: 'http://b/6' }, { ref: '7', link: 'http://any/7' }, { ref: '8', link: null }],
+    expect(await d.handlers.changeLink({ items: [{ ref: '5', project: 'P-a' }, { ref: '6', project: 'P-b2' }, { ref: '7', project: null }, { ref: '8', project: 'P-zzz' }, { ref: '9' }] }, undefined as never)).toEqual({
+      rows: [{ ref: '5', link: 'http://a/5/go' }, { ref: '6', link: 'http://b/6' }, { ref: '7', link: 'http://any/7' }, { ref: '8', link: null }, { ref: '9', link: null }],
     });
   });
 

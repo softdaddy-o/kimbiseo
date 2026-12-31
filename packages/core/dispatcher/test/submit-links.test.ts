@@ -112,11 +112,19 @@ describe('the submit link of a change list on a page with several workspaces', (
     expect(waited).toBe(2);
   });
 
-  it('limits the searches that wait; a change list beyond the limit gets its link at a later load', async () => {
-    const all = Array.from({ length: 60 }, (_, i) => String(i + 1));
-    const l = linksOf(submitPage({ default: all }).get);
-    expect((await l.links(all)).filter((x) => x !== null)).toHaveLength(50);
-    expect((await l.links(all)).filter((x) => x !== null)).toHaveLength(60);
+  it('a slow page does not build a queue: a search that waited half a minute is given up, and a later load asks again', async () => {
+    const all = Array.from({ length: 1000 }, (_, i) => String(i + 1));
+    const page = submitPage({ default: all });
+    let tick = (): void => {};
+    const l = linksOf((async (url: string) => { tick(); return page.get(url); }) as unknown as typeof fetch);
+    tick = () => { l.clock.at += 5000; };
+    const found = (await l.links(all)).filter((x) => x !== null).length;
+    expect(found).toBeGreaterThan(0);
+    expect(found).toBeLessThan(10);
+    expect(page.asked.length).toBeLessThan(10);
+    tick = () => {};
+    l.clock.at += 60_000;
+    expect(await l.link('1000')).toBe('https://host/submit/1000?workspace=default');
   });
 
   it('reads the page from the options of a workspace entry', () => {

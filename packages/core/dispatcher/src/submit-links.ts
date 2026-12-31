@@ -6,7 +6,7 @@
  * leads to a refusal. Nothing is stored; the answers are kept in memory for a short time, because the pages ask at every load.
  *
  * What a broken page can cost is bounded per page, not per change list: its workspaces are read once a minute, also when that fails; a workspace that does not answer is left out for a
- * minute; and only a limited number of searches wait.
+ * minute; and a search that has waited its turn for half a minute is given up.
  */
 export interface SubmitPage {
   /** A template with `{change}` and maybe `{workspace}`. */
@@ -29,8 +29,8 @@ export interface SubmitLinksOptions {
 const FOUND_MS = 10 * 60_000;
 const NOT_FOUND_MS = 60_000;
 const AT_ONCE = 4;
-/** Searches that may wait or run at the same time; a change list beyond it gets no link now and is asked for at a later load. */
-const MAX_SEARCHES = 50;
+/** How long a search may wait for its turn; after that the change list counts as not found, and a later load asks for it. So a slow page never builds a queue longer than this. */
+const TURN_MS = 30_000;
 const MAX_WORKSPACES = 64;
 const CHANGE = /^[1-9][0-9]{0,9}$/;
 const WORKSPACE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -114,8 +114,8 @@ export function createSubmitLinks(opts: SubmitLinksOptions) {
     if (have && have.until > opts.now()) return Promise.resolve(have.workspace);
     const already = running.get(key);
     if (already) return already;
-    if (running.size >= MAX_SEARCHES) return Promise.resolve(null);
-    const p = last.then(() => search(page, change)).then((workspace) => {
+    const giveUp = opts.now() + TURN_MS;
+    const p = last.then(() => (opts.now() > giveUp ? null : search(page, change))).then((workspace) => {
       const now = opts.now();
       for (const [k, v] of known) if (v.until <= now) known.delete(k);
       known.set(key, { workspace, until: now + (workspace === null ? NOT_FOUND_MS : FOUND_MS) });
