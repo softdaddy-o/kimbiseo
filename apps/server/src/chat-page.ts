@@ -112,6 +112,16 @@ ${REQUESTS_SCRIPT}
       if (!env.sessionsMajor) return [];
       return mod('sessions', 'active', {});
     }
+    /** Where the owner submits each change list (dispatcher changeLink): ref -> link, for the refs that have one. Only a web address is kept; a server without the dispatcher, or a failed call, gives no link, and the ref is shown as text. */
+    async function submitLinks(items) {
+      var out = {};
+      if (items.length === 0) return out;
+      try {
+        var res = await mod('dispatcher', 'changeLink', { items: items });
+        (res.rows || []).forEach(function (x) { if (x.link && /^https?:\\/\\//.test(x.link)) out[x.ref] = x.link; });
+      } catch (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; }
+      return out;
+    }
     /** Who works a run, as the stored form of an actor. It is never shown: the board names it with W.person. */
     function workerOf(r) {
       if (r.kind !== 'external') return 'kimbiseo';
@@ -173,7 +183,12 @@ ${REQUESTS_SCRIPT}
 
     /** One task opened up: its state, open questions, the last runs with their result, one page of its thread (the newest lines, or the ones before an entry) and its files. */
     async function detail(taskId, before) {
-      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('threadPage', before ? { taskId: taskId, limit: 50, beforeSeq: before } : { taskId: taskId, limit: 5 }), call('artifactsList', { taskId: taskId, limit: 200 }), landingsOf(taskId)]);
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('threadPage', before ? { taskId: taskId, limit: 50, beforeSeq: before } : { taskId: taskId, limit: 5 }), call('artifactsList', { taskId: taskId, limit: 200 }), landingsOf(taskId), call('submitRequests', { limit: 500 }).catch(function () { return []; })]);
+      // only the change lists of this task that the ledger lists as ready get a link; the others stay text
+      var readyRefs = {};
+      (Array.isArray(all[6]) ? all[6] : []).forEach(function (r) { if (r.taskId === taskId) readyRefs[r.ref] = true; });
+      var task = all[0];
+      var links = await submitLinks(Object.keys(readyRefs).map(function (ref) { return task ? { ref: ref, project: task.project || null } : { ref: ref }; }));
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
@@ -186,7 +201,7 @@ ${REQUESTS_SCRIPT}
         var m = a.meta || {};
         return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, name: typeof m.name === 'string' ? m.name : a.id, mime: String(m.mime || ''), bytes: typeof m.bytes === 'number' ? m.bytes : null, state: String(m.state || ''), pinned: m.pinned === true, lost: m.lost === true, capturedBy: String(m.capturedBy || ''), at: a.registeredAt };
       }).filter(function (m) { return m.state !== 'aborted'; });
-      return { task: all[0], asks: all[1], landings: all[5], runs: runs, thread: all[3], reports: docs, media: media, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      return { task: all[0], asks: all[1], landings: all[5], runs: runs, thread: all[3], reports: docs, media: media, links: links, artifacts: all[4].filter(function (a) { return !isDoc(a) && a.kind !== 'media'; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path, ref: a.kind === 'change' && a.meta && typeof a.meta.ref === 'string' ? a.meta.ref : null }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -224,7 +239,12 @@ ${REQUESTS_SCRIPT}
         list.push(row);
       });
       var questions = await Promise.all(open.map(enrich));
-      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5], open: open.map(function (a) { return 'ask:' + a.id; }).concat((Array.isArray(results[8]) ? results[8] : []).map(function (i) { return i.id; })) };
+      // the change lists ready to hand in, each with its submit link (the task's project picks the workspace entry, as a run of it does)
+      var projectOf = {};
+      list.forEach(function (t) { projectOf[t.id] = t.project; });
+      var handIn = Array.isArray(results[5]) ? results[5] : [];
+      var handLinks = await submitLinks(handIn.map(function (r) { return Object.prototype.hasOwnProperty.call(projectOf, r.taskId) ? { ref: r.ref, project: projectOf[r.taskId] || null } : { ref: r.ref }; }));
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: handIn.map(function (r) { return Object.assign({}, r, { link: handLinks[r.ref] || null }); }), open: open.map(function (a) { return 'ask:' + a.id; }).concat((Array.isArray(results[8]) ? results[8] : []).map(function (i) { return i.id; })) };
     }
 
     /** One attached report with its text (the server checks the stored file and says whether it still matches its hash). */
@@ -270,6 +290,11 @@ ${REQUESTS_SCRIPT}
   // A later 401 can be transient, so it must not erase a token that may still be useful.
   var forgetOnUnauthorized = false;
 
+  /** A link to a change list's submit page, opened in a new tab. */
+  function changeAnchor(text, link) {
+    var a = el('a', '', text); a.href = link; a.target = '_blank'; a.rel = 'noopener';
+    return a;
+  }
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -399,7 +424,10 @@ ${REQUESTS_SCRIPT}
     box.textContent = '';
     list.forEach(function (r) {
       var card = el('li', 'card');
-      card.appendChild(el('p', 'q', T('Change list {ref}', { ref: r.ref })));
+      var label = T('Change list {ref}', { ref: r.ref });
+      var head = el('p', 'q');
+      if (r.link) head.appendChild(changeAnchor(label, r.link)); else head.textContent = label;
+      card.appendChild(head);
       if (r.description) card.appendChild(el('p', '', lines(r.description, 3)));
       card.appendChild(el('p', 'meta', T('Checked and reviewed by {who}', { who: W.person(r.checks && r.checks.reviewedBy) })));
       var go = el('a', 'meta', T('Open the task')); go.href = '#/item/' + encodeURIComponent(r.taskId);
@@ -593,7 +621,12 @@ ${FEEDBACK_VIEW_SCRIPT}
     }
     if (d.artifacts.length > 0) {
       box.appendChild(el('h3', '', T('Files')));
-      d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', W.word('file', a.kind) + ' · ' + a.path)); });
+      d.artifacts.forEach(function (a) {
+        var text = W.word('file', a.kind) + ' · ' + a.path;
+        var link = a.ref && d.links ? d.links[a.ref] : null; // only a ready change list has one
+        box.appendChild(el('p', 'meta', link ? undefined : text));
+        if (link) box.lastChild.appendChild(changeAnchor(text, link));
+      });
     }
     var page = d.thread;
     var turn = function (label, before) { return UI.button({ variant: 'ghost', label: label, onClick: function () { threadBefore = before; return refresh(); } }); };

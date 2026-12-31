@@ -25,6 +25,7 @@ interface Fake {
   answerWait?: Promise<void>; // the answer waits for this
   decisionRow?: unknown; // the answer of ledger.artifactsGet
   ownerCards?: { cards: Record<string, unknown>; notes: unknown[] } | 'fail'; // the answer of server.ownerCards
+  submitLink?: string; // the answer of dispatcher.changeLink: the template with {change} (none when unset)
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -41,7 +42,7 @@ afterEach(() => {
 function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => pageErrors.push(String(e.message)));
-  const dom = new JSDOM(chatPageHtml('N', 2, 1, strings, { server: 1 }), {
+  const dom = new JSDOM(chatPageHtml('N', 2, 1, strings, { server: 1, dispatcher: 1 }), {
     virtualConsole,
     runScripts: 'dangerously',
     pretendToBeVisual: true,
@@ -72,6 +73,7 @@ function boot(fake: Fake, hash = '', strings: Record<string, string> = {}) {
           if (fake.delay[req.id]) await fake.delay[req.id];
           res = fake.tasks[req.id] ?? null;
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
+        else if (op === 'changeLink') res = { rows: (req as any).items.map((i: any) => ({ ref: i.ref, link: fake.submitLink ? fake.submitLink.split('{change}').join(i.ref) : null })) };
         else if (op === 'active') res = fake.runs ?? [];
         else if (op === 'threadPage') {
           const all = fake.thread?.[req.taskId] ?? [];
@@ -133,6 +135,59 @@ describe('the chat page in a DOM', () => {
     expect(text).toContain('by Session 0f8fad5b');
     expect(text).toContain('by Mina');
     expect(text).toContain('by KimBiseo');
+  });
+
+  describe('submit links of change lists', () => {
+    it('links a ready change list to its submit page, with the project of its task', async () => {
+      const fake = fresh();
+      fake.submitLink = 'http://host/{change}';
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+      const dom = boot(fake);
+      await signIn(dom);
+      const links = (Array.from(dom.window.document.querySelectorAll('#handin a')) as HTMLAnchorElement[]).filter((a) => a.getAttribute('href')!.startsWith('http'));
+      expect(links.map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('target')])).toEqual([['Change list 123', 'http://host/123', '_blank']]);
+      expect(fake.calls.filter((c) => c.op === 'changeLink').map((c) => c.req)).toEqual([{ items: [{ ref: '123', project: 'p' }] }]);
+    });
+
+    it('keeps the change list as text when no submit link is configured or the query fails', async () => {
+      const fake = fresh();
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+      const dom = boot(fake);
+      await signIn(dom);
+      const external = () => Array.from(dom.window.document.querySelectorAll('#handin a')).filter((a) => a.getAttribute('href')!.startsWith('http'));
+      expect(external().length).toBe(0);
+      expect(dom.window.document.getElementById('handin')!.textContent).toContain('Change list 123');
+      fake.submitLink = 'http://host/{change}';
+      fake.failOps.add('changeLink');
+      dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+      await tick();
+      expect(external().length).toBe(0);
+      expect(dom.window.document.getElementById('handin')!.textContent).toContain('Change list 123');
+    });
+
+    it('refuses a link that is not a web address', async () => {
+      const fake = fresh();
+      fake.submitLink = 'javascript:alert({change})';
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+      const dom = boot(fake);
+      await signIn(dom);
+      expect(Array.from(dom.window.document.querySelectorAll('#handin a')).filter((a) => a.getAttribute('href')!.startsWith('javascript')).length).toBe(0);
+      expect(dom.window.document.getElementById('handin')!.textContent).toContain('Change list 123');
+    });
+
+    it('links on the task page only the change lists that are ready, and keeps the others as text', async () => {
+      const fake = fresh();
+      fake.submitLink = 'http://host/{change}';
+      fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+      const change = (id: string, ref: string) => ({ id, taskId: 't1', projectId: null, runId: null, kind: 'change', path: 'p4:' + ref, hash: 'h', meta: { vcs: 'p4', ref: ref, state: 'submit_ready' }, registeredAt: '' });
+      fake.artifacts = { t1: [change('c1', '123'), change('c2', '456')] };
+      const dom = boot(fake, '#/item/t1');
+      await signIn(dom);
+      const item = dom.window.document.getElementById('item')!;
+      const links = Array.from(item.querySelectorAll('a')).filter((a) => (a as HTMLAnchorElement).getAttribute('href')!.startsWith('http://host/'));
+      expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([['Change list · p4:123', 'http://host/123']]);
+      expect(item.textContent).toContain('p4:456');
+    });
   });
 
   it('lists only what the ledger gives as ready to hand in, and none when the query is missing', async () => {
