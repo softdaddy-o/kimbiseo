@@ -23,7 +23,7 @@ function linksOf(get: typeof fetch, waitMs = 1000) {
   const clock = { at: 0 };
   const warnings: string[] = [];
   const s = createSubmitLinks({ now: () => clock.at, warn: (m, f) => void warnings.push(`${m}: ${String(f.error)}`), fetch: get, waitMs });
-  return { clock, warnings, link: async (change: string, page = PAGE) => (await s.links([{ change, page }]))[0] };
+  return { clock, warnings, links: (changes: string[]) => s.links(changes.map((change) => ({ change, page: PAGE }))), link: async (change: string, page = PAGE) => (await s.links([{ change, page }]))[0] };
 }
 
 describe('the submit link of a change list on a page with several workspaces', () => {
@@ -58,6 +58,7 @@ describe('the submit link of a change list on a page with several workspaces', (
     const { get, asked } = submitPage({ default: ['5'] });
     const l = linksOf(get);
     expect(await l.link('5&workspace=x')).toBeNull();
+    expect(await l.link('../5', { link: 'https://host/{change}' } as never)).toBeNull();
     expect(await l.link('5', { link: 'https://host/{change}' } as never)).toBe('https://host/5');
     expect(asked).toEqual([]);
   });
@@ -83,6 +84,39 @@ describe('the submit link of a change list on a page with several workspaces', (
     go();
     await new Promise((r) => setTimeout(r, 50));
     expect(await l.link('5')).toBe('https://host/submit/5?workspace=default');
+  });
+
+  it('a page that is down is asked once a minute, not once per change list', async () => {
+    const { get, asked } = submitPage({}, { listStatus: 503 });
+    const l = linksOf(get);
+    expect(await l.links(['1', '2', '3', '4'])).toEqual([null, null, null, null]);
+    expect(asked).toHaveLength(1);
+    expect(l.warnings).toHaveLength(1);
+    l.clock.at = 60_000;
+    await l.links(['1', '2']);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('a workspace that does not answer is left out for a minute, not waited for with every change list', async () => {
+    const page = submitPage({ default: ['1', '2', '3'], silent: [] });
+    let waited = 0;
+    const get = (async (url: string) => {
+      if (url.endsWith('workspace=silent')) { waited++; throw new Error('timeout'); }
+      return page.get(url);
+    }) as unknown as typeof fetch;
+    const l = linksOf(get);
+    expect(await l.links(['1', '2', '3'])).toEqual(['1', '2', '3'].map((c) => `https://host/submit/${c}?workspace=default`));
+    expect(waited).toBe(1);
+    l.clock.at = 60_000;
+    await l.link('9');
+    expect(waited).toBe(2);
+  });
+
+  it('limits the searches that wait; a change list beyond the limit gets its link at a later load', async () => {
+    const all = Array.from({ length: 60 }, (_, i) => String(i + 1));
+    const l = linksOf(submitPage({ default: all }).get);
+    expect((await l.links(all)).filter((x) => x !== null)).toHaveLength(50);
+    expect((await l.links(all)).filter((x) => x !== null)).toHaveLength(60);
   });
 
   it('reads the page from the options of a workspace entry', () => {

@@ -4,6 +4,9 @@
  * The page itself is the one source of which workspace a change list belongs to: it is asked for its workspaces (`submitWorkspaces.list`), then for the change list in each of them
  * (`submitWorkspaces.check`). The workspace that answers for this change list gives the link. No answer, an error or a second match gives no link: a missing link is better than one that
  * leads to a refusal. Nothing is stored; the answers are kept in memory for a short time, because the pages ask at every load.
+ *
+ * What a broken page can cost is bounded per page, not per change list: its workspaces are read once a minute, also when that fails; a workspace that does not answer is left out for a
+ * minute; and only a limited number of searches wait.
  */
 export interface SubmitPage {
   /** A template with `{change}` and maybe `{workspace}`. */
@@ -26,6 +29,8 @@ export interface SubmitLinksOptions {
 const FOUND_MS = 10 * 60_000;
 const NOT_FOUND_MS = 60_000;
 const AT_ONCE = 4;
+/** Searches that may wait or run at the same time; a change list beyond it gets no link now and is asked for at a later load. */
+const MAX_SEARCHES = 50;
 const MAX_WORKSPACES = 64;
 const CHANGE = /^[1-9][0-9]{0,9}$/;
 const WORKSPACE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -48,6 +53,8 @@ export function createSubmitLinks(opts: SubmitLinksOptions) {
   const requestMs = opts.requestMs ?? 5000;
   const known = new Map<string, { until: number; workspace: string | null }>();
   const running = new Map<string, Promise<string | null>>();
+  /** What each submit page said about its workspaces, and which of them did not answer. */
+  const pages = new Map<string, { until: number; ids: Promise<string[]>; silent: Map<string, number> }>();
   /** The searches run one after the other: each asks the page once per workspace, and the page starts a program for each question. */
   let last: Promise<unknown> = Promise.resolve();
 
@@ -56,22 +63,44 @@ export function createSubmitLinks(opts: SubmitLinksOptions) {
     return { status: res.status, body: res.status === 200 ? await res.json() : (await res.body?.cancel(), null) };
   }
 
-  async function search(page: SubmitPage, change: string): Promise<string | null> {
+  async function workspacesOf(page: SubmitPage): Promise<string[]> {
     if (!page.list || !page.check) throw new Error('submitLink names {workspace}, but submitWorkspaces.list and .check are not both set');
-    const check = page.check;
-    if (!check.includes('{change}') || !check.includes('{workspace}')) throw new Error('submitWorkspaces.check must name {change} and {workspace}');
+    if (!page.check.includes('{change}') || !page.check.includes('{workspace}')) throw new Error('submitWorkspaces.check must name {change} and {workspace}');
     const listed = await read(page.list);
     const rows = (listed.body as { workspaces?: unknown } | null)?.workspaces;
     if (!Array.isArray(rows)) throw new Error(`the submit page did not list its workspaces (status ${listed.status})`);
-    const ids = [...new Set(rows.map((r) => (r as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string' && WORKSPACE.test(id)))].slice(0, MAX_WORKSPACES);
+    return [...new Set(rows.map((r) => (r as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string' && WORKSPACE.test(id)))].slice(0, MAX_WORKSPACES);
+  }
+
+  /** The state of a page, read again when it is older than a minute. A failure is kept as long as an answer, and is logged once. */
+  function stateOf(page: SubmitPage) {
+    const key = JSON.stringify([page.list, page.check]);
+    const have = pages.get(key);
+    if (have && have.until > opts.now()) return have;
+    const ids = workspacesOf(page).catch((e: unknown): string[] => {
+      opts.warn('the workspaces of the submit page could not be read, so its change lists get no link', { event: 'dispatcher.submit_link_failed', error: e instanceof Error ? e.message : String(e) });
+      return [];
+    });
+    const state = { until: opts.now() + NOT_FOUND_MS, ids, silent: have?.silent ?? new Map<string, number>() };
+    pages.set(key, state);
+    return state;
+  }
+
+  async function search(page: SubmitPage, change: string): Promise<string | null> {
+    const { ids, silent } = stateOf(page);
+    const asked = (await ids).filter((id) => (silent.get(id) ?? 0) <= opts.now());
     const matches: string[] = [];
     let next = 0;
     const worker = async (): Promise<void> => {
-      while (next < ids.length) {
-        const id = ids[next++]!;
-        // A workspace that cannot be read does not hide the one that holds the change list.
-        const answer = await read(fill(check, change, id)).catch(() => null);
-        if (answer?.status === 200 && String((answer.body as { change?: unknown } | null)?.change) === change) matches.push(id);
+      while (next < asked.length) {
+        const id = asked[next++]!;
+        try {
+          const answer = await read(fill(page.check!, change, id));
+          if (answer.status === 200 && String((answer.body as { change?: unknown } | null)?.change) === change) matches.push(id);
+        } catch {
+          // A workspace that does not answer does not hide the one that holds the change list, and does not cost every change list its time limit.
+          silent.set(id, opts.now() + NOT_FOUND_MS);
+        }
       }
     };
     await Promise.all(Array.from({ length: AT_ONCE }, worker));
@@ -85,20 +114,15 @@ export function createSubmitLinks(opts: SubmitLinksOptions) {
     if (have && have.until > opts.now()) return Promise.resolve(have.workspace);
     const already = running.get(key);
     if (already) return already;
-    const turn = last.then(() => search(page, change));
-    last = turn.catch(() => undefined);
-    const p = turn
-      .catch((e: unknown) => {
-        opts.warn('the workspace of a change list could not be read from the submit page, so it gets no link', { event: 'dispatcher.submit_link_failed', change, error: e instanceof Error ? e.message : String(e) });
-        return null;
-      })
-      .then((workspace) => {
-        const now = opts.now();
-        for (const [k, v] of known) if (v.until <= now) known.delete(k);
-        known.set(key, { workspace, until: now + (workspace === null ? NOT_FOUND_MS : FOUND_MS) });
-        running.delete(key);
-        return workspace;
-      });
+    if (running.size >= MAX_SEARCHES) return Promise.resolve(null);
+    const p = last.then(() => search(page, change)).then((workspace) => {
+      const now = opts.now();
+      for (const [k, v] of known) if (v.until <= now) known.delete(k);
+      known.set(key, { workspace, until: now + (workspace === null ? NOT_FOUND_MS : FOUND_MS) });
+      running.delete(key);
+      return workspace;
+    });
+    last = p;
     running.set(key, p);
     return p;
   }
@@ -110,9 +134,8 @@ export function createSubmitLinks(opts: SubmitLinksOptions) {
       const late = new Promise<null>((done) => { timer = setTimeout(() => done(null), waitMs); });
       try {
         return await Promise.all(items.map(async ({ change, page }) => {
-          if (!page) return null;
+          if (!page || !CHANGE.test(change)) return null;
           if (!page.link.includes('{workspace}')) return fill(page.link, change);
-          if (!CHANGE.test(change)) return null;
           const workspace = await Promise.race([workspaceOf(page, change), late]);
           return workspace === null ? null : fill(page.link, change, workspace);
         }));
