@@ -133,7 +133,7 @@ export const ActionOrigin = z.discriminatedUnion('source', [
   z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), words: z.enum(WORDS_USES).optional(), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
   z.object({ source: z.literal('task'), taskId: z.string(), state: z.enum(['ready', 'running']) }),
-  z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string() }),
+  z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string(), targetTitle: z.string().optional() }),
   /** A decision a session filed for the owner (decision-requests.md 2): the question and the lettered options, so a surface shows them without a second read. */
   z.object({ source: z.literal('decision'), decisionId: z.string(), by: z.string(), question: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })), recommend: z.string().nullable() }),
   /** A feedback request (feedback-requests.md): what it asks for and how many of its documents have a sent text or a draft. */
@@ -186,7 +186,7 @@ export interface TodoInput {
   /** Tasks that are `ready` or `running` with their effective assignees (AI-6c). The `work` items come from these; a task whose assignees are all autonomous gives none. */
   works?: ReadonlyArray<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }>;
   /** The `open` requests for a roadmap write (artifacts of kind `request`). The `request` items come from these. */
-  requests?: ReadonlyArray<{ id: string; taskId: string; op: RequestOp; by: string; target: string; since: string }>;
+  requests?: ReadonlyArray<{ id: string; taskId: string; op: RequestOp; by: string; target: string; targetTitle?: string; since: string }>;
   /** The `open` decisions (artifacts of kind `decision`). The `decide` items of source `decision` come from these, always for the owners of the task's project. */
   decisions?: ReadonlyArray<{ id: string; taskId: string; by: string; question: string; options: ReadonlyArray<{ id: string; label: string }>; recommend: string | null; reversible: boolean; since: string }>;
   /** The open feedback requests whose turn is the owner's (artifacts of kind `feedback`), one item each. */
@@ -323,7 +323,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         input: { type: 'none' },
         since: r.since,
         priority: priorityOf.get(r.taskId) ?? 0,
-        origin: { source: 'request', requestId: r.id, op: r.op, by: r.by, target: r.target },
+        origin: { source: 'request', requestId: r.id, op: r.op, by: r.by, target: r.target, ...(r.targetTitle ? { targetTitle: r.targetTitle } : {}) },
         dueAt: null,
         onDue: null,
         defaultOption: null,

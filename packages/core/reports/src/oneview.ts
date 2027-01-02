@@ -1,5 +1,5 @@
-import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle, hasMachineWord } from '@kimbiseo/contracts';
-import type { ActionItem, ContractClient, LabelPart, LeaseView, MachineView, MilestoneView, OverviewSettings, ProjectView, TaskView, ThreadView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, DEFAULT_OWNERS, compareTaskIds, goalTitle, hasMachineWord, tagsOfProject } from '@kimbiseo/contracts';
+import type { ActionItem, ContractClient, LabelPart, LeaseView, MachineView, MilestoneView, OverviewSettings, OverviewSort, ProjectView, TaskView, ThreadView, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import type { Warning } from './index.js';
 
 /**
@@ -31,6 +31,8 @@ export interface OverviewOptions {
   company?: boolean;
   /** Which roadmap groups are company work and which are personal (`overview.json`); null: the installation does not say. */
   settings?: OverviewSettings | null;
+  tag?: string | undefined;
+  sort?: OverviewSort | undefined;
 }
 
 /** `plan`: approve a plan, nothing else is open in it. `values`: a plan that needs answers first. `result`: accept a result. `wait`: a task whose wait did not end as planned. */
@@ -67,6 +69,7 @@ export interface StoppedTask {
 export interface RoadmapLine {
   id: string;
   title: string;
+  tags: string[];
   steps: { done: number; total: number };
   /** The first step that is not finished. */
   current: { id: string; title: string } | null;
@@ -120,6 +123,7 @@ export interface OneViewDoc {
   /** null: not read. */
   decide: DecideRow[] | null;
   roadmaps: RoadmapLine[] | null;
+  roadmapTags: string[];
   machines: MachineLine[] | null;
 }
 
@@ -161,7 +165,7 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
   const warnings: Warning[] = [];
   const doc = (d: Partial<OneViewDoc>): OneViewDoc => ({
     schema: 'kim.overview/1', at: o.at, view: company ? 'company' : 'all', ready: true, partial: warnings.length > 0, warnings, rowsLeftOut: false, unknownRoadmaps: false,
-    activityRead: true, notShown: ['work-without-roadmap'], decide: null, roadmaps: null, machines: null, ...d,
+    activityRead: true, notShown: ['work-without-roadmap'], decide: null, roadmaps: null, roadmapTags: [], machines: null, ...d,
   });
   if (company && !settings) {
     warnings.push({ source: 'overview.json', message: 'no roadmap group is named as company work, so nothing can be shown' });
@@ -229,30 +233,37 @@ export async function overviewDocument(src: OverviewSource, o: OverviewOptions):
 
   const keep = (i: ActionItem): boolean => mine(i.projectId) && (i.origin.source !== 'request' || mine(requestProject(i.origin.target)));
   const leaseIn = (l: LeaseView): boolean => mine(l.taskId === null ? null : taskOf.get(l.taskId)?.project);
+  const tag = o.tag;
+  const roadmaps = steps ? roadmapLines(active, sideOf, steps, open, machines, taskOf, activity, atMs, o.sort) : null;
   return doc({
     partial: warnings.length > 0, activityRead: entries !== undefined,
     rowsLeftOut: (todo ?? []).some((i) => !keep(i)) || leases.some((l) => !leaseIn(l)),
     unknownRoadmaps: (projects ?? []).some((p) => p.status === 'active' && sideOf(p) === 'unknown'),
     decide: todo ? decideRows(todo.filter(keep), projectOf, atMs) : null,
-    roadmaps: steps ? roadmapLines(active, sideOf, steps, open, machines, taskOf, activity, atMs) : null,
+    roadmaps: tag ? roadmaps?.filter((r) => r.tags.includes(tag)) ?? null : roadmaps,
+    roadmapTags: [...new Set(roadmaps?.flatMap((r) => r.tags))].sort((a, b) => a.localeCompare(b)),
     machines: machines ? machines.map((m) => machineLine(m, leaseIn, taskOf, atMs)) : null,
   });
 }
 
 function decideRows(items: readonly ActionItem[], projectOf: ReadonlyMap<string, ProjectView>, atMs: number): DecideRow[] {
   const nameOf = (id: string | null): DecideRow['project'] => (id === null ? null : { id, title: projectOf.get(id)?.title ?? id });
-  const rows = items.map((i): DecideRow => ({
-    id: i.id, kind: i.kind, fixed: fixedOf(i), question: questionOf(i),
-    title: i.origin.source === 'request' ? (nameOf(requestProject(i.origin.target))?.title ?? i.title) : i.title,
-    taskId: i.taskId, project: nameOf(i.projectId), since: i.since, dueAt: i.dueAt, overdue: i.dueAt !== null && Date.parse(i.dueAt) <= atMs,
-  }));
+  const rows = items.map((i): DecideRow => {
+    const request = i.origin.source === 'request' ? i.origin : null;
+    const project = nameOf(request ? requestProject(request.target) : i.projectId);
+    const title = request?.op === 'project.goal.set' ? project?.title ?? i.title : request?.targetTitle ?? request?.target ?? i.title;
+    return {
+      id: i.id, kind: i.kind, fixed: fixedOf(i), question: questionOf(i), title,
+      taskId: i.taskId, project, since: i.since, dueAt: i.dueAt, overdue: i.dueAt !== null && Date.parse(i.dueAt) <= atMs,
+    };
+  });
   // The sort is stable: inside a kind the order of `kim todo` stays, with the overdue ones first.
   return rows.sort((a, b) => rankOf(a) - rankOf(b) || Number(b.overdue) - Number(a.overdue));
 }
 
 function roadmapLines(
   active: readonly ProjectView[], sideOf: (p: ProjectView) => RoadmapLine['side'], steps: ReadonlyMap<string, readonly MilestoneView[]>, open: readonly TaskView[] | undefined, machines: readonly MachineView[] | undefined,
-  taskOf: ReadonlyMap<string, TaskView>, activity: Activity, atMs: number,
+  taskOf: ReadonlyMap<string, TaskView>, activity: Activity, atMs: number, sort: OverviewSort = 'activity',
 ): RoadmapLine[] {
   const latest = new Map<string, LatestEntry>();
   for (const [taskId, e] of activity.entries ?? []) {
@@ -280,12 +291,19 @@ function roadmapLines(
     return {
       latest: newest, quiet: isFresh(newest?.at, atMs) || works === true ? false : activity.entries && open ? true : null,
       stopped: activity.stopped?.filter((s) => s.project === p.id).map((s) => s.row) ?? null,
-      id: p.id, title: p.title, steps: { done: live.filter((m) => m.status === 'done').length, total: live.length }, current: now ? { id: now.id, title: goalTitle(now.goal, now.id) } : null,
+      id: p.id, title: p.title, tags: tagsOfProject(p.goal), steps: { done: live.filter((m) => m.status === 'done').length, total: live.length }, current: now ? { id: now.id, title: goalTitle(now.goal, now.id) } : null,
       running: works, changedAt: changed.get(p.id) ?? null, side: sideOf(p),
     };
   });
   const when = (r: RoadmapLine): number => (r.latest ? Date.parse(r.latest.at) : 0);
-  return rows.sort((a, b) => when(b) - when(a) || Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
+  const byTag = new Map(rows.map((r) => [r.id, [...r.tags].sort((a, b) => a.localeCompare(b))[0]]));
+  const sortTag = (a: RoadmapLine, b: RoadmapLine): number => {
+    const first = byTag.get(a.id);
+    const second = byTag.get(b.id);
+    return first === undefined ? Number(second !== undefined) : second === undefined ? -1 : first.localeCompare(second);
+  };
+  const first = sort === 'tag' ? sortTag : sort === 'running' ? (a: RoadmapLine, b: RoadmapLine) => Number(b.running === true) - Number(a.running === true) : () => 0;
+  return rows.sort((a, b) => first(a, b) || when(b) - when(a) || Number(b.running) - Number(a.running) || Date.parse(b.changedAt ?? '1970-01-01T00:00:00Z') - Date.parse(a.changedAt ?? '1970-01-01T00:00:00Z') || a.id.localeCompare(b.id));
 }
 
 interface Activity {
@@ -349,7 +367,7 @@ const KIND_WORDS: Record<ActionItem['kind'], string> = {
 const NOT_SHOWN: Record<OneViewDoc['notShown'][number], string> = { 'work-without-roadmap': 'work without a roadmap' };
 
 /** The text of `kim overview`: a rendering of the document; it reads nothing else. `time` writes a time for the reader. */
-export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (iso) => iso): string[] {
+export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (iso) => iso, showTags = false): string[] {
   const out = [`Overview, ${time(doc.at)}${doc.view === 'company' ? ', company work only' : ''}`];
   if (!doc.ready) return [...out, 'Company work is not set up: name the roadmap groups in overview.json of the config folder. Nothing is shown.'];
   if (doc.partial) out.push('Something could not be read in full, so rows can be missing:', ...doc.warnings.map((w) => `  ${w.source}: ${w.message}`));
@@ -360,12 +378,14 @@ export function renderOneView(doc: OneViewDoc, time: (iso: string) => string = (
   if (!doc.decide) out.push(NOT_READ);
   for (const r of doc.decide ?? []) {
     out.push(`  ${r.fixed ? FIXED_WORDS[r.fixed] : KIND_WORDS[r.kind]}: ${r.question ?? r.title}`);
-    out.push(`    ${r.question ? `${r.title}${r.taskId ? ` (#${r.taskId})` : ''}, ` : r.taskId ? `#${r.taskId}, ` : ''}since ${time(r.since)}${r.dueAt ? `, due ${time(r.dueAt)}${r.overdue ? ' (overdue)' : ''}` : ''}; kim todo show ${r.id}`);
+    const roadmap = r.kind === 'request' && r.project && r.project.title !== r.title ? `${r.project.title}, ` : '';
+    out.push(`    ${roadmap}${r.question ? `${r.title}${r.taskId ? ` (#${r.taskId})` : ''}, ` : r.taskId ? `#${r.taskId}, ` : ''}since ${time(r.since)}${r.dueAt ? `, due ${time(r.dueAt)}${r.overdue ? ' (overdue)' : ''}` : ''}; kim todo show ${r.id}`);
   }
   out.push('', `Active roadmaps${doc.roadmaps ? `: ${doc.roadmaps.length}` : ''}`);
   if (!doc.roadmaps) out.push(NOT_READ);
   for (const r of doc.roadmaps ?? []) {
     out.push(`  ${r.title} (${r.id})${r.running ? ', work is running' : ''}${r.side === 'unknown' ? ', group unknown' : ''}`, `    ${r.current ? `now: ${r.current.title}` : 'no open step'}; ${r.steps.done} of ${r.steps.total} steps done`);
+    if (showTags && r.tags.length > 0) out.push(`    tags: ${r.tags.join(', ')}`);
     if (r.latest) out.push(`    newest entry ${time(r.latest.at)}, #${r.latest.taskId}: ${r.latest.line}`);
     else if (doc.activityRead) out.push(`    no entry in ${ACTIVITY_DAYS} days`);
     for (const s of r.stopped ?? []) out.push(`    stopped: ${s.title} (#${s.taskId}): ${s.text ?? 'see the task for the reason'}`);

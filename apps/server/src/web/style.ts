@@ -334,6 +334,8 @@ details[open] > .kw-fb-head::before { content: '-'; }
 .kw-ov-pane > h3 { margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-2); color: var(--fg); font-size: var(--fs-lg); }
 .kw-ov-row { display: grid; gap: var(--sp-1); margin: 0; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .kw-ov-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.kw-ov-tools { padding: var(--sp-2) var(--sp-3); }
+.kw-ov-tags { gap: var(--sp-1); }
 .kw-ov-link { display: inline-block; padding: var(--sp-25) 0; margin: calc(-1 * var(--sp-15)) 0; min-width: 0; font-weight: var(--fw-strong); overflow-wrap: anywhere; }
 .kw-ov-use { display: grid; gap: var(--sp-0); justify-items: start; }
 .kw-ov-wide { grid-column: 1 / -1; }

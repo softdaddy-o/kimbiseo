@@ -3046,11 +3046,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           works.push({ taskId: r.id as string, state: r.state as 'ready' | 'running', assignees: set, since: String(r.updatedAt) });
         }
         // The `open` requests for a roadmap write: one item each, for the owners (write-requests.md 4).
-        const requests = (await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })).flatMap((r) => {
-          // A row that is not a request meta (a malformed or newer row) gives no item, and never breaks the list.
-          const m = RequestMeta.safeParse(r.meta);
-          return m.success && m.data.state === 'open' ? [{ id: r.id as string, taskId: r.taskId as string, op: m.data.op, by: m.data.by, target: String((m.data.args as { id: string }).id), since: String(r.registeredAt) }] : [];
-        });
+        const requests = [];
+        for (const r of await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })) {
+          const parsed = RequestMeta.safeParse(r.meta);
+          if (!parsed.success || parsed.data.state !== 'open') continue;
+          const { op, args, by } = parsed.data;
+          let title: unknown;
+          if (op === 'milestone.add') title = args.title;
+          else if (op === 'milestone.set') title = args.set.title || ((await tx.get('milestones', args.id))?.goal as Rec | undefined)?.title;
+          const targetTitle = typeof title === 'string' ? title.trim() : '';
+          requests.push({ id: r.id as string, taskId: r.taskId as string, op, by, target: args.id, since: String(r.registeredAt), ...(targetTitle ? { targetTitle } : {}) });
+        }
         // The `open` decisions for the owner: one `decide` item each (decision-requests.md 2). A damaged row gives no item.
         const decisions = (await tx.find('artifacts', { where: { kind: 'decision' }, limit: 100000 })).flatMap((r) => {
           const m = DecisionMeta.safeParse(r.meta);

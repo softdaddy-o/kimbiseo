@@ -35,6 +35,17 @@ const events = async (h: H, type: string) => (await h.c.events({ afterSeq: 0, li
 const apply = (h: H, p: Principal, id: string) => h.as(p).applyRequest({ commandId: h.cid(), id, by: 'user' });
 const stateOf = async (h: H, id: string) => ((await h.c.artifactsGet({ id }))?.meta as { state: string }).state;
 
+it('names the added, edited and renamed milestones in the owner action items', async () => {
+  const { h, taskId } = await seed();
+  const editId = await file(h, session, taskId, 'milestone.set', setArgs);
+  const addId = await file(h, session, taskId, 'milestone.add', addArgs('p/M2'));
+  const renameId = await file(h, session, taskId, 'milestone.set', { id: 'p/M1', set: { title: 'Renamed' }, expect: { title: 'First' } });
+  const items = await h.as(USER).todo({ actor: 'person:owner', limit: 200 });
+  for (const [id, title] of [[editId, 'First'], [addId, 'T p/M2'], [renameId, 'Renamed']]) {
+    expect(items.find((i) => i.id === `request:${id}`)?.origin).toMatchObject({ targetTitle: title });
+  }
+});
+
 describe('R2: apply', () => {
   it('writes milestone.set through the writer, closes the request with the resolution, and removes the action item', async () => {
     const { h, taskId } = await seed();

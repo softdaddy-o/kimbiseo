@@ -4,7 +4,7 @@ One document that answers three questions of the owner: what do I have to decide
 
 ## 1. The document
 
-`kim overview --json` prints it, and `server.overview({ at?, company? })` answers it. Both call `overviewDocument` in `packages/core/reports/src/oneview.ts`. Schema `kim.overview/1`; exit codes as in reports.md section 1.
+`kim overview --json` prints it, and `server.overview({ at?, company?, tag?, sort? })` answers it. Both call `overviewDocument` in `packages/core/reports/src/oneview.ts`. Schema `kim.overview/1`; exit codes as in reports.md section 1.
 
 | Field | Meaning |
 |---|---|
@@ -17,6 +17,7 @@ One document that answers three questions of the owner: what do I have to decide
 | `notShown` | what the overview does not show: `work-without-roadmap` |
 | `decide` | the open items of the owner: the question, its kind, since when, and the item id of `kim todo`, where it is answered |
 | `roadmaps` | the active roadmaps: the first step that is not finished, how many steps are done, the newest entry (`latest`), and the work that has stopped (`stopped`) |
+| `roadmapTags` | unique tags of the active roadmaps in the selected view, before filtering by tag |
 | `machines` | each machine with its uses (task or holder, resources, earliest end) and the number of waiting requests |
 
 `decide`, `roadmaps` and `machines` are null when a source could not be read. Null is never shown as empty.
@@ -24,6 +25,7 @@ One document that answers three questions of the owner: what do I have to decide
 ## 2. Rules
 
 - A question is shown with the sentence written for the owner (question-brief.md), else with its own text. A question KimBiseo always asks in the same way has no text in the document but the name `fixed` (`plan`, `values`, `result`, `wait`), read from the properties of the question; the page and the command have their own words for it. It is `plan` only when `accept-recommended` is an answer; a question of a specification that asks for values is `values`.
+- A milestone request shows the requested or current milestone title, with the milestone id as a fallback and the roadmap title alongside it.
 - Order of `decide`: decisions, what only the owner can do, questions, results to check, the rest, plans last. Overdue items come first inside a kind.
 - A roadmap is `running` when one of its tasks is in the state `running`, or holds a machine whose time is not over. A session that works without a run and without a reservation is seen only by what it writes.
 - `latest` is the newest entry in a thread of the roadmap's tasks, finished ones too, of the last 7 days: its time and first line. Entries of the engine, and `system` and `note` entries (records of commands), do not count. The roadmaps are in the order of that time; after them those that run, then the last change of an open task.
@@ -51,5 +53,6 @@ The first entry of the menu (`apps/server/src/web/overview-view.ts`). It shows t
 - With company work only, the page also takes off the screen what other parts of the page show from the unfiltered pages: the number in the menu, the box of unconfirmed answers, and the last message. An unconfirmed answer is named without its words. This holds on this page only.
 - The title of the browser tab has no number and no text of a task.
 - The document is read again at the refresh of the page, at most every 20 seconds. The last document stays while a new one is read; when the read fails, the page says so and shows no old rows.
-- Roadmaps that are `quiet` and have no stopped work are folded under one line with their number.
+- Roadmaps that are `quiet` and have no stopped work are folded under one line unless a tag filter or tag sort is active.
+- Filter the roadmap section by an exact tag with `kim overview --tag <tag>`. Choose the same order in the browser or with `--sort activity|running|tag`. Tag order uses each roadmap’s alphabetically first tag and puts untagged roadmaps last. The browser remembers the order and whether to show tag badges. Use `--show-tags` for CLI text. Tags are always present in JSON.
 - The page names the parts that could not be read in full, without the words of the error.

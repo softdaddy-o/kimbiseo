@@ -105,6 +105,14 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if ((o.q || '').trim() !== '') parts.push('--search ' + shq(o.q.trim()));
     return parts.join(' ');
   }
+  function overviewCli(company, tag, sort, showTags) {
+    var parts = ['kim overview'];
+    if (company) parts.push('--company');
+    if (tag) parts.push('--tag ' + shq(tag));
+    if (sort !== 'activity') parts.push('--sort ' + sort);
+    if (showTags) parts.push('--show-tags');
+    return parts.join(' ');
+  }
   function countOf(tasks) {
     var byState = {}; tasks.forEach(function (t) { byState[t.state] = (byState[t.state] || 0) + 1; });
     var done = byState.done || 0;
@@ -167,9 +175,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   function setTodoActor(a) { todoActor = a === 'all' || a === ANY_PERSON ? a : 'me'; }
 
   /** The overview: whose work it shows, and the last document. Building one reads every active roadmap, so it is used for 20 seconds; leaving the page or another choice drops it. */
-  var overview = { company: false, at: 0, doc: null, gen: 0 };
-  function resetOverview() { overview = { company: overview.company, at: 0, doc: null, gen: overview.gen + 1 }; }
-  function setOverviewCompany(on) { overview.company = on === true; resetOverview(); }
+  var overview = { company: false, tag: '', sort: 'activity', at: 0, doc: null, gen: 0 };
+  function resetOverview() { overview = { company: overview.company, tag: overview.tag, sort: overview.sort, at: 0, doc: null, gen: overview.gen + 1 }; }
+  function setOverviewCompany(on) { overview.company = on === true; overview.tag = ''; resetOverview(); }
+  function setOverviewRoads(tag, sort) { overview.tag = tag; overview.sort = sort; resetOverview(); }
 
   /** Reads what a page shows. call(module, op, request) answers like a contract query. A part that cannot be read is null, so one failing query does not blank the page. */
   async function load(key, call, arg) {
@@ -178,7 +187,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (key === 'overview') {
       var mine = overview;
       if (mine.doc && Date.now() - mine.at < 20000) return { doc: mine.doc };
-      var got = await call('server', 'overview', { company: mine.company });
+      var req = { company: mine.company };
+      if (mine.tag) req.tag = mine.tag;
+      if (mine.sort !== 'activity') req.sort = mine.sort;
+      var got = await call('server', 'overview', req);
       if (overview.gen === mine.gen) { overview.doc = got; overview.at = Date.now(); }
       return { doc: got };
     }
@@ -272,7 +284,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
-  root.KimPages = { resetOverview: resetOverview, setOverviewCompany: setOverviewCompany, ANY_PERSON: ANY_PERSON, setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
+  root.KimPages = { resetOverview: resetOverview, setOverviewCompany: setOverviewCompany, setOverviewRoads: setOverviewRoads, ANY_PERSON: ANY_PERSON, setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, overviewCli: overviewCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
 

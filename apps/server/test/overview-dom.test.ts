@@ -24,7 +24,7 @@ const errors: string[] = [];
 afterEach(() => { for (const d of opened.splice(0)) d.window.close(); expect(errors.splice(0)).toEqual([]); });
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
-interface Server { overview: (company: boolean) => Any; fail?: string; hold?: Promise<void> }
+interface Server { overview: (company: boolean, req: Any) => Any; fail?: string; hold?: Promise<void> }
 async function open(server: Server, hash = '#/overview', stored: Record<string, string> = {}) {
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e: Any) => errors.push(String(e.message)));
@@ -41,7 +41,7 @@ async function open(server: Server, hash = '#/overview', stored: Record<string, 
         const body = init?.body ? JSON.parse(init.body) : null;
         calls.push({ key, body });
         if (server.fail) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: server.fail } }) };
-        if (key === 'server.overview') { const doc = server.overview(body.company); if (server.hold) await server.hold; return { ok: true, status: 200, json: async () => ({ ok: true, res: doc }) }; }
+        if (key === 'server.overview') { const doc = server.overview(body.company, body); if (server.hold) await server.hold; return { ok: true, status: 200, json: async () => ({ ok: true, res: doc }) }; }
         const asks = [{ id: 'q', kind: 'decision', taskId: '9', question: 'Secret question?', options: ['a'], recommend: 'a', status: 'open', subject: 's', decision: null, createdAt: at(-1), items: null }];
         const res = key === 'ledger.counts' ? { rows: [] } : key === 'ledger.asks' ? asks : key === 'ledger.attention' ? { items: [] } : key === 'server.ownerCards' ? { cards: {}, notes: [] } : [];
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
@@ -68,6 +68,36 @@ async function open(server: Server, hash = '#/overview', stored: Record<string, 
 const plain: Server = { overview: (company) => document_(company) };
 
 describe('the overview page', () => {
+  it('shows, filters and sorts roadmap tags and clears a personal filter when switching to company work', async () => {
+    const work = road('w', { running: true, tags: ['perf'] });
+    const home = road('home', { tags: ['private tag'], side: 'personal' });
+    const p = await open({ overview: (company, req) => document_(company, {
+      roadmapTags: company ? ['perf'] : ['perf', 'private tag'],
+      roadmaps: company ? [work] : [work, home].filter((r) => !req.tag || r.tags.includes(req.tag)),
+    }) });
+    const change = async (control: string, value: string) => {
+      const select = p.page().querySelector<HTMLSelectElement>(`[data-ov-control="${control}"]`)!;
+      select.value = value;
+      select.dispatchEvent(new p.dom.window.Event('change', { bubbles: true }));
+      await tick();
+    };
+    expect(p.page().querySelector('.kw-ov-tags')).toBeNull();
+    await change('show', 'show');
+    expect(p.page().querySelector('.kw-ov-tags')!.textContent).toBe('perf');
+    await change('tag', 'private tag');
+    expect(p.hrefs()).toContain('#/roadmap/home');
+    expect(p.hrefs()).not.toContain('#/roadmap/w');
+    await change('sort', 'tag');
+    expect(p.calls.filter((c) => c.key === 'server.overview').at(-1)?.body).toEqual({ company: false, tag: 'private tag', sort: 'tag' });
+    expect(p.page().textContent).toContain("kim overview --tag 'private tag' --sort tag --show-tags");
+    p.press('Company work only');
+    await tick();
+    expect(p.calls.filter((c) => c.key === 'server.overview').at(-1)?.body).toEqual({ company: true, sort: 'tag' });
+    expect(p.page().textContent).not.toContain('private tag');
+    expect(p.page().textContent).toContain('kim overview --company --sort tag --show-tags');
+    expect(p.hrefs()).toContain('#/roadmap/w');
+  });
+
   it('stands first in the menu, and the start page stays the board', async () => {
     const p = await open(plain, '');
     expect(p.d.querySelector('#nav a')!.getAttribute('href')).toBe('#/overview');

@@ -76,7 +76,7 @@ export function overviewHandler(source: () => OverviewSource, settings: () => Ov
     async overview(req) {
       const at = req.at === undefined ? now().toISOString() : parseSince(req.at);
       if (at === null) throw new ContractError('at is not an ISO time with a zone');
-      return (await overviewDocument(source(), { at, company: req.company, settings: settings() })) as never;
+      return (await overviewDocument(source(), { at, company: req.company, tag: req.tag, sort: req.sort, settings: settings() })) as never;
     },
   };
 }

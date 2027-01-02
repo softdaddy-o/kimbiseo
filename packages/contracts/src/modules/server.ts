@@ -24,6 +24,9 @@ export const ServerInfo = z.object({
 export type ServerInfo = z.infer<typeof ServerInfo>;
 
 /** The time the report is built for (an ISO time); without it the time of the request. It lets a caller ask for the same report twice. */
+export const OverviewSort = z.enum(['activity', 'running', 'tag']);
+export type OverviewSort = z.infer<typeof OverviewSort>;
+
 const ReportAt = z.string().min(1).max(40).optional();
 
 /** A report document. Its fields are fixed by docs/architecture/reports.md and built by the code of `kim report`; the contract names only what every document has. */
@@ -149,7 +152,7 @@ export const serverContract = defineContract({
     /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
     reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The document of `kim overview --json` (schema `kim.overview/1`, docs/architecture/overview-page.md). `company`: only company work, by the groups that `overview.json` of this server names. */
-    overview: { req: z.object({ at: ReportAt, company: z.boolean().default(false) }).default({ company: false }), res: ReportDocument },
+    overview: { req: z.object({ at: ReportAt, company: z.boolean().default(false), tag: z.string().optional(), sort: OverviewSort.optional() }).default({ company: false }), res: ReportDocument },
     /** The owner cards of the open items of the owner, by item id (owner-card.md 6b); read-only, built on read. */
     ownerCards: { req: z.object({}).default({}), res: OwnerCardsDocument },
     /**

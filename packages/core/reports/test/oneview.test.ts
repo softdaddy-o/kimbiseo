@@ -38,6 +38,32 @@ const all = (d: Parameters<typeof source>[0], broken?: Record<string, string>) =
 const company = (d: Parameters<typeof source>[0], broken?: Record<string, string>) => overviewDocument(source(d, broken), { at: AT, company: true, settings: SETTINGS });
 
 describe('the overview document', () => {
+  it('filters and sorts roadmaps by visible tags without filtering other sections', async () => {
+    const tagged = (id: string, group: string, tags: string[]) => project(id, group, { goal: { group, tags } });
+    const src = source({
+      projects: [tagged('new', 'Work', ['z', 'shared']), tagged('run', 'Work', ['a', 'shared']), tagged('other', 'Work', []), tagged('private', 'Home', ['secret'])],
+      tasks: [task('1', 'new'), task('2', 'run', { state: 'running' })], thread: [entry(1, '1', -1)], todo: [item('1', 'other')],
+    });
+    const o = { at: AT, company: true, settings: SETTINGS };
+    const activity = await overviewDocument(src, o);
+    expect(activity.roadmaps?.map((r) => r.id)).toEqual(['new', 'run', 'other']);
+    expect((await overviewDocument(src, { ...o, sort: 'running' })).roadmaps?.map((r) => r.id)).toEqual(['run', 'new', 'other']);
+    const sorted = await overviewDocument(src, { ...o, sort: 'tag', tag: 'shared' });
+    expect(sorted.roadmaps?.map((r) => r.id)).toEqual(['run', 'new']);
+    expect(sorted.roadmapTags).toEqual(['a', 'shared', 'z']);
+    expect(sorted.decide).toEqual(activity.decide);
+    expect(renderOneView(sorted, undefined, true)).toContain('    tags: a, shared');
+    expect(renderOneView(sorted)).not.toContain('    tags: a, shared');
+  });
+
+  it('names a milestone request independently of the roadmap, with an id for older rows', async () => {
+    const request = (id: string, target: string, targetTitle?: string) => item(id, 'p', {
+      kind: 'request', origin: { source: 'request', requestId: id, op: 'milestone.set', target, targetTitle },
+    });
+    const doc = await all({ projects: [project('p', 'Work')], todo: [request('1', 'p/M1', 'Verify the result'), request('2', 'p/M2')] });
+    expect(doc.decide?.map((r) => [r.title, r.project?.title])).toEqual([['Verify the result', 'Roadmap p'], ['p/M2', 'Roadmap p']]);
+  });
+
   it('a question says what is decided: the sentence written for the owner, else the question itself', async () => {
     const brief = { gaps: [], rereadSince: null, brief: { state: 'ready', what: 'Which colour?', options: [], recommend: 'a' } };
     const doc = await all({ projects: [project('p', 'Work')], todo: [item('1', 'p', { brief }), item('2', 'p')] });

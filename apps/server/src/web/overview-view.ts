@@ -7,9 +7,14 @@
 export const OVERVIEW_VIEW_SCRIPT = `
   // ---- the overview page: what kim overview shows ----
   var ovCompany = store.get('kim.overviewView') === 'company';
+  var ovTag = '';
+  var ovSort = store.get('kim.overviewSort') || 'activity';
+  if (['activity', 'running', 'tag'].indexOf(ovSort) === -1) ovSort = 'activity';
+  var ovShowTags = store.get('kim.overviewTags') === 'show';
   var ovDrawn = ''; // what the page shows now; '' when it shows nothing of a document
   var ovOpen = {}; // the folds that are open, by their name: a redraw keeps them
   PG.setOverviewCompany(ovCompany);
+  PG.setOverviewRoads(ovTag, ovSort);
   function ovOnPage() { var r = route(); return r.name === 'page' && r.key === 'overview'; }
   function ovCompanyOnly() { return ovCompany && ovOnPage(); }
 
@@ -31,6 +36,7 @@ export const OVERVIEW_VIEW_SCRIPT = `
   }
   function ovChoose(value) {
     ovCompany = value === 'company';
+    ovTag = '';
     store.set('kim.overviewView', ovCompany ? 'company' : 'all');
     PG.setOverviewCompany(ovCompany);
     ovShell(); ovBlank();
@@ -63,7 +69,7 @@ export const OVERVIEW_VIEW_SCRIPT = `
       var row = el('div', 'kw-ov-row');
       var words = r.question || OV_FIXED[r.fixed];
       row.appendChild(ovLink(root.KimTodo.routeOf(r.id), words || r.title));
-      row.appendChild(ovMeta([r.fixed === 'plan' ? T('Plan to approve') : W.word('act', r.kind), W.ago(r.since), words ? r.title : '', r.project ? r.project.title : '']));
+      row.appendChild(ovMeta([r.fixed === 'plan' ? T('Plan to approve') : W.word('act', r.kind), W.ago(r.since), words ? r.title : '', r.project && r.project.title !== r.title ? r.project.title : '']));
       if (r.dueAt) row.appendChild(el('span', r.overdue ? 'bad' : 'meta', r.overdue ? T('Was due {t}', { t: W.clock(r.dueAt) }) : T('Due {t}', { t: W.clock(r.dueAt) })));
       s.appendChild(row);
     });
@@ -81,6 +87,11 @@ export const OVERVIEW_VIEW_SCRIPT = `
     if (r.running) line.appendChild(UI.badge(T('Work is running'), 'state-running'));
     if (r.side === 'unknown') line.appendChild(UI.badge(T('Group unknown'), 'warn'));
     row.appendChild(line);
+    if (ovShowTags && (r.tags || []).length) {
+      var tags = el('div', 'kw-ov-line kw-ov-tags');
+      r.tags.forEach(function (tag) { tags.appendChild(UI.badge(tag, 'muted')); });
+      row.appendChild(tags);
+    }
     row.appendChild(ovMeta([r.current ? T('Now: {t}', { t: r.current.title }) : T('No open step'), r.steps.total > 0 ? T('{a} of {b} steps done', { a: r.steps.done, b: r.steps.total }) : '']));
     if (r.latest) {
       var now = ovLink('#/item/' + encodeURIComponent(r.latest.taskId), ''); now.className = 'kw-ov-new';
@@ -96,11 +107,28 @@ export const OVERVIEW_VIEW_SCRIPT = `
     }
     return row;
   }
-  function ovRoads(rows) {
+  function ovRoads(doc) {
+    var rows = doc.roadmaps;
     var s = ovPane(T('Active roadmaps'), rows); s.classList.add('kw-ov-wide');
     if (!rows) return s;
-    if (rows.length === 0) s.appendChild(el('p', 'kw-ov-row meta', T('No active roadmap.')));
-    var folded = function (r) { return r.quiet === true && (r.stopped || []).length === 0; }; // when it is not known, or something stands still, it is shown
+    var tools = el('div', 'kw-ov-line kw-ov-tools');
+    var tags = (doc.roadmapTags || []).slice();
+    if (ovTag && tags.indexOf(ovTag) === -1) tags.push(ovTag);
+    var tag = UI.select({ label: T('Tag'), value: ovTag, options: [{ value: '', label: T('All tags') }].concat(tags.map(function (x) { return { value: x, label: x }; })), onChange: function (x) {
+      ovTag = x; PG.setOverviewRoads(ovTag, ovSort); refresh();
+    } });
+    var sort = UI.select({ label: T('Sort by'), value: ovSort, options: [{ value: 'activity', label: T('Recent activity') }, { value: 'running', label: T('Running first') }, { value: 'tag', label: T('Tag') }], onChange: function (x) {
+      ovSort = x; store.set('kim.overviewSort', x); PG.setOverviewRoads(ovTag, ovSort); refresh();
+    } });
+    var show = UI.select({ label: T('Roadmap tags'), value: ovShowTags ? 'show' : 'hide', options: [{ value: 'hide', label: T('Hide') }, { value: 'show', label: T('Show') }], onChange: function (x) {
+      ovShowTags = x === 'show'; store.set('kim.overviewTags', x); refresh();
+    } });
+    [[tag, 'tag'], [sort, 'sort'], [show, 'show']].forEach(function (entry) {
+      entry[0].input.dataset.ovControl = entry[1]; tools.appendChild(entry[0].el);
+    });
+    s.appendChild(tools);
+    if (rows.length === 0) s.appendChild(el('p', 'kw-ov-row meta', ovTag ? T('No project matches') : T('No active roadmap.')));
+    var folded = function (r) { return !ovTag && ovSort !== 'tag' && r.quiet === true && (r.stopped || []).length === 0; }; // when it is not known, or something stands still, it is shown
     var rest = rows.filter(folded);
     var list = el('div', 'kw-ov-roads'); rows.forEach(function (r) { if (!folded(r)) list.appendChild(ovRoad(r)); }); s.appendChild(list);
     if (rest.length > 0) {
@@ -157,10 +185,11 @@ export const OVERVIEW_VIEW_SCRIPT = `
     var doc = data.doc;
     if (doc && (doc.view === 'company') !== ovCompany) return; // the other choice: never drawn
     var box = $('page');
-    var sig = JSON.stringify([data.pageError ? 'failed' : [doc.ready, doc.partial, doc.warnings, doc.rowsLeftOut, doc.unknownRoadmaps, doc.activityRead, doc.decide, doc.roadmaps, doc.machines], ovCompany, !!$('answers-open').firstChild, Math.floor(Date.now() / 60000)]);
+    var sig = JSON.stringify([data.pageError ? 'failed' : [doc.ready, doc.partial, doc.warnings, doc.rowsLeftOut, doc.unknownRoadmaps, doc.activityRead, doc.decide, doc.roadmaps, doc.roadmapTags, doc.machines], ovCompany, ovTag, ovSort, ovShowTags, !!$('answers-open').firstChild, Math.floor(Date.now() / 60000)]);
     if (sig === ovDrawn && $('page-updated')) { if (doc) $('page-updated').textContent = T('Updated {t}', { t: W.clock(doc.at) }); return; }
     var links = function () { return Array.prototype.slice.call(box.querySelectorAll('a, button, summary')); };
     var at = links().indexOf(document.activeElement); var was = at < 0 ? '' : document.activeElement.textContent; var top = root.scrollY;
+    var control = document.activeElement && document.activeElement.dataset.ovControl;
     box.textContent = '';
     box.appendChild(ovHead(doc));
     if (!doc) box.appendChild(el('p', 'kw-ov-note bad', T('The overview could not be read. It is tried again by itself.')));
@@ -168,14 +197,15 @@ export const OVERVIEW_VIEW_SCRIPT = `
       ovNotes(doc).forEach(function (n) { box.appendChild(n); });
       if (doc.ready) {
         var grid = el('div', 'kw-ov-grid');
-        grid.appendChild(ovDecide(doc.decide)); grid.appendChild(ovMachines(doc.machines)); grid.appendChild(ovRoads(doc.roadmaps));
+        grid.appendChild(ovDecide(doc.decide)); grid.appendChild(ovMachines(doc.machines)); grid.appendChild(ovRoads(doc));
         box.appendChild(grid);
         box.appendChild(el('p', 'meta', T('Not shown here: work without an active roadmap.')));
       }
     }
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), [ovCompany ? 'kim overview --company' : 'kim overview']));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), [PG.overviewCli(ovCompany, ovTag, ovSort, ovShowTags)]));
     ovDrawn = sig;
     if (at >= 0) { var back = links().filter(function (n) { return n.textContent === was; })[0]; if (back) back.focus({ preventScroll: true }); }
+    if (control) { var select = box.querySelector('[data-ov-control="' + control + '"]'); if (select) select.focus({ preventScroll: true }); }
     if (root.scrollY !== top) root.scrollTo(0, top);
   }
 `;
